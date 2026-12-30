@@ -168,11 +168,13 @@ BROKEN = """() => [...document.querySelectorAll('.ct-table tbody td:nth-child(n+
       return td.scrollWidth > td.clientWidth || new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1; }).map(td => td.innerText)"""
 
 
-def late_money(currency="USD") -> dict:
-    """Two campaigns that run, and stopped ones without spend and FTDs whose players still move money or arrive late."""
-    df = site.frame([(0, "Peru", "Demo_AM01", 1, 100, 5, 1), (1, "Peru", "Demo_NV21", 2, 100, 5, 1), (0, "Peru", "Demo_AM01", 3, 0, 2, 0),
-                     (3, "Peru", "Demo_BO11", 4, 0, 0, 0), (3, "Chile", "Demo_BO12", 5, 0, 1, 0), (3, "Chile", "Demo_BO12", 6, 0, 0, 0)])
-    df["$ Net"] = [200.0, -641.0, 30.0, -80.0, -9.0, 0.0]
+def late_money(currency="USD", more=(), nora=-641.7) -> dict:
+    """Two campaigns that run and stopped ones, without spend and FTDs, whose players still move money or arrive late:
+    in an account that runs, in an account of its own and in a country of its own. The last one has nothing at all."""
+    launches = [(0, "Peru", "Demo_AM01", 1, 100, 5, 1), (1, "Peru", "Demo_NV21", 2, 100, 5, 1), (0, "Peru", "Demo_AM01", 3, 0, 20, 0),
+                (3, "Peru", "Demo_BO11", 4, 0, 0, 0), (4, "Kuwait", "Demo_IL32", 5, 0, 7, 0), (4, "Chile", "Demo_IL31", 6, 0, 0, 0)]
+    df = site.frame([*launches, *more])
+    df["$ Net"] = [200.0, nora, 30.0, -80.0, 5000.0, 0.0] + [200.0 * x[6] - 100 for x in more]
     data = site.answer(df)
     for row in data["rows"]:
         if row["account"] == "Demo_BO11":
@@ -180,30 +182,126 @@ def late_money(currency="USD") -> dict:
     return data
 
 
-def test_money_and_leads_of_stopped_campaigns_are_in_the_sums_but_not_in_the_list(home):
+def sums(page, cls):
+    """{name: [buyer, spend, leads, FTDs, CPL, CPA, CR, net deposit, PV]} of the rows of one level."""
+    return {" ".join(r[0].split()).lstrip("▾▸ "): r[1:10] for r in page.locator(f"#ct-body tr.{cls}").evaluate_all(
+        "rows => rows.map(r => [...r.cells].map(c => c.innerText.trim()))")}
+
+
+def tile_cpl(page, who=""):
+    return next(t["text"] for t in page.evaluate(TILES) if t["who"] == who).split("CPL ")[1].split(" ")[0]
+
+
+def test_stopped_campaigns_are_in_the_sums_and_have_a_row_only_where_nothing_runs(home):
     page = home(traffic=late_money())
-    tiles = page.evaluate(TILES)
     site.open_accounts(page)
-    row = lambda cls: page.locator(f"#ct-body tr.{cls}").first.locator("td").all_inner_texts()[1:10]  # noqa: E731
-    # buyer, spend, leads, FTDs, CPL, CPA, CR, net deposit, PV
-    assert row("ct-total") == ["2 campaigns", "$200", "13", "2", "$16", "$100", "15.4%", "-$500", "-$250"]
-    assert row("ct-group") == ["2 buyers", "$200", "12", "2", "$17", "$100", "16.7%", "-$491", "-$245"]
-    assert row("ct-acct") == ["Me", "$100", "7", "1", "$15", "$100", "14.3%", "$230", "$230"]
-    expect(page.locator("#ct-body tr.ct-row")).to_have_count(2)
-    expect(page.locator("#ct-body tr.ct-acct")).to_have_count(2)
-    expect(page.locator("#ct-body tr.ct-group")).to_have_count(1)
+    assert sums(page, "ct-total") == {"Total": ["2 campaigns", "$200", "37", "2", "$6", "$100", "5.4%", "$4,509", "$2,255"]}
+    assert sums(page, "ct-group") == {
+        "Peru": ["3 buyers", "$200", "30", "2", "$7", "$100", "6.7%", "-$492", "-$246"],
+        "Kuwait stopped": ["1 buyer", "$0", "7", "0", "—", "—", "0.0%", "$5,000", "—"]}
+    assert sums(page, "ct-acct") == {
+        "Demo_AM01": ["Me", "$100", "25", "1", "$4", "$100", "4.0%", "$230", "$230"],
+        "Demo_NV21": ["Nora Vale", "$100", "5", "1", "$20", "$100", "20.0%", "-$642", "-$642"],
+        "Demo_BO11 stopped": ["Ben Ortega", "$0", "0", "0", "—", "—", "—", "-$80", "—"]}
+    expect(page.locator("#ct-body tr.ct-row")).to_have_count(2)                    # the stopped ones are not listed
+    expect(page.locator("#ct-body tr:has(.ct-stopped)")).to_have_count(2)
+    expect(page.locator("#ct-body tr:has(.ct-stopped) button")).to_have_count(0)   # nothing to open
     expect(page.locator('[data-ct-advice=""]')).to_have_text("All campaigns 2")
-    assert "10 leads" not in str(tiles) and tiles[0]["ftds"] == "2 FTDs" and "CPL $20" in tiles[0]["text"], "tiles stay as they were"
+    assert not page.errors, page.errors
+
+
+def test_accounts_add_up_to_their_country_and_countries_to_the_total(home):
+    page = home(traffic=late_money(nora=-641.0, more=[(2, "Peru", "Demo_MS11", 7, 820, 131, 13), (4, "Mexico", "Demo_IL33", 8, 130, 15, 1)]))
+    for country in ("Peru", "Mexico"):
+        button = page.locator(f'[data-ct-country="{country}"]')
+        if button.get_attribute("aria-expanded") == "false":
+            button.click()
+
+    def added(rows):                                                              # spend, leads, FTDs, net deposit
+        return [sum(int(r[i].replace("$", "").replace(",", "")) for r in rows) for i in (1, 2, 3, 7)]
+    rows = page.locator("#ct-body tbody tr").evaluate_all("rows => rows.map(r => [r.className, ...[...r.cells].slice(1, 10).map(c => c.innerText.trim())])")
+    total, groups = next(r[1:] for r in rows if r[0].startswith("ct-total")), []
+    for r in rows:
+        if r[0].startswith("ct-group"):
+            groups.append((r[1:], []))
+        elif r[0].startswith("ct-acct"):
+            groups[-1][1].append(r[1:])
+    assert len(groups) == 3 and added([g for g, _ in groups]) == added([total])
+    assert [len(accounts) for _, accounts in groups] == [4, 1, 0]
+    for group, accounts in groups[:2]:
+        assert added(accounts) == added([group])
+
+
+def test_stopped_campaigns_follow_market_team_and_buyer_and_stand_alone_without_running_ones(home):
+    page = home(traffic=late_money())
+    market(page, "GCC")
+    assert sums(page, "ct-total") == {"Total": ["0 campaigns", "$0", "7", "0", "—", "—", "0.0%", "$5,000", "—"]}
+    assert list(sums(page, "ct-group")) == ["Kuwait stopped"]
+    market(page, "Latam")
+    assert sums(page, "ct-total")["Total"][2:] == ["30", "2", "$7", "$100", "6.7%", "-$492", "-$246"]
+    assert tile_cpl(page) == "$7"
+    market(page, "All")
+    choose(page, "t", ["B"])
+    assert sums(page, "ct-total")["Total"][:3] == ["0 campaigns", "$0", "7"] and sums(page, "ct-total")["Total"][7] == "$4,920"
+    assert list(sums(page, "ct-group")) == ["Kuwait stopped", "Peru stopped"]
+    choose(page, "t", ["A"])
+    assert sums(page, "ct-total")["Total"][2:] == ["30", "2", "$7", "$100", "6.7%", "-$412", "-$206"]
+    choose(page, "t", [])
     choose(page, "b", ["nora vale"])
-    assert total_row(page)[8:10] == ["-$641", "-$641"], "the filters hold for them too"
-    choose(page, "b", ["alex moor"])
-    assert total_row(page)[8:10] == ["$230", "$230"]
+    assert sums(page, "ct-total")["Total"][2:] == ["5", "1", "$20", "$100", "20.0%", "-$642", "-$642"]
+    choose(page, "b", ["ivy lund"])
+    assert list(sums(page, "ct-group")) == ["Kuwait stopped"]
+    choose(page, "b", ["ben ortega"])
+    assert list(sums(page, "ct-group")) == ["Peru stopped"]
+    choose(page, "b", ["zoe marsh"])
+    expect(page.locator("#ct-body .ct-none")).to_have_text("No campaigns for this choice.")
+    choose(page, "b", [])
+    expect(page.locator('[data-ct-country="Peru"]')).to_have_attribute("aria-expanded", "true")
+    assert not page.errors, page.errors
+
+
+def test_show_more_from_the_keyboard_reaches_a_stopped_account(home):
+    df = site.frame([(3, "Peru", f"Demo_{i:02}", 1, 500 - i, 9, 2) for i in range(25)] + [(3, "Peru", "Demo_Quiet", 1, 0, 4, 0)])
+    df["$ Net"] = 10.0
+    page = home(traffic=site.answer(df))
+    page.get_by_role("button", name="Show 1 more", exact=True).press("Enter")
+    assert page.evaluate("document.activeElement.innerText").split() == ["Demo_Quiet", "stopped"]
+
+
+def test_cpl_of_a_tile_is_the_cpl_of_the_list(home):
+    page = home(traffic=late_money())
+    before = page.evaluate(TILES)
+    assert tile_cpl(page) == sums(page, "ct-total")["Total"][4] == "$6"
+    assert tile_cpl(page, "alex moor") == "$4" and tile_cpl(page, "nora vale") == "$20"
+    assert [(t["ftds"], t["text"].split("CPA ")[1][:4]) for t in before if "CPA" in t["text"]] == [
+        ("2 FTDs", "$100"), ("1 FTDs", "$100"), ("1 FTDs", "$100")]
+    for who in ("alex moor", "nora vale"):
+        choose(page, "b", [who])
+        assert sums(page, "ct-total")["Total"][4] == tile_cpl(page, who)
+        assert tile_cpl(page) == "$6", "All buyers does not follow the chosen buyer"
+    choose(page, "b", [])
+    page.locator('[data-ct-advice="too_early"]').click()
+    assert tile_cpl(page) == "$6", "nor the chosen advice"
+
+
+@pytest.mark.parametrize("advice", ["raise", "keep", "stop", "too_early"])
+def test_an_advice_filter_sums_only_campaigns_with_that_advice(home, advice):
+    data = late_money(more=[(b, c, a, n + 6, *rest) for b, c, a, n, *rest in site.LAUNCHES])
+    page = home(traffic=data)
+    page.locator(f'[data-ct-advice="{advice}"]').click()
+    want = [r for r in data["rows"] if r["advice"] == advice and (r["spend"] or r["ftds"])]
+    assert want
+    total = sums(page, "ct-total")["Total"]
+    assert total[0] == f"{len(want)} campaign{'' if len(want) == 1 else 's'}"
+    assert total[2] == f"{sum(r['leads'] for r in want):,}" and total[7] == site.money(sum(r["net"] for r in want))
+    expect(page.locator("#ct-body .ct-stopped")).to_have_count(0)
 
 
 def test_late_money_in_another_currency_is_not_added_up_and_spoils_nothing_else(home):
     page = home(traffic=late_money("EUR"))
-    total = total_row(page)
-    assert total[2:8] == ["$200", "13", "2", "$16", "$100", "15.4%"] and total[8:10] == ["—", "—"]
+    total = sums(page, "ct-total")["Total"]
+    assert total[1:7] == ["$200", "37", "2", "$6", "$100", "5.4%"] and total[7:] == ["—", "—"]
+    assert sums(page, "ct-acct")["Demo_BO11 stopped"][7] == "-EUR 80"
 
 
 @pytest.mark.parametrize("width", [1366, 1440, 1920])
@@ -505,13 +603,13 @@ def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width,
     assert not page.errors, page.errors
 
 
-def test_countries_and_campaigns_without_spend_and_ftds_are_left_out(home):
+def test_countries_and_campaigns_without_any_numbers_are_left_out(home):
     before = home()
     mine_before, tiles_before = before.locator("#aov").inner_text(), before.evaluate(TILES)
     traffic = site.answer()
     for row in traffic["rows"]:
         if row["country"] in ("Kuwait", "Chile"):
-            row.update(spend=0, ftds=0, advice="too_early")
+            row.update(spend=0, ftds=0, leads=0, net=0, advice="too_early")
         if row["country"] == "Mexico":
             row.update(spend=0, ftds=1, advice="too_early")
     page = home(traffic=traffic)
