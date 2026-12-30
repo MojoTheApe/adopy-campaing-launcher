@@ -366,13 +366,15 @@ def test_launches_stay_when_the_account_map_is_redrawn_in_place(home):
     assert page.evaluate(state) == before
 
 
-BOXES = """() => [...document.querySelectorAll('#ct-root :is(.ct-tile, .ct-filters, [data-ct-pop], .ct-adv button, th)')].map(e => {
+BOXES = """() => [...document.querySelectorAll('#ct-root, #ct-root :is(.ct-tile, .ct-filters, [data-ct-pop], .ct-adv button, th, .ct-card, .ct-col, .ct-item)')].map(e => {
   const r = e.getBoundingClientRect(); return [r.left, r.width, r.height].map(Math.round); })"""
 
 
-@pytest.mark.parametrize("width", [1200, 1600, 1920])
-def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width):
+@pytest.mark.parametrize("view", ["list", "board"])
+@pytest.mark.parametrize("width", [390, 700, 1093, 1100, 1101, 1200, 1600, 1920])
+def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width, view):
     page = home(width=width)
+    page.locator(f'[data-ct-view="{view}"]').click()
     closed = page.evaluate(BOXES)
     assert len(closed) > 10
     page.evaluate("cbDrawer.toggle()")
@@ -382,8 +384,9 @@ def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width)
         assert page.evaluate(BOXES) == closed
         seen.add(page.evaluate("getComputedStyle(document.body).getPropertyValue('--cbd-w')"))
         page.locator("#cbd-handle").press("ArrowLeft")
-    assert len(seen) > 1 or width == 1200
-    page.locator("#cbd-preset-wide").click()
+    assert len(seen) > 1 or width <= 1200
+    if page.locator("#cbd-preset-wide").is_visible():
+        page.locator("#cbd-preset-wide").click()
     assert page.evaluate(BOXES) == closed
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page must not scroll sideways"
     assert not page.errors, page.errors

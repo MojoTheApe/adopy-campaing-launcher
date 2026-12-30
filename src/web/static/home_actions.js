@@ -289,6 +289,7 @@
       var b = el('button', text, 'ha-b' + (cls ? ' ' + cls : ''));
       b.type = 'button';
       b.setAttribute('data-ha', kind);
+      b.setAttribute('data-f', 'ha:' + (box.closest('#aov') ? 'aov:' : '') + kind + ':' + box._haId);   // keeps the focus over redraws
       b.addEventListener('click', function () { action(row); });
       box.appendChild(b);
     }
