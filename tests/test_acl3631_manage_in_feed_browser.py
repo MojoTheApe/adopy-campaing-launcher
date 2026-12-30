@@ -62,6 +62,7 @@ class Stand(ContentsStand):
         self.previews, self.executed, self.ops = [], [], {}
         self.refuse: dict[str, str] = {}      # object id -> the preview is refused with this
         self.fail: dict[str, str] = {}        # object id -> Meta does not save it
+        self.card = None                      # the answer for the Duplicate panel
         self.before: dict[str, int] = {}      # object id -> the budget Meta reports, minor units
         self.history = [{"op_id": "op_old", "state": "Succeeded", "command": "set_status", "value": "PAUSED",
                          "actor": "Alex Moor", "created_at": "2026-12-01T10:00:00Z", "summary": "1 to change (status), 0 skipped",
@@ -133,7 +134,7 @@ class Stand(ContentsStand):
                 {"key": "campaign:100001", "level": "campaign", "id": "100001", "account": ACC, "name": "Demo Alpha",
                  "status": "on", "delivery": {}, "budget": {"kind": "ad_sets"}, "rejected": {"count": 2, "state": "ok", "ads": []}}]})
         if path == "/api/company-traffic/duplicate":       # the panel itself is tested in ACL-3632
-            return r.fulfill(status=409, json={"error": "Invented refusal."})
+            return r.fulfill(json=self.card) if self.card else r.fulfill(status=409, json={"error": "Invented refusal."})
         if path == "/rules/cells":
             return r.fulfill(json={"cells": {}})
         return super().route(r)
@@ -518,6 +519,36 @@ def test_bulk_bid_goes_to_the_ticked_ad_sets_and_duplicate_takes_every_ticked_ro
     page.keyboard.press("Escape")
     expect(panel).to_have_count(0)
     expect(bar(box).get_by_role("button", name="Duplicate")).to_be_focused()
+
+
+UNKNOWN_CARD = {"form": {"fields": {"ad_count": "1"}}, "missing": [], "check": [], "source": "Demo source", "currency": "", "names": {},
+                "failed": False, "campaign": "", "name": ""}
+
+
+def test_bulk_duplicate_says_how_many_ad_sets_of_a_campaign_are_left_out(feed):
+    page = feed(adjust=lambda s: setattr(s, "card", UNKNOWN_CARD))
+    box = own(page)
+    tick(box, "c:100001")                                         # one ad set
+    tick(box, "c:100002")                                         # three ad sets, one of them from statistics only
+    bar(box).get_by_role("button", name="Duplicate").click()
+    panel = page.locator("dialog.dp")
+    expect(panel.locator(".dp-camp")).to_have_count(2)
+    expect(panel.get_by_text("Only ad set")).to_have_count(1)
+    expect(panel).to_contain_text(f"Only ad set {SET2} of 3 is copied.")
+
+
+def test_bulk_duplicate_leaves_out_ad_sets_of_an_unknown_campaign(feed):
+    def adjust(served):
+        served.card = UNKNOWN_CARD
+        served.data["campaigns"][1]["name"] = None
+    page = feed(adjust=adjust)
+    box = own(page)
+    tick(box, "c:100002")
+    expect(bar(box).get_by_role("button", name="Duplicate")).to_be_disabled()
+    tick(box, "c:100001")
+    bar(box).get_by_role("button", name="Duplicate").click()
+    expect(page.locator("dialog.dp .dp-camp")).to_have_count(1)
+    expect(page.locator("dialog.dp h2")).to_have_text(SET1)
 
 
 def test_rules_rejected_ads_and_history_are_reached_inside_the_account(feed):

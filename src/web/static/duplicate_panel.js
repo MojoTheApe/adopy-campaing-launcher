@@ -127,11 +127,17 @@
 
   /* -- campaigns and cards ------------------------------------------------- */
 
+  function markOf(item) { return (item.got && item.got.campaign) || item.key; }
+  function doneKey(item, account) { return JSON.stringify([item.key, fold(account.name)]); }
+  /* Opened cards are kept by row, not by campaign: what is known about a campaign can change between two presses. */
+  function opened(item, account) {
+    return P.items.some(function (i) { return markOf(i) === markOf(item) && P.done.has(doneKey(i, account)); });
+  }
   /* Two ticked ad sets of one campaign copy the same composition: one card. */
   function campaigns() {
     var seen = new Set();
     return P.items.filter(function (i) {
-      var id = (i.got && i.got.campaign) || i.key;
+      var id = markOf(i);
       if (i.error || seen.has(id)) return false;
       seen.add(id);
       return true;
@@ -141,8 +147,7 @@
     var list = chosen(), out = [];
     campaigns().forEach(function (item) {
       list.forEach(function (a) {
-        var id = JSON.stringify([(item.got && item.got.campaign) || item.key, fold(a.name)]);
-        if (!P.done.has(id)) out.push({ item: item, account: a, id: id });
+        if (!opened(item, a)) out.push({ item: item, account: a });
       });
     });
     return out;
@@ -183,7 +188,10 @@
       }
       var cid = builderBlock(name, item.row.country);
       if (!cid) throw new Error('The Builder block of ' + name + ' could not be opened. Try again.');
-      return window.aclAddBuild(cid, name, got).then(function () { panel.done.add(pair.id); });
+      return window.aclAddBuild(cid, name, got).then(function () {
+        panel.made += 1;
+        panel.items.forEach(function (i) { if (markOf(i) === markOf(item)) panel.done.add(doneKey(i, pair.account)); });
+      });
     });
   }
 
@@ -209,7 +217,7 @@
       panel.busy = false;
       panel.status = '';
       if (!panel.failed.length) return close();
-      var made = panel.done.size;
+      var made = panel.made;
       if (made) panel.status = plural(made, 'card') + (made === 1 ? ' is' : ' are') + ' open in Builder.';
       paint();
     });
@@ -271,7 +279,7 @@
     dot.setAttribute('data-state', a.state);
     dot.setAttribute('aria-hidden', 'true');
     var right = inHere ? STATES[a.state] : (off ? STATES[a.state] + ' · ' : '') + a.countries.join(', ');
-    var made = campaigns().some(function (i) { return P.done.has(JSON.stringify([(i.got && i.got.campaign) || i.key, fold(a.name)])); });
+    var made = campaigns().some(function (i) { return opened(i, a); });
     var words = el('span', right + (made ? ' · card opened' : ''), 'dp-right');
     if (off && a.note) words.appendChild(el('small', a.note));
     label.append(box, dot, el('span', a.name, 'dp-name'), words);
@@ -372,7 +380,7 @@
     d.addEventListener('close', function () { if (P && P.dialog === d) close(); });
     d.addEventListener('keydown', keys);
     document.body.appendChild(d);
-    P = { dialog: d, items: items, ticks: new Set(), done: new Set(), failed: [], status: '', busy: false,
+    P = { dialog: d, items: items, ticks: new Set(), done: new Set(), made: 0, failed: [], status: '', busy: false,
       opener: opener || null, focus: opener ? opener.getAttribute('data-f') : '' };
     d.showModal();
     x.focus();
