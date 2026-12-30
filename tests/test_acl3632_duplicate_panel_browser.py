@@ -346,7 +346,7 @@ def test_a_campaign_of_several_ad_sets_offers_only_duplicate_on_its_campaign_row
 
     page.served.answers["Demo_AM01"] = joined
     account(page, "Demo_AM01", "Peru").click()
-    box = page.locator("#ct-body .ct-actions[data-copy-only]")
+    box = page.locator("#ct-body .ct-actions[data-only=\"duplicate\"]")
     expect(box.locator("button")).to_have_text(["Duplicate"])
     box.locator("button").click()
     expect(panel(page)).to_have_count(1)

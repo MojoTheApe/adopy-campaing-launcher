@@ -810,6 +810,17 @@ another Workspace buyer chosen, Manage is absent and Remove country is disabled,
 because the server would act on the chosen buyer. All of them call the same
 handlers and endpoints as My campaigns and Manage.
 
+Managing an own account in the feed (ACL-3631). Rows of an opened own account
+that have a saved Meta id get an on/off switch, a checkbox, a budget window and
+Raise budget / Stop; `src/web/static/feed_manage.js` sends the ordinary campaign
+commands by id and changes the shown value only for what Meta confirmed. A budget
+is changed where it is set (campaign, or its ad set). Stop pauses the ad set of a
+campaign with one ad set and says so. The suggestion compares CPA with the goal:
+more than 20% below it +20%, at or below it +10%, above it or without FTDs none.
+Bulk actions take only the ticked rows on the screen. Rules, sorting by rejected
+ads and the command history open in a window over the feed. The server checks the
+right to the account on every command.
+
 Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
 of any buyer opens a panel on the right; a campaign of several ad sets has it on
 its row too. What it says is read from the same
@@ -819,7 +830,8 @@ ticked in it, the campaign's country first; Issue and Dead ones cannot be. One
 Builder card opens per campaign and account; two ad sets of one saved campaign
 are one campaign. A card whose answer differs from what the panel said is not
 opened, and a retry opens only the cards that are still missing.
-`window.aclDuplicatePanel.open(rows, opener)` takes several feed rows.
+`window.aclDuplicatePanel.open(rows, opener)` takes several feed rows:
+the Duplicate of the ticked rows uses it.
 
 ### Web Campaign Builder Generate
 
