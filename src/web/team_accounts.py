@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 from src.web import operational_auth, web_child
 
@@ -44,3 +45,81 @@ def call(path: str, body: dict) -> tuple[int, dict]:
     if not isinstance(data, dict) or "ok" not in data:
         return 503, {"ok": False, "error": UNAVAILABLE_MESSAGE}
     return status, data
+
+
+# -- the feed of a team lead (ACL-3635) ---------------------------------------
+
+NOT_THIS_ACCOUNT = "The saved campaigns are of another account. Refresh the page."
+
+
+def _local(iso) -> str:
+    """The read time as this machine's account states write it, or ""."""
+    try:
+        return datetime.fromisoformat(str(iso)).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _state(item: dict) -> dict:
+    """The state of the account by the same rules as an own one. The spend is added by the page."""
+    from src.fb_api.account_status import map_status
+    from src.web.account_state import account_state
+
+    status, failed = item.get("status") or {}, (item.get("status") or {}).get("failed") or {}
+    code, text = ("", "") if status.get("account_status") is None else map_status(
+        status["account_status"], status.get("disable_reason"))
+    got = account_state({"act_id": "-", "status": {
+        "status": code, "status_text": text, "at": _local(item.get("saved_at")),
+        "tried_at": _local(failed.get("at")), "tried_error": failed.get("code") or ""}})
+    return {"key": got["key"], "line": got.get("status_line") or got.get("status_tip") or ""}
+
+
+def listed() -> tuple[int, dict]:
+    """`/team/accounts` for the page: buyers by the key of the feed instead of emails, and the shown state."""
+    from src.analysis_agent import account_names
+    from src.web import company_teams
+
+    status, data = call("/team/accounts", {})
+    if status != 200 or not data.get("ok"):
+        return status, data
+    items = [dict(item) for item in data["accounts"]]
+    keys = company_teams.buyer_keys({item.get("owner") or "" for item in items if not item["own"]})
+    for item in items:
+        item["buyer"] = keys.get(item.pop("owner", ""), "")
+        item["key"] = account_names.account_key(item["account_name"])
+        item["state"] = _state(item)
+    return 200, {"ok": True, "accounts": items}
+
+
+def saved_list(ref: str, account: str):
+    """The saved campaign list of a member's account (`Snapshot`) with what this lead changed after it was read.
+
+    `account` is the name the statistics use: a list of another account is refused. Raises `operational_auth.Denied`."""
+    from src.analysis_agent import campaign_inventory as ci
+
+    status, data = call("/team/inventory", {"assignment_ref": ref})
+    if status != 200 or not data.get("ok"):
+        raise operational_auth.Denied(status if status >= 400 else 503, str(data.get("error") or UNAVAILABLE_MESSAGE))
+    if data.get("own") or not operational_auth.same_label(data.get("account_name"), account):
+        raise operational_auth.Denied(409, NOT_THIS_ACCOUNT)
+    raw = data.get("snapshot")
+    if not isinstance(raw, dict):
+        return None
+    raw["account"] = data["account_name"]           # the name commands go by
+    _put_own_changes(raw, data.get("saved_at"))
+    return ci._snapshot_from(raw)  # noqa: SLF001
+
+
+def _put_own_changes(raw: dict, saved_at) -> None:
+    """Meta confirmed them, but the owner's list is read again only on the owner's side."""
+    from src.analysis_agent import campaign_inventory as ci
+    from src.fb_api import commands
+
+    try:
+        read = datetime.fromisoformat(str(saved_at))
+        for op in reversed(commands.get_store().history(limit=500)):
+            if op.get("account") == raw["account"] and op.get("updated_at") and (
+                    datetime.fromisoformat(op["updated_at"].replace("Z", "+00:00")) > read):
+                ci.put_confirmed(raw, op.get("affected") or [])
+    except (TypeError, ValueError):
+        log.warning("Team data: the time of the saved list is not known, own changes are not added")

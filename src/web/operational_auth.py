@@ -432,11 +432,32 @@ def _assert_projection(grant: Grant, account: str) -> None:
     from config.paths import get_ad_account_map_path
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
 
-    entry = resolve_account_entry(load_ad_account_map(get_ad_account_map_path()), account)
-    if entry is None or (_canonical(entry.ad_account_id), _profile_id(entry.profile_id), _text(entry.folder_id),
-                         _instance(entry.multilogin_instance)) != (
-                             grant.canonical_id, grant.profile_id, grant.folder_id, grant.instance):
-        raise Denied(409, "The account binding is not current in this workspace. Synchronize accounts first.")
+    local = load_ad_account_map(get_ad_account_map_path())
+    if projection_matches(grant, resolve_account_entry(local, account)):
+        return
+    # ACL-3635: a member's account is not in the lead's map and is not added to it: `team_entry` gives its profile.
+    if is_team(grant) and not in_local_map(grant, local):
+        return
+    raise Denied(409, "The account binding is not current in this workspace. Synchronize accounts first.")
+
+
+def is_team(grant: Grant | None) -> bool:
+    """A complete account of a member, taken by the lead of the member's team."""
+    return (grant is not None and grant.role == "team_lead" and grant.owner != grant.actor
+            and not grant.builder_only and not grant.prepare_only)
+
+
+def team_entry(label: str):
+    """ACL-3635: the account of the running team work as a map entry, from its Hub assignment; else None.
+
+    For a label the local map does not have. Nothing is written to the map."""
+    grant = _CURRENT.get()
+    if not web_child.is_web_child() or not is_team(grant) or account_key(label) != account_key(grant.account):
+        return None
+    from src.meta_campaign_agent.ad_account_map import AccountMapEntry
+
+    return AccountMapEntry(ad_account_id=f"act_{grant.canonical_id}", profile_id=grant.profile_id,
+                           folder_id=grant.folder_id, multilogin_instance=grant.instance)
 
 
 def account(account: str, *, projection: bool = True, data: dict | None = None, prefer: str = "") -> Grant | None:

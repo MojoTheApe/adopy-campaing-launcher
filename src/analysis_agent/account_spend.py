@@ -785,7 +785,11 @@ def _entry_for(account: str):
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map
 
     entries = load_ad_account_map(paths.get_ad_account_map_path())
-    return entries.get(account)
+    if account in entries:
+        return entries[account]
+    from src.web import operational_auth
+
+    return operational_auth.team_entry(account)     # ACL-3635: аккаунт команды — из назначения Hub, не из карты
 
 
 class ProfileNotAttachable(RuntimeError):

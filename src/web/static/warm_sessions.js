@@ -487,6 +487,7 @@
           var secs = Number(r.elapsed_s);
           if (!lead && r.code === 'started' && isFinite(secs) && secs > 0) lead = 'Opened in ' + secs.toFixed(1) + ' s.';
           var opened = lead || 'Opened.';
+          if (r.status_reason === 'team') { homeFinish(btn, opened + note, false); homeRefresh(); return; }   // ACL-3635: not in this person's list
           homeFinish(btn, queued ? opened + ' Checking the account status…' + note
             : opened + ' The status was not read:' + (r.status_note ? note : ' ' + String(r.status_reason || 'it could not be queued').replace(/\.+$/, '') + '.'), !queued);
           homeRefresh();                                          // ACL-3630: "Open" turns into the green dot

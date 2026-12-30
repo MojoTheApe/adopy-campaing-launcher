@@ -354,7 +354,7 @@ def test_the_route_passes_the_names_read_beside(monkeypatch):
     got = []
     monkeypatch.setattr(ac, "read", lambda *args: (got.append(args), (200, {}))[1])
     TestClient(web.app, base_url="http://127.0.0.1").get("/api/company-traffic/account", params={"account": "AccA", "buyer": "Ann", "also": ["AccA PE", "AccA MX"]})
-    assert got == [("AccA", "Ann", "", "", "", "", ["AccA PE", "AccA MX"])]
+    assert got == [("AccA", "Ann", "", "", "", "", ["AccA PE", "AccA MX"], "")]
 
 
 def test_two_campaigns_of_the_name_give_no_name(world):  # noqa: F811

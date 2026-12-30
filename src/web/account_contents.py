@@ -7,6 +7,8 @@ Home's Duplicate. A name that is not certain is not given: the ad set goes to th
 "incomplete" when the Hub cut its list: only names the statistics prove by campaign id are given then.
 ``unsure`` marks an own saved item that can have more traffic than it shows; with no traffic of its own its numbers are
 None, not 0. Traffic without an ad set or ad name stays in the unknown item and makes no other item ``unsure``.
+ACL-3635: for an account of the viewer's team (``ref``, its Hub assignment) the list comes from the owner's saved data
+through the gateway, which asks the Hub about the right; without it the answer is the one of any other buyer.
 Only saved data is read: nothing goes to Meta, no profile is opened and nothing is written.
 """
 from __future__ import annotations
@@ -31,6 +33,7 @@ log = logging.getLogger(__name__)
 
 BAD_ACCOUNT = "Choose an account and a buyer."
 FAILED = "The account could not be read. Try again in a minute."
+NEVER_READ = "The campaigns of this account are not saved yet. They appear after the buyer refreshes the account."
 
 _GONE = ("DELETED", "ARCHIVED")
 
@@ -43,7 +46,7 @@ _reading = [threading.Lock() for _ in range(16)]        # one answer is asked on
 
 
 def read(account: str, buyer: str, country: str = "", date_from: str = "", date_to: str = "",
-         span: str = "", also: Iterable[str] = ()) -> tuple[int, dict]:
+         span: str = "", also: Iterable[str] = (), ref: str = "") -> tuple[int, dict]:
     """(HTTP status, JSON). Blocking: call it outside the event loop.
 
     ``also``: other names of the account the page reads beside this one and adds up; their traffic of this buyer
@@ -62,7 +65,7 @@ def read(account: str, buyer: str, country: str = "", date_from: str = "", date_
                     date.fromisoformat(value)
         except ValueError:
             return 400, {"error": ct.BAD_PERIOD}
-        return 200, _answer(account, buyer, country, date_from, date_to, span, {a.strip() for a in also})
+        return 200, _answer(account, buyer, country, date_from, date_to, span, {a.strip() for a in also}, ref.strip())
     except Exception:  # noqa: BLE001 - a short line for the person, the reason goes to the log
         log.exception("Account contents were not read")
         return 500, {"error": FAILED}
@@ -94,7 +97,8 @@ def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: s
                    and _known(r["adset"]) and any(r[k] for k in ct._SUMS.values())}  # noqa: SLF001
 
 
-def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str, span: str, also: set[str]) -> dict:
+def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str, span: str, also: set[str],
+            ref: str = "") -> dict:
     from src.web import cache
     from src.web.app import resolve_period
     from src.web.buyer import default_cm
@@ -110,6 +114,25 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     saved, snapshots, names, state = [], {}, {}, "ok"
     unsure: list[dict] = []             # saved ad sets that can have traffic not shown on them
     matched: dict[str, tuple[Any, dict]] = {}       # statistics ad set name -> (saved list, saved ad set)
+    team, team_error = None, ""
+    if ref and not mine:
+        team, team_error = _team_list(ref, account)
+    if team is not None:
+        saved = [team]
+
+        def in_team(name: str) -> list:
+            wanted = ct.compared_name(name)
+            return [a for a in team.adsets if _live(a) and ct.compared_name(a.get("name")) == wanted]
+        for name in adsets:
+            found = in_team(name)
+            if len(found) == 1:
+                matched[name] = (team, found[0])
+            else:
+                unsure += found
+        for _alias, name, beside in others:
+            found = in_team(name)
+            if not beside or len(found) != 1:
+                unsure += found
     if mine:
         listed = list(ci.saved_accounts())
         own = ct._own_names()  # noqa: SLF001
@@ -126,8 +149,8 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
             _labels, missing, found = ct.saved_for(alias, name, listed, snapshots, own)
             if not beside or missing or len(found) != 1:    # else the answer for that name shows it on this item
                 unsure += [obj for _label, _snap, obj in found]
-    elif adsets:
-        places = {name: {r["country"] for r in rows if r["adset"] == name} for name in adsets}
+    elif any(name not in matched for name in adsets):
+        places = {name: {r["country"] for r in rows if r["adset"] == name} for name in adsets if name not in matched}
         try:
             names, whole = _history_names(df, account, places)
             state = "ok" if whole else "incomplete"
@@ -182,10 +205,22 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
 
     read_at = [t for t in (getattr(s, "finished_at_utc", "") or getattr(s, "finished_at", "") for s in saved) if t]
     return {"period": {"from": date_from, "to": date_to}, "account": account, "buyer": buyer, "mine": mine,
+            "team": team is not None, "team_error": team_error,
             "stats_available": available, "currency": currency, "totals": _numbers(rows, available),
             "names": state, "saved_at": min(read_at, default=None),
             "saved_partial": any(getattr(s, "state", "") == "partial" for s in saved),
             "campaigns": finish(tree.campaigns), "adsets": finish(tree.adsets), "ads": finish(tree.ads)}
+
+
+def _team_list(ref: str, account: str) -> tuple[Any, str]:
+    """(the saved list of a member's account or None, why it is not here)."""
+    from src.web import operational_auth, team_accounts
+
+    try:
+        snap = team_accounts.saved_list(ref, account)
+    except operational_auth.Denied as exc:
+        return None, str(exc)
+    return snap, "" if snap is not None else NEVER_READ
 
 
 def _numbers(rows: list[dict], available: bool) -> dict:

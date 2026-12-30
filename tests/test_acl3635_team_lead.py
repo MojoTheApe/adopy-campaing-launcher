@@ -1,0 +1,299 @@
+"""ACL-3635: a team lead manages accounts of the team from the feed, server side.
+
+The Hub scope, Meta and the gateway are stand-ins, names and numbers are invented; no profile is opened."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.analysis_agent import account_spend, campaign_inventory as ci
+from src.web import account_contents as ac, company_teams, home_actions as ha, staging_budgets as budgets, team_accounts, warm_api
+from src.web import operational_auth as auth
+from src.web import app as web
+from tests import test_acl1800_campaign_commands as fb
+from tests.profile_lease_fakes import fake_profile
+from tests.test_acl3369_operational_auth import EMAIL as LEAD, client_call, scoped  # noqa: F401
+from tests.test_acl3555_home_actions import adset, world  # noqa: F401
+from tests.test_acl3634_team_accounts import (BUYER, BUYER_ROW, LEAD as GATE_LEAD, _Via, _routes, _run, call, cfg,  # noqa: F401
+                                              client, hub, seed, snapshot, by_ref)
+from tests.test_company_traffic import env, stats  # noqa: F401
+
+MEMBER = "member@example.test"
+ACC = "TeamAccount"
+REF = "2" * 64
+TEAM_PROFILE = fake_profile(ACC)
+
+
+def member_row(**more):
+    return {"account_name": ACC, "user_email": MEMBER, "canonical_id": fb.ACT_DIGITS, "ad_account_id": fb.ACT_DIGITS,
+            "profile_id": TEAM_PROFILE, "folder_id": "folder-test", "multilogin_instance": "B", "assignment_ref": REF,
+            "ready": True, **more}
+
+
+def map_file() -> Path:
+    from config import paths
+
+    return Path(paths.get_ad_account_map_path())
+
+
+@pytest.fixture
+def lead(scoped):  # noqa: F811
+    scoped["actor"]["role"] = "team_lead"
+    scoped["accounts"].append(member_row())
+    return scoped
+
+
+# -- the right and the profile of a team account ------------------------------
+
+def test_a_team_account_needs_no_synchronising_and_leaves_the_map_alone(lead):
+    before = map_file().read_bytes()
+    grant = auth.account(ACC)
+    assert (grant.owner, grant.actor, grant.role) == (MEMBER, LEAD, "team_lead")
+    assert account_spend._entry_for(ACC) is None                      # nothing outside the authorised work
+    seen = auth.run(grant, lambda: account_spend._entry_for(ACC), label=ACC)
+    assert (seen.ad_account_id, seen.profile_id, seen.folder_id, seen.multilogin_instance) == (
+        f"act_{fb.ACT_DIGITS}", TEAM_PROFILE, "folder-test", "B")
+    auth.run(grant, lambda: auth.verify_entry(account_spend._entry_for(ACC), ACC), label=ACC)
+    assert auth.run(grant, lambda: account_spend._entry_for("SomeOther"), label=ACC) is None
+    assert map_file().read_bytes() == before
+
+
+@pytest.mark.parametrize("role", ["admin", "buyer"])
+def test_only_a_lead_works_without_an_own_map_row(lead, role):
+    lead["actor"]["role"] = role
+    with pytest.raises(auth.Denied, match="Synchronize accounts first"):
+        auth.account(ACC)
+
+
+def test_an_own_account_still_needs_its_map_row(lead):
+    lead["accounts"][1]["user_email"] = LEAD
+    with pytest.raises(auth.Denied, match="Synchronize accounts first"):
+        auth.account(ACC)
+
+
+@pytest.mark.parametrize("row", [f"{ACC},act_{fb.ACT_DIGITS},{fake_profile('older')},folder-test,B",      # another profile
+                                 f"Else,act_{fb.ACT_DIGITS},{fake_profile('else')},folder-test,B"])       # its number at another name
+def test_a_map_that_contradicts_the_hub_is_refused(lead, row):
+    with map_file().open("a", encoding="utf-8") as f:
+        f.write(row + "\n")
+    with pytest.raises(auth.Denied):
+        auth.account(ACC)
+
+
+# -- commands -----------------------------------------------------------------
+
+@pytest.fixture
+def meta(lead, monkeypatch, tmp_path):
+    monkeypatch.setenv("ACL_BIND_HOST", "127.0.0.1")
+    monkeypatch.setattr(budgets.api, "api_enabled", lambda: True)
+    monkeypatch.setattr(budgets, "_bindings", {})
+    monkeypatch.setattr(budgets.commands, "_spawn_thread", lambda fn: fn())
+    w = fb.World(tmp_path)
+    real = w.open_session
+
+    def open_session(account, writing):
+        auth.verify_entry(account_spend._entry_for(account), account)     # as the real session does before the profile
+        return real(account, writing)
+    monkeypatch.setattr(budgets.api, "open_session", open_session)
+    monkeypatch.setattr(budgets.commands, "get_store", lambda: w.store)
+    return w
+
+
+STOP = {"account": ACC, "command": "set_status", "value": "PAUSED", "targets": [fb.t("campaign", fb.CAMP_CBO)]}
+RAISE = {"account": ACC, "command": "set_budget", "value": "70", "targets": [fb.t("campaign", fb.CAMP_CBO)]}
+
+
+def execute(op):
+    return budgets.dispatch("execute", {"revision_id": op["revision_id"], "idempotency_key": "key-0000001"})
+
+
+@pytest.mark.parametrize("body, wrote", [(STOP, {"status": "PAUSED"}), (RAISE, {"daily_budget": "7000"})])
+def test_a_lead_switches_and_raises_and_no_list_of_accounts_changes(meta, body, wrote):
+    before = map_file().read_bytes()
+    op, code = budgets.dispatch("preview", body)
+    assert code == 200 and not meta.meta.posts, op
+    execute(op)
+    final, _ = budgets.dispatch("status", op)
+    assert final["state"] == "Succeeded", final
+    assert [(p, {k: str(v) for k, v in params.items()}) for p, params in meta.meta.posts] == [(f"/{fb.CAMP_CBO}", wrote)]
+    assert map_file().read_bytes() == before
+    assert not list(map_file().parent.rglob("campaign_inventory.json"))      # no list of the account is kept here
+
+
+@pytest.mark.parametrize("who", ["lead of another team", "buyer", "signed out"])
+def test_others_are_refused_and_nothing_is_changed(meta, lead, monkeypatch, who):
+    if who == "signed out":
+        monkeypatch.setattr(auth.user_accounts, "load_key", lambda: "")
+    else:
+        lead["accounts"].pop()                       # the Hub scope of these people does not have the row
+        lead["actor"]["role"] = "buyer" if who == "buyer" else "team_lead"
+    for body in (STOP, RAISE):
+        got, code = budgets.dispatch("preview", body)
+        assert code == 403, got
+    assert not meta.sessions and not meta.meta.posts
+
+
+@pytest.mark.parametrize("change", ["taken away", "role", "other profile"])
+@pytest.mark.parametrize("body", [STOP, RAISE])
+def test_a_right_lost_after_the_preview_is_refused_at_the_next_command(meta, lead, change, body):
+    op, code = budgets.dispatch("preview", body)
+    assert code == 200
+    if change == "taken away":
+        lead["accounts"].pop()
+    elif change == "role":
+        lead["actor"]["role"] = "buyer"
+    else:
+        lead["accounts"][1]["profile_id"] = fake_profile("moved")
+    assert execute(op)[1] in (403, 409)
+    assert not meta.meta.posts
+
+
+# -- open and its state -------------------------------------------------------
+
+def test_open_takes_the_profile_of_the_assignment_and_the_state_is_shown(lead, monkeypatch):
+    opened, states = [], []
+
+    class Registry:
+        def open_many(self, items, *, job_id, on_result):
+            for label, entry in items:
+                auth.verify_entry(entry, label)
+                opened.append((label, entry.profile_id))
+                on_result(label, {"ok": True})
+
+        def states(self, pairs):
+            states.extend(pairs)
+            return {label: {"state": "warm"} for label, _pid in pairs}
+
+    monkeypatch.setattr(warm_api, "_registry", Registry)
+    monkeypatch.setattr(warm_api, "note_tab_lock", lambda label: False)
+    monkeypatch.setattr(warm_api, "availability", lambda: {"available": True, "actions": True})
+    before = map_file().read_bytes()
+    warm_api._JOBS["j"] = {"job_id": "j", "state": "running", "results": {ACC: {}}, "started": 0}
+    warm_api._run_open("j", [ACC])
+    got = warm_api._JOBS.pop("j")["results"][ACC]
+    assert opened == [(ACC, TEAM_PROFILE)] and got["ok"]
+    assert (got["status_read"], got["status_reason"]) == ("skipped", "team")
+    assert client_call("GET", f"/warm/state?account={ACC}&account=Unknown").json()["accounts"] == {ACC: {"state": "warm"}}
+    assert states == [(ACC, TEAM_PROFILE)] and map_file().read_bytes() == before
+    lead["accounts"].pop()
+    warm_api._JOBS["j"] = {"job_id": "j", "state": "running", "results": {ACC: {}}, "started": 0}
+    warm_api._run_open("j", [ACC])
+    assert warm_api._JOBS.pop("j")["results"][ACC]["code"] == "denied" and len(opened) == 1
+
+
+# -- what the page of a lead gets ---------------------------------------------
+
+def test_the_list_names_buyers_without_emails_and_says_the_state(cfg, client, monkeypatch):  # noqa: F811
+    seed(cfg, BUYER, "Demo One", note="hi", snap=snapshot("Demo One", account_status=2, disable_reason=1))
+    _routes(GATE_LEAD, monkeypatch, _Via(client))
+    monkeypatch.setattr(company_teams, "buyer_keys", lambda emails: {e: e.split("@")[0] for e in emails})
+    code, data = _run(web.api_team_accounts())
+    got = by_ref(data)[BUYER_ROW["assignment_ref"]]
+    assert code == 200 and got["buyer"] == "buyer" and got["note"] == "hi" and got["ready"] is True
+    assert got["state"]["key"] in ("dead", "unknown") and got["state"]["line"]
+    assert "@" not in json.dumps(data)
+
+
+def test_buyers_are_named_as_in_the_feed(monkeypatch):
+    company_teams.forget()
+    match = company_teams._match
+    monkeypatch.setattr(company_teams.user_accounts, "load_key", lambda: "key")
+    monkeypatch.setattr(company_teams, "_statistics_names", lambda: {match("a@example.test"): "Ann Stat"})
+    monkeypatch.setattr(company_teams, "_hub_answer", lambda *a: {"teams": [], "buyers": [
+        {"match": match("a@example.test"), "name": "Ann Hub"}, {"match": match("b@example.test"), "name": "Bob Hub"},
+        {"match": match("c@example.test"), "name": "ann stat"}]})
+    assert company_teams.buyer_keys(["a@example.test", "b@example.test", "c@example.test", "d@example.test"]) == {
+        "a@example.test": "ann stat", "b@example.test": "bob hub"}
+
+
+@pytest.mark.parametrize("label, doubt", [("Demo One", ""), ("Demo 7 CO", "similar"), (None, "unread")])
+def test_the_lead_is_told_when_the_buyer_may_not_see_the_note(cfg, client, hub, label, doubt):  # noqa: F811
+    if label == "Demo 7 CO":
+        hub.rows[0] = {**BUYER_ROW, "account_name": "Demo 7"}
+    if label:
+        seed(cfg, BUYER, label)
+    _, data = call(client, "/team/accounts", GATE_LEAD)
+    assert by_ref(data)[BUYER_ROW["assignment_ref"]]["note_doubt"] == doubt
+
+
+def test_a_proven_other_name_is_no_doubt(cfg, client, hub):  # noqa: F811
+    from src.analysis_agent.account_refresh_machine import binding_values
+
+    hub.rows[0] = {**BUYER_ROW, "account_name": "Demo 7"}
+    seed(cfg, BUYER, "Demo 7 CO", binding=binding_values(f"act_{BUYER_ROW['ad_account_id']}", BUYER_ROW["profile_id"]))
+    _, data = call(client, "/team/accounts", GATE_LEAD)
+    assert by_ref(data)[BUYER_ROW["assignment_ref"]]["note_doubt"] == ""
+
+
+# -- campaigns of a team account ----------------------------------------------
+
+def gateway(monkeypatch, *, status=200, name="AccB", own=False, error="No."):
+    raw = ci.Snapshot(account="other label", state="ok", finished_at_utc="2026-03-04T07:00:00+00:00", currency="USD",
+                      campaigns=[{"id": "1", "name": "Camp", "status": "ACTIVE", "effective_status": "ACTIVE", "daily_budget": 5000}],
+                      adsets=[adset(name="set-2")]).to_dict()
+    data = {"ok": True, "assignment_ref": REF, "account_name": name, "own": own, "saved_at": raw["finished_at_utc"], "snapshot": raw}
+    monkeypatch.setattr(team_accounts, "call", lambda path, body: (status, data if status == 200 else {"ok": False, "error": error}))
+    return data
+
+
+def history(monkeypatch, at):
+    op = {"account": "AccB", "updated_at": at, "affected": [
+        {"level": "campaign", "id": "1", "field": "daily_budget", "saved": 7000, "result": "saved"},
+        {"level": "campaign", "id": "1", "field": "status", "saved": "PAUSED", "result": "refused"}]}
+    monkeypatch.setattr(budgets.commands, "get_store", lambda: SimpleNamespace(history=lambda limit: [op]))
+
+
+def contents(ref=REF):
+    ac.forget()
+    status, data = ac.read("AccB", "Bob", "Kuwait", "2026-03-01", "2026-03-31", ref=ref)
+    assert status == 200
+    return data
+
+
+def test_a_team_account_shows_the_saved_campaigns_by_id(world, monkeypatch):  # noqa: F811
+    gateway(monkeypatch)
+    history(monkeypatch, "2026-03-04T06:00:00Z")                      # before the list was read
+    data = contents()
+    assert data["team"] is True and data["mine"] is False and data["team_error"] == ""
+    camp = data["campaigns"][0]
+    assert (camp["id"], camp["account"], camp["budget"]["amount"]) == ("1", "AccB", 50.0)
+    assert data["totals"]["spend"] == contents(ref="")["totals"]["spend"]
+    history(monkeypatch, "2026-03-04T08:00:00Z")                      # the lead's own later change, only what Meta confirmed
+    camp = contents()["campaigns"][0]
+    assert (camp["budget"]["amount"], camp["status"]) == (70.0, "ACTIVE")
+
+
+@pytest.mark.parametrize("answer, words", [({"status": 403, "error": "Outside."}, "Outside."), ({"name": "Other 5"}, "another account"),
+                                           ({"own": True}, "another account")])
+def test_without_the_right_the_answer_is_the_one_of_any_other_buyer(world, monkeypatch, answer, words):  # noqa: F811
+    gateway(monkeypatch, **answer)
+    data = contents()
+    assert data["team"] is False and words in data["team_error"]
+    assert not any(x["id"] for level in ("campaigns", "adsets", "ads") for x in data[level])
+
+
+def test_stop_and_raise_of_a_feed_row_find_the_ids_of_a_team_account(world, monkeypatch):  # noqa: F811
+    history(monkeypatch, "2026-03-04T06:00:00Z")
+    assert ha.target("Kuwait", "AccB", "set-2")[0] == 403
+    gateway(monkeypatch)
+    status, got = ha.target("Kuwait", "AccB", "set-2", REF)
+    assert status == 200 and got["ok"], got
+    assert (got["account"], got["stop"]["id"], got["budget"]["id"], got["budget"]["amount"]) == ("AccB", "11", "1", 50.0)
+    gateway(monkeypatch, status=403, error="Outside.")
+    assert ha.target("Kuwait", "AccB", "set-2", REF) == (403, {"error": "Outside."})
+
+
+# -- whose note it is: two more borders of the rule (review of ACL-3634) -------
+
+def test_a_saved_list_of_an_account_the_person_does_not_have_proves_nothing():
+    same = auth.note_identity([dict(BUYER_ROW)], BUYER, {"Demo Three": {"machine_binding": "f" * 64}})
+    assert same("Demo Three") != same("Demo One") and same("Demo Three") == ("name", "demo three")
+
+
+def test_another_tail_is_not_joined_while_the_ad_account_is_unknown():
+    rows = [{**BUYER_ROW, "account_name": name, "ad_account_id": "", "canonical_id": ""} for name in ("Elf191 SA", "Elf191 PE")]
+    same = auth.note_identity(rows, BUYER, {})
+    assert len({same("Elf191 SA"), same("Elf191 PE"), same("Elf191 CO")}) == 3

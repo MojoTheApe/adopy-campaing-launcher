@@ -476,8 +476,8 @@ def _saved_budget(snap: Any, row: dict) -> Optional[float]:
 
 # -- the request --------------------------------------------------------------
 
-def _refusal() -> Optional[tuple[int, dict]]:
-    """None when the Hub confirms that the signed-in person is active."""
+def _refusal(who: Optional[dict] = None) -> Optional[tuple[int, dict]]:
+    """None when the Hub confirms that the signed-in person is active. ``who`` gets the confirmed ``role``."""
     from src.analysis_agent import connection_settings
     from src.web import my_buyers, user_accounts, web_child
 
@@ -496,6 +496,8 @@ def _refusal() -> Optional[tuple[int, dict]]:
     actor = data.get("actor")
     if not isinstance(actor, dict) or actor.get("email") != email or actor.get("role") not in _ROLES:
         return 403, {"error": NO_ACCESS}
+    if who is not None:
+        who["role"] = actor["role"]
     return None
 
 
@@ -512,7 +514,8 @@ def _viewer_goals(viewer: str) -> Optional[list[dict]]:
 def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, dict]:
     """(HTTP status, JSON). Blocking: call it outside the event loop."""
     try:
-        refusal = _refusal()
+        who: dict = {}
+        refusal = _refusal(who)
         if refusal is not None:
             return refusal
         date_from, date_to, span = date_from.strip(), date_to.strip(), span.strip()
@@ -523,8 +526,8 @@ def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, d
         except ValueError:
             return 400, {"error": BAD_PERIOD}
 
-        from src.analysis_agent import cm_map
-        from src.web import cache, company_teams
+        from src.analysis_agent import account_names, cm_map
+        from src.web import cache, company_teams, web_child
         from src.web.app import _filter_by_period, resolve_period
         from src.web.buyer import default_cm
 
@@ -536,7 +539,11 @@ def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, d
         join_teams(answer, company_teams.read())
         add_accounts_without_spend(answer, company_teams.read_accounts(), viewer)
         add_own_budgets(answer["rows"])
-        return 200, {"period": {"from": date_from, "to": date_to},
+        lead = who.get("role") == "team_lead" and web_child.is_web_child()
+        if lead:        # ACL-3635: the page finds the team account of a line by the same key
+            for r in answer["rows"]:
+                r.setdefault("account_key", account_names.account_key(r["account"]))
+        return 200, {"period": {"from": date_from, "to": date_to}, "lead": lead,
                      "stats_time": cache.cache_built_at() if df is not None else None, **answer}
     except Exception:  # noqa: BLE001 - a short line for the person, the reason goes to the log
         log.exception("Company traffic was not read")

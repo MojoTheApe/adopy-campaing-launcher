@@ -65,11 +65,11 @@
     var link = document.querySelector('.sidebar-link[data-view="accounts"]');
     if (link) link.click();
   }
-  function explain(text, account) {
+  function explain(text, account, team) {
     dialog('Nothing was changed', function (d, button) {
       d.appendChild(el('p', text));
       button('Close');
-      if (account) button('Open account', 'ha-pri', function () { openAccount(account); });
+      if (account && !team) button('Open account', 'ha-pri', function () { openAccount(account); });
     });
   }
 
@@ -158,7 +158,7 @@
         say(row, 'Saved', 'ok');
         return window.aclCompanyTraffic.reload();
       }
-      if (res.kind === 'unknown') return say(row, 'The result is not known. Check the campaign in the account before trying again.', 'bad', got.account);
+      if (res.kind === 'unknown') return say(row, 'The result is not known. Check the campaign in the account before trying again.', 'bad', row.team ? '' : got.account);
       var text = res.message || Object.keys(res.notes).map(function (k) { return res.notes[k]; }).filter(Boolean)[0] || 'Failed. Nothing was changed.';
       say(row, reason(text), 'bad');
       return window.aclCompanyTraffic.reload();
@@ -175,16 +175,16 @@
     var account = row.account;
     window.acmCommands.home.availability().then(function (avail) {
       if (!avail.available) throw new Error('Commands unavailable: ' + (avail.reason || 'not on this computer'));
-      return read('/api/company-traffic/target', row);
+      return read('/api/company-traffic/target', row, row.team ? { ref: row.team.assignment_ref } : null);
     }).then(function (got) {
       account = got.account || account;
-      if (!got.ok) { say(row, ''); return explain(got.reason, account); }
+      if (!got.ok) { say(row, ''); return explain(got.reason, account, row.team); }
       if (kind === 'stop') {
-        if (!got.stop.running) { say(row, ''); return explain('This campaign is already stopped.', account); }
+        if (!got.stop.running) { say(row, ''); return explain('This campaign is already stopped.', account, row.team); }
         return command(row, got, { command: 'set_status', value: 'PAUSED', targets: [{ level: got.stop.level, id: got.stop.id }] }, got.stop);
       }
       var b = got.budget;
-      if (!b) { say(row, ''); return explain('The budget of this campaign was not read. Open the account and refresh it.', account); }
+      if (!b) { say(row, ''); return explain('The budget of this campaign was not read. ' + (row.team ? 'It appears after the buyer refreshes the account.' : 'Open the account and refresh it.'), account, row.team); }
       var what = b.kind === 'lifetime' ? 'lifetime budget' : 'daily budget';
       return window.acmCommands.home.editValue({
         title: 'Raise budget', label: 'New ' + what, currency: got.currency, value: '',
@@ -244,14 +244,15 @@
     // ACL-3631: a row of an opened account with a saved id has its own Raise budget and Stop, by that id;
     // a campaign of several ad sets has them on Ad sets.
     var duplicateOnly = box.getAttribute('data-only') === 'duplicate';
-    if (row.mine && !duplicateOnly && row.stopped) box.appendChild(el('span', 'Stopped', 'ha-muted'));
-    else if (row.mine && !duplicateOnly) {
+    var managed = row.mine || (row.team && row.team.ready);        // ACL-3635: a lead's team account too
+    if (managed && !duplicateOnly && row.stopped) box.appendChild(el('span', 'Stopped', 'ha-muted'));
+    else if (managed && !duplicateOnly) {
       add('raise', 'Raise budget', row.advice === 'raise' ? 'ha-go' : '', function (r) { act(r, 'raise'); });
       add('stop', 'Stop', row.advice === 'stop' ? 'ha-no' : '', function (r) { act(r, 'stop'); });
     }
     var line = box.closest('#aov tr.ct-launch');
     if (line && phone.matches && box.parentNode !== line.cells[0]) line.cells[0].appendChild(box);
-    add('duplicate', 'Duplicate', !row.mine && row.advice === 'raise' ? 'ha-go' : '', duplicate);
+    add('duplicate', 'Duplicate', !managed && row.advice === 'raise' ? 'ha-go' : '', duplicate);
     // A row the statistics could not match to an ad set names nothing to act on.
     if (!row.matched) box.querySelectorAll('[data-ha="raise"], [data-ha="stop"]').forEach(function (b) { b.remove(); });
     paintSaid(box);

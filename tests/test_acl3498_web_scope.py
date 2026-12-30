@@ -133,7 +133,7 @@ def test_lists_show_only_the_scope(role, monkeypatch):
     from src.web import warm_api
 
     asked = []
-    monkeypatch.setattr(warm_api, "state", lambda labels: asked.append(labels) or {"accounts": {}})
+    monkeypatch.setattr(warm_api, "state", lambda labels, *_profiles: asked.append(labels) or {"accounts": {}})
     client_call("GET", "/warm/state", params=[("account", ACCOUNT), ("account", FOREIGN)])
     assert asked == [[ACCOUNT]]
     monkeypatch.setattr(jobs, "slots_snapshot", lambda: {"accounts": [{"account": ACCOUNT}, {"account": FOREIGN}]})

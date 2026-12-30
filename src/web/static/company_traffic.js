@@ -44,7 +44,8 @@
     own: '', accounts: [], island: null, ownMap: { available: true, items: [] },
     why: new Set(),                     // campaigns whose Check reason is open (ACL-3627)
     q: [],                              // words of the account search (ACL-3630)
-    acts: new Map(), cnodes: new Map(), menu: ''
+    acts: new Map(), cnodes: new Map(), menu: '',
+    team: { asked: false, seq: 0, items: [], error: '' }        // ACL-3635: a lead's team accounts, asked once and on fresh statistics
   };
 
   /* My campaigns: `allClosed` is the last Expand all / Collapse all, kept in this browser; `flipped` holds the
@@ -214,7 +215,7 @@
     S.data.countries.forEach(function (c) { countries[c.name] = c; if (!(idOf(c.code, c.name) in ids)) ids[idOf(c.code, c.name)] = c.name; });
     function entry(country, buyer, account, mine) {
       var key = JSON.stringify([country, buyer, account]);
-      if (!map.has(key)) map.set(key, { key: key, country: country, account: account, buyer: buyer, mine: mine, rows: [], late: [], keys: [], map: [], tips: [], alias: '', fits: [] });
+      if (!map.has(key)) map.set(key, { key: key, team: null, country: country, account: account, buyer: buyer, mine: mine, rows: [], late: [], keys: [], map: [], tips: [], alias: '', fits: [] });
       return map.get(key);
     }
     S.ownMap.items.forEach(function (a) {
@@ -253,12 +254,19 @@
       if (!seen.has(JSON.stringify([country, a.buyer, fold(a.account)]))) entry(country, a.buyer, a.account, false);
     });
     S.countries = countries;
+    map.forEach(function (e) {
+      e.team = e.mine ? null : teamItem(e);
+      e.rows.forEach(function (r) { r.team = e.team; });
+      if (e.team && e.team.state.line) e.tips.push(e.team.state.line);
+    });
     // One state per account of a buyer, in whatever countries it stands.
     var list = Array.from(map.values());
     function who(e) { return JSON.stringify([e.buyer, fold(e.account)]); }
     list.forEach(function (e) {
       var s = states[who(e)] = states[who(e)] || { map: [], spent: false };
       s.map = s.map.concat(e.map);
+      // a list nobody has read says nothing: the state then comes from the traffic, as for any other buyer
+      if (e.team && ['dead', 'issue', 'active'].indexOf(e.team.state.key) !== -1) s.map.push(e.team.state.key);
       s.spent = s.spent || e.rows.some(function (r) { return r.spend > 0; });
     });
     list.forEach(function (e) {
@@ -275,6 +283,39 @@
     return list;
   }
   /* Accounts of the chosen market, teams and buyers; only theirs under «My accounts», only matching ones under an advice. */
+  /* ACL-3635: the team account a line of another buyer means: by its name, else the only one of its key. */
+  function teamItem(e) {
+    var theirs = S.team.items.filter(function (t) { return t.buyer && t.buyer === e.buyer; });
+    var named = theirs.filter(function (t) { return fold(t.account_name) === fold(e.account); });
+    if (!named.length) {
+      var row = e.rows.concat(e.late)[0];
+      if (row && row.account_key) named = theirs.filter(function (t) { return t.key === row.account_key; });
+    }
+    return named.length === 1 ? named[0] : null;
+  }
+  function loadTeam() {
+    if (!S.data || !S.data.lead) { S.team.items = []; S.team.error = ''; return; }
+    var seq = ++S.team.seq;
+    S.team.asked = true;
+    fetch('/api/team-accounts', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok || !j.accounts) throw new Error(j.error || '');
+          return j;
+        });
+      })
+      .then(function (j) {
+        if (seq !== S.team.seq) return;
+        S.team.items = j.accounts.filter(function (t) { return !t.own; });
+        S.team.error = '';
+        draw();
+      }, function (e) {
+        if (seq !== S.team.seq) return;
+        S.team.error = e && e.message && !(e instanceof TypeError) ? e.message : 'Team accounts could not be loaded.';
+        draw();
+      });
+  }
+
   function accountsShown() {
     var out = [];
     S.accounts.forEach(function (e) {
@@ -434,11 +475,13 @@
   /* Own accounts first; then by spend, those without spend last, then by name (ACL-3627). */
   function sortAccounts(list) {
     return list.sort(function (a, b) {
-      return b.mine - a.mine || b.spent - a.spent || b.spend - a.spend || a.account.localeCompare(b.account) || a.buyer.localeCompare(b.buyer);
+      return b.mine - a.mine || !!b.team - !!a.team || b.spent - a.spent || b.spend - a.spend || a.account.localeCompare(b.account) || a.buyer.localeCompare(b.buyer);
     });
   }
-  function who(mine, buyer) { return mine ? '<span class="ct-me">Me</span>' : esc(buyerName(buyer)); }
-  function mineClass(mine) { return mine ? ' ct-mine' : ''; }
+  function who(x) {
+    return x.mine ? '<span class="ct-me">Me</span>' : (x.team ? '<span class="ct-teamtag">Team</span> ' : '') + esc(buyerName(x.buyer));
+  }
+  function mineClass(x) { return x.mine ? ' ct-mine' : x.team ? ' ct-team' : ''; }
   function moreRow(key, left, cls) {
     return '<tr class="ct-rest' + cls + '"><td class="ct-l' + (cls ? ' ct-in' : '') + '" colspan="12"><button type="button" class="ct-more" data-ct-more="' +
       esc(key) + '" data-f="more:' + esc(key) + '">Show ' + left + ' more</button></td></tr>';
@@ -453,7 +496,7 @@
         stopped + '</span>';
     var state = '<span class="ct-state' + (g.fits.length ? ' ct-fits" title="' + esc(stateWords(g)) + '. The statistics name fits more than one of your accounts, so this traffic is not added to any of them"'
       : '"' + (g.tips.length ? ' title="' + esc(g.tips[0]) + '"' : '')) + '>' + (g.fits.length ? '' : dot(g.state)) + esc(stateWords(g)) + '</span>';
-    var owner = who(g.mine, g.buyer) + ' ' + state;
+    var owner = who(g) + ' ' + state;
     var full = mode === 'rows' && readable(g) ? '<button type="button" class="ct-full" data-ct-full="' + key + '" data-f="full:' + key +
       '" aria-label="Show campaigns, ad sets and ads of ' + name + '">Show details</button>' : '';
     var cells = (g.rows.length || g.late.length ? numbers(g.rows, g.late) : NONE);
@@ -462,8 +505,8 @@
       // the budget cell of an account line is empty: the controls of an own account take its room too
       end = '<td class="ct-last ct-has-acts" colspan="2">' + (mapItems(g.account).length ? '<span data-ct-acts="' + key + '"></span>'
         : '<span class="ct-muted ct-offmap" title="Add the account to your map to manage it here">Not on your map</span>') + full;
-    }
-    return '<tr class="ct-acct' + mineClass(g.mine) + '"><td class="ct-l ct-in">' + head + phoneLine(owner, g.rows, g.late) +
+    } else if (g.team) end = '<td class="ct-last ct-has-acts" colspan="2"><span data-ct-acts="' + key + '"></span>' + full;
+    return '<tr class="ct-acct' + mineClass(g) + '"><td class="ct-l ct-in">' + head + phoneLine(owner, g.rows, g.late) +
       '<td class="ct-l ct-owner">' + owner + cells + end + '</tr>';
   }
 
@@ -483,7 +526,38 @@
   function firstLine(text) { var l = String(text).split('\n')[0].trim(); return l.length > 60 ? l.slice(0, 60) + '…' : l; }
 
   /* The controls of one own account line. Built again only when what they act on changes. */
+  function noteField(kind, key, name, f) {
+    return '<span class="amap-acct-note ct-notef" role="button" tabindex="0" data-note-kind="' + kind + '" data-account="' + esc(name.trim()) + '"' +
+      (key ? ' data-key="' + esc(key) + '"' : '') + ' data-f="note:' + esc(f) + '" aria-label="Note for ' + esc(name) + '"><span class="amap-note-box"></span></span>';
+  }
+  function openControl(name, f) {
+    return '<span class="aov-open-wrap ct-openw"><button type="button" class="ct-open" data-aov-open="' + esc(name) + '" data-ct-open data-aov-label="Open" data-f="open:' +
+      esc(f) + '" hidden>Open</button><span class="ct-opened" role="img" aria-label="Opened" title="Opened" hidden></span>' +
+      '<small class="aov-open-msg" role="status" aria-live="polite"></small></span>';
+  }
+  /* ACL-3635: an account of the lead's team: the shared note and Open; it is removed only by its buyer. */
+  function teamNode(entry) {
+    var item = entry.team, sig = JSON.stringify(['team', item.assignment_ref, item.account_name, item.ready]), node = S.acts.get(entry.key);
+    if (!node || node._sig !== sig) {
+      node = document.createElement('span');
+      node.className = 'ct-own-acts';
+      node.setAttribute('data-key', entry.key);
+      node.innerHTML = noteField('team', item.assignment_ref, item.account_name, entry.key) + (item.ready ? openControl(item.account_name, entry.key) : '') +
+        '<small class="ct-nerr" role="alert" hidden></small><small class="ct-ndoubt" hidden></small>';
+      node._sig = sig; node._account = item.account_name; node._ref = item.assignment_ref;
+      S.acts.set(entry.key, node);
+    }
+    node._item = item;
+    paintNote(node);
+    return node;
+  }
+  var DOUBTS = {
+    similar: 'The buyer may not see this note: a similar account name is on their Home, and it is not proven to be the same account.',
+    unread: 'The buyer may not see this note: their Home has not read this account yet, so its name there is not known.'
+  };
+
   function actsNode(entry) {
+    if (entry.team) return teamNode(entry);
     var items = mapItems(entry.account), item = items[0];
     if (!item) return null;
     var here = items.find(function (a) { return a.key && sameCountry(a, entry.country); });
@@ -491,18 +565,14 @@
     var sig = JSON.stringify([item.account, here ? [here.key, here.country] : null, profile]);
     var node = S.acts.get(entry.key);
     if (node && node._sig === sig) { node._item = item; node._here = here; paintNote(node); return node; }
-    var name = item.account, open = !profile ? '' :
-      '<span class="aov-open-wrap ct-openw"><button type="button" class="ct-open" data-aov-open="' + esc(name) + '" data-ct-open data-aov-label="Open" data-f="open:' +
-      esc(entry.key) + '" hidden>Open</button><span class="ct-opened" role="img" aria-label="Opened" title="Opened" hidden></span>' +
-      '<small class="aov-open-msg" role="status" aria-live="polite"></small></span>';
+    var name = item.account, open = !profile ? '' : openControl(name, entry.key);
     var laptop = profile && window.aclBuyerHold ? icon('laptop', 'Open on my laptop', name) : '';
     // an account without a profile keeps the room of what it lacks, so the note fields stand in one line
     if (!profile) open = '<span class="ct-gap ct-gap-open"></span>' + (window.aclBuyerHold ? '<span class="ct-gap ct-gap-ic"></span>' : '');
     node = document.createElement('span');
     node.className = 'ct-own-acts';
     node.setAttribute('data-key', entry.key);
-    node.innerHTML = '<span class="amap-acct-note ct-notef" role="button" tabindex="0" data-note-kind="account" data-account="' + esc(name.trim()) +
-      '" data-f="note:' + esc(entry.key) + '" aria-label="Note for ' + esc(name) + '"><span class="amap-note-box"></span></span>' + open +
+    node.innerHTML = noteField('account', '', name, entry.key) + open +
       '<span class="ct-icons">' + laptop + (here ? icon('unlink', 'Remove from ' + here.country, name) : '') +
       icon('bin', 'Remove from ACM', name, ' ct-bin') + '</span>' +
       '<small class="ct-nerr" role="alert" hidden></small>';
@@ -514,7 +584,7 @@
   /* The saved note, or the text that could not be saved with the reason. */
   function paintNote(node) {
     var field = node.querySelector('.ct-notef'), item = node._item;
-    var notes = window.aclAccountNotes, bad = notes && notes.failed(node._account.trim());
+    var notes = window.aclAccountNotes, bad = notes && (node._ref ? notes.failed(node._ref, 'team') : notes.failed(node._account.trim()));
     var saved = item.note || '', shown = bad && bad.text != null ? bad.text : saved;
     field.setAttribute('data-note', saved);
     field.title = shown;
@@ -523,13 +593,20 @@
     var line = node.querySelector('.ct-nerr');
     line.hidden = !node._noteError && !bad;
     line.textContent = bad ? 'Note not saved: ' + bad.error : node._noteError || '';
+    var doubt = node.querySelector('.ct-ndoubt');
+    if (doubt) { doubt.textContent = saved ? DOUBTS[item.note_doubt] || '' : ''; doubt.hidden = !doubt.textContent; }
   }
   function noteChanged(e) {
     var d = e.detail;
+    if (d.kind === 'team') {
+      S.team.items.forEach(function (t) { if (t.assignment_ref === d.key && d.text != null && !d.error) t.note = d.text; });
+      S.acts.forEach(function (node) { if (node._ref === d.key) { node._noteError = d.error || ''; paintNote(node); } });
+      return;
+    }
     if (d.kind !== 'account') return;
     if (d.text != null && !d.error) S.ownMap.items.forEach(function (a) { if (a.account.trim() === d.key) a.note = d.text; });
     S.acts.forEach(function (node) {
-      if (node._account.trim() !== d.key) return;
+      if (node._ref || node._account.trim() !== d.key) return;
       node._item = mapItems(node._account)[0] || node._item;
       node._noteError = d.error || '';
       paintNote(node);
@@ -553,7 +630,8 @@
   }
   function profileAccounts() {
     readIsland();
-    return S.ownMap.items.filter(function (a) { return a.has_profile; }).map(function (a) { return a.account; });
+    return S.ownMap.items.filter(function (a) { return a.has_profile; }).map(function (a) { return a.account; })
+      .concat(S.team.items.filter(function (t) { return t.ready; }).map(function (t) { return t.account_name; }));
   }
 
   /* The running daily budget of an account as the feed knows it; '' when a budget of a running launch is not known. */
@@ -810,9 +888,9 @@
       msg: tools.querySelector('#ct-new-msg') });
   }
   function campaignRow(r) {
-    return '<tr class="ct-row' + mineClass(r.mine) + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
-      esc(launchName(r)) + '</b>' + phoneLine(who(r.mine, r.buyer), [r]) + '<td class="ct-l">' +
-      who(r.mine, r.buyer) + numbers([r]) +
+    return '<tr class="ct-row' + mineClass(r) + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
+      esc(launchName(r)) + '</b>' + phoneLine(who(r), [r]) + '<td class="ct-l">' +
+      who(r) + numbers([r]) +
       '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td class="ct-last">' +
       (r.advice === 'check' ? checkChip(r) + ' ' : '') + actions(r) + (S.why.has(whyKey(r)) && r.advice === 'check' ? whyLine(r) : '') + '</tr>';
   }
@@ -836,7 +914,7 @@
   /* -- inside an account (ACL-3629) ---------------------------------------- */
 
   /* Something to show: traffic, or an own account, which can have saved campaigns. */
-  function expandable(g) { return !!(g.rows.length || g.late.length || (g.mine && readable(g))); }
+  function expandable(g) { return !!(g.rows.length || g.late.length || ((g.mine || g.team) && readable(g))); }
   /* The server is asked by account and buyer names; a line without one of them shows the feed's rows only. */
   function readable(g) { return !!(g.account && g.buyer); }
   /* '' closed, 'rows' the campaign rows of the feed (nothing is asked), 'full' opened by the person: the tabs. */
@@ -860,7 +938,8 @@
     // The names read together: traffic under one of them is on the screen, so it makes no number of another doubtful.
     asks.forEach(function (a) {
       a.also = asks.filter(function (b) { return b !== a && b.country === a.country; }).map(function (b) { return b.account; });
-      a.key = JSON.stringify([a.key, a.also]);
+      a.ref = e.team ? e.team.assignment_ref : '';
+      a.key = JSON.stringify([a.key, a.also, a.ref]);
     });
     return asks;
   }
@@ -894,6 +973,7 @@
     var period = S.data.period || {}, seq = S.seq;
     var q = new URLSearchParams({ account: got.ask.account, buyer: got.ask.buyer, country: got.ask.country });
     got.ask.also.forEach(function (name) { q.append('also', name); });
+    if (got.ask.ref) q.set('ref', got.ask.ref);
     if (period.from) q.set('date_from', period.from);
     if (period.to) q.set('date_to', period.to);
     got.state = 'busy';
@@ -929,7 +1009,8 @@
   }
   /* Answers for several statistics names of one account: the same saved item is one row, its numbers added up. */
   function merged(list) {
-    var out = { names: 'ok', saved_partial: list.some(function (d) { return d.saved_partial; }) };
+    var out = { names: 'ok', saved_partial: list.some(function (d) { return d.saved_partial; }),
+      team_error: (list.find(function (d) { return d.team_error; }) || {}).team_error || '' };
     ['incomplete', 'unavailable'].forEach(function (state) { if (list.some(function (d) { return d.names === state; })) out.names = state; });
     TABS.forEach(function (t) {
       var items = new Map();
@@ -1050,8 +1131,9 @@
       '<td>' + budgetCell + '<td class="ct-last">' + end + '</tr>';
   }
 
-  /* ACL-3631: the viewer's own account that is on the map is managed here (feed_manage.js). */
+  /* ACL-3631: the viewer's own account that is on the map is managed here (feed_manage.js); ACL-3635: a lead's team account. */
   function managed(e, data) {
+    if (e.team) return !!(window.aclFeedManage && data.team && e.team.ready);
     return !!(window.aclFeedManage && e.mine && data.mine && !e.fits.length && S.ownMap.available && mapItems(e.account).length);
   }
   function panel(e, kind, data, manage) {
@@ -1087,6 +1169,7 @@
       if (S.advice) words.push('Everything in this account is shown, not only ' + ADVICE.find(function (a) { return a[0] === S.advice; })[1] + '.');
       if (data.names === 'incomplete') words.push('Some campaign names could not be checked; those ad sets are under “Campaign name not known”.');
       if (data.names === 'unavailable') words.push('Campaign names could not be loaded. Ad sets and ads are shown.');
+      if (e.team && data.team_error) words.push('This account cannot be managed here now: ' + esc(data.team_error));
       if (data.saved_partial) words.push('The saved campaign list of this account is not complete.');
       var more = 'tab:' + e.key + chosen;
       var manage = managed(e, data) ? window.aclFeedManage.panel(e.key, chosen, data, data[chosen].slice(0, S.more[more] || ROWS)) : null;
@@ -1189,7 +1272,7 @@
 
   function chip(e) {
     var t = sum(e.rows), name = e.account || 'No account name';
-    return '<button type="button" class="ct-chip' + mineClass(e.mine) + '" data-state="' + e.state + '" data-ct-chip="' + esc(e.key) + '" data-f="chip:' + esc(e.key) +
+    return '<button type="button" class="ct-chip' + mineClass(e) + '" data-state="' + e.state + '" data-ct-chip="' + esc(e.key) + '" data-f="chip:' + esc(e.key) +
       '" title="' + esc(name) + ' · ' + esc(stateWords(e)) + '">' + (e.mine ? '' : esc(buyerName(e.buyer).split(' ')[0]) + ' · ') + '<b>' + esc(name) + '</b> ' +
       (e.spent ? money(t.spend, t.cur) + ' · ' + t.ftds + ' FTD<span class="ct-sr">, ' + esc(stateWords(e)) + '</span>' : esc(stateWords(e))) + '</button>';
   }
@@ -1274,8 +1357,8 @@
     var t = sum([r]), res = result(r);
     var note = r.advice === 'check' ? '<span class="ct-chk">' + checkReason(r) + '</span>'
       : '<span class="ct-res" data-tone="' + res.tone + '">' + res.text + '</span>';
-    return '<li class="ct-item' + (r.mine ? ' ct-mine' : '') + '"><div class="ct-line">' + flag(r.country) + '<b>' + esc(launchName(r)) + '</b><span class="ct-muted">' +
-      esc((r.mine ? '' : buyerName(r.buyer) + ' · ') + r.account) + '</span></div><div class="ct-line"><span>' + r.ftds + ' FTDs · CPA ' + per(t, t.ftds) +
+    return '<li class="ct-item' + mineClass(r) + '"><div class="ct-line">' + flag(r.country) + '<b>' + esc(launchName(r)) + '</b><span class="ct-muted">' +
+      (r.team ? '<span class="ct-teamtag">Team</span> ' : '') + esc((r.mine ? '' : buyerName(r.buyer) + ' · ') + r.account) + '</span></div><div class="ct-line"><span>' + r.ftds + ' FTDs · CPA ' + per(t, t.ftds) +
       '</span>' + note + actions(r) + '</div></li>';
   }
   function column(key, title, rows) {
@@ -1288,10 +1371,10 @@
   function board() {
     function ratio(r) { return r.ftds ? r.spend / r.ftds / goalOf(r) : 9e9; }
     function pick(advice, mine) {
-      return base().filter(function (r) { return r.advice === advice && r.mine === mine; }).sort(function (a, b) { return ratio(a) - ratio(b); });
+      return base().filter(function (r) { return r.advice === advice && !!(r.mine || r.team) === mine; }).sort(function (a, b) { return b.mine - a.mine || ratio(a) - ratio(b); });
     }
-    var check = base().filter(function (r) { return r.advice === 'check'; }).sort(function (a, b) { return b.mine - a.mine || b.spend - a.spend; });
-    return '<div class="ct-board">' + column('raise', 'Raise my budget', pick('raise', true)) + column('stop', 'Stop', pick('stop', true)) +
+    var check = base().filter(function (r) { return r.advice === 'check'; }).sort(function (a, b) { return b.mine - a.mine || !!b.team - !!a.team || b.spend - a.spend; });
+    return '<div class="ct-board">' + column('raise', S.team.items.length ? 'Raise budget' : 'Raise my budget', pick('raise', true)) + column('stop', 'Stop', pick('stop', true)) +
       column('check', 'Check', check) + column('others', 'Duplicate from others', pick('raise', false)) + '</div>';
   }
 
@@ -1300,7 +1383,8 @@
     if (!d.stats_available) out.push('Statistics are not loaded yet. Numbers appear after the next refresh.');
     if (!d.teams.available) out.push('Teams are not available right now, so the team filter is off.');
     if (d.countries.some(function (c) { return c.goal_source === 'unavailable'; })) out.push('Your CPA goals could not be read, so there is no Raise or Stop advice.');
-    return out.concat(accountNotes()).map(function (t) { return '<p class="ct-note" role="status">' + t + '</p>'; }).join('');
+    return out.concat(accountNotes()).map(function (t) { return '<p class="ct-note" role="status">' + t + '</p>'; }).join('') +
+      (S.team.error ? '<p class="ct-note ct-bad" role="alert">' + esc(S.team.error) + ' <button type="button" data-ct-teamagain data-f="teamagain">Try again</button></p>' : '');
   }
 
   /* -- drawing ------------------------------------------------------------- */
@@ -1479,6 +1563,7 @@
         var known = new Set(data.teams.items.map(function (t) { return t.id; }));
         S.teams.forEach(function (t) { if (!known.has(t)) S.teams.delete(t); });
         draw(); mine();
+        if (!S.team.asked || !data.lead) loadTeam();
       })
       .catch(function (e) {
         if (seq !== S.seq) return;
@@ -1536,6 +1621,7 @@
       if ('ctUnfilter' in d) { showAllFound(); return; }
       if (t.id === 'ct-edit-goals') editGoals(t);
       else if ('ctRetry' in d) { load(); return; }
+      else if ('ctTeamagain' in d) { loadTeam(); return; }
       else if (d.ctPop) S.popup = S.popup === d.ctPop ? '' : d.ctPop;
       else if (d.ctView) S.view = d.ctView;
       else if (d.ctWho !== undefined) { if (d.ctWho === '') S.picked.clear(); else flip(S.picked, d.ctWho); }
@@ -1626,7 +1712,8 @@
   }
   document.addEventListener('acl:home-swapped', function () { accountsChanged(); mine(); });   // a country block was redrawn from the server
   document.addEventListener('acl:note-state', noteChanged);                     // a note was saved, or could not be
-  document.addEventListener('acl:report-refreshed', load);      // fresh statistics arrived without a page reload
+  // fresh statistics arrived without a page reload: the team accounts are read again too, not after a command (the question is heavy)
+  document.addEventListener('acl:report-refreshed', function () { S.team.asked = false; load(); });
   document.addEventListener('acl:goals-changed', load);
 
   /* ACL-3631: what the controls of an opened own account need from the feed. */

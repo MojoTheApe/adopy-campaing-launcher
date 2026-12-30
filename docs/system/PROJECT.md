@@ -822,6 +822,16 @@ Bulk actions take only the ticked rows on the screen. Rules, sorting by rejected
 ads and the command history open in a window over the feed. The server checks the
 right to the account on every command.
 
+Team accounts in the feed (ACL-3635, Web, role `team_lead`). The page asks
+`/api/team-accounts` once and again on fresh statistics, never on a timer or after
+a command. A line belongs to a team account by buyer and name, else by the only
+equal account key. Commands and Open take the profile from the Hub assignment
+(`operational_auth.team_entry`), so the account is not written into the lead's
+map; a map that contradicts the Hub is refused. The campaign list is the buyer's
+saved one, read through the gateway; what the lead changed after it was saved is
+added from the command history. The buyer's list itself changes at the buyer's
+next read. "Open on my laptop" and Remove stay with the buyer.
+
 Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
 of any buyer opens a panel on the right; a campaign of several ad sets has it on
 its row too. What it says is read from the same

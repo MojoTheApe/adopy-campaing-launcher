@@ -18096,7 +18096,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     document.dispatchEvent(new CustomEvent('acl:note-state', { detail: { kind: kind, key: key, text: text, error: error || '' } }));
   }
   function why(e) { return e && e.status ? e.message : 'Could not reach the dashboard.'; }
-  window.aclAccountNotes = { failed: function (account) { return failed['account|' + account]; } };
+  window.aclAccountNotes = { failed: function (key, kind) { return failed[(kind || 'account') + '|' + key]; } };
   var pop = null, toast = null, cur = null, saving = 0, hideTimer = null, toastTimer = null;
   // cur: {kind, label, original, cell}; undo: то, что вернёт Undo (одна запись за раз)
   var undo = null;
@@ -18129,13 +18129,18 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     asideTimer = setTimeout(function () { aside.hidden = true; }, 15000);
   }
 
-  function post(kind, label, text, ifEmpty, was) {
+  // ACL-3635: `team` — заметка аккаунта команды: `key` — назначение, заметка лежит у байера.
+  function post(kind, label, text, ifEmpty, was, key) {
+    if (kind === 'team') return send('/api/team-accounts/note', { assignment_ref: key, text: text, was: was || '' });
     var body = { text: text }; body[kind] = label;
     if (ifEmpty) body.if_empty = true;
     if (was !== undefined) body.was = was;
-    return fetch('/api/account-notes', {
+    return send('/api/account-notes', body);
+  }
+  function send(url, body) {
+    return fetch(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok && j.ok, j: j, status: r.status }; }); })
+    }).then(function (r) { return r.json().then(function (j) { if (j && typeof j.note === 'string') j.text = j.note; return { ok: r.ok && j.ok, j: j, status: r.status }; }); })
       .then(function (res) { if (!res.ok) { var e = new Error((res.j && res.j.error) || 'failed'); e.status = res.status; if (res.j) e.current = res.j.text; throw e; } if (res.j && res.j.warning) notifyAside(res.j.warning); return res.j; });
   }
 
@@ -18211,7 +18216,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     }
     state('Saving', false);
     saving += 1;
-    return post(c.kind, c.label, text, false, c.original).then(function (j) {
+    return post(c.kind, c.label, text, false, c.original, c.key).then(function (j) {
       hideToast(); // заметка записана заново: старый Undo затёр бы её
       paint(c.kind, j.key || c.key, j.text || '');
       if (cur === c) {
@@ -18226,7 +18231,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
 
   function showToast(c, previous) {
     if (!toast) { toast = document.createElement('div'); toast.className = 'amap-note-toast'; toast.setAttribute('role', 'status'); document.body.appendChild(toast); }
-    undo = { kind: c.kind, label: c.label, previous: previous };
+    undo = { kind: c.kind, label: c.label, key: c.key, previous: previous };
     toast.hidden = false; toast.textContent = 'Deleted \u2014 ';
     var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Undo'; toast.appendChild(b);
     clearTimeout(toastTimer);
@@ -18237,8 +18242,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
       clearTimeout(toastTimer);
       saving += 1;
       // if_empty: сервер вернёт заметку, только если её по-прежнему нет.
-      post(u.kind, u.label, u.previous, true).then(function (j) {
-        paint(u.kind, j.key || u.label, j.text || ''); hideToast();
+      post(u.kind, u.label, u.previous, true, undefined, u.key).then(function (j) {
+        paint(u.kind, j.key || (u.kind === 'team' ? u.key : u.label), j.text || ''); hideToast();
       }).catch(function (err) {
         if (err && err.status === 409) { hideToast(); return; } // успели написать заново — молча
         toast.textContent = 'Undo failed'; toastTimer = setTimeout(hideToast, 3000);
@@ -18250,7 +18255,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     if (!cur) return;
     var c = cur, previous = c.original || pop.querySelector('textarea').value;
     saving += 1;
-    post(c.kind, c.label, '', false, c.original).then(function (j) {
+    post(c.kind, c.label, '', false, c.original, c.key).then(function (j) {
       paint(c.kind, j.key || c.key, '');
       if (cur === c) { cur = null; pop.hidden = true; }
       if (previous.trim()) showToast(c, previous);

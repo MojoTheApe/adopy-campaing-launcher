@@ -1,0 +1,303 @@
+"""ACL-3635: accounts of the team in the feed of a team lead. Offline browser, invented data.
+
+The stand answers the list of team accounts, their notes, Open and every campaign command itself; a request it does
+not know fails the test."""
+from __future__ import annotations
+
+import json
+import os
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from playwright.sync_api import expect
+
+from src.analysis_agent.account_names import account_key
+from tests import _acl3554_home_site as site
+from tests import test_acl3631_manage_in_feed_browser as managed
+from tests.test_acl3554_home_browser import FONTS
+from tests.test_acl3629_account_tabs_browser import opened
+from tests.test_acl3630_account_actions_browser import acts, feed_reload, line, note_box, open_country
+from tests.test_acl3631_manage_in_feed_browser import EVIL, dialog, row, switch
+from tests.test_builder_duplicate_buttons import browser  # noqa: F401
+from tests.test_web_home import EMAIL
+
+TEAM, OTHER = "Demo_NV21", "Demo_BO11"          # an account of the lead's team, and one of another team
+SHOTS = os.environ.get("ACL_SHOTS", "")
+
+
+def team_item(name=TEAM, buyer="nora vale", **more):
+    return {"assignment_ref": (name.encode().hex() * 8)[:64], "account_name": name, "own": False, "ready": True, "buyer": buyer,
+            "key": account_key(name), "note": "", "note_doubt": "", "saved_at": None, "counts": None,
+            "status": {"account_status": 1, "disable_reason": 0, "failed": None}, "state": {"key": "active", "line": "Read today"}, **more}
+
+
+def lead_traffic(lead=True):
+    data = site.answer()
+    for r in data["rows"]:
+        r.setdefault("account_key", account_key(r["account"]))
+    return {**data, "lead": lead}
+
+
+class Stand(managed.Stand):
+    def __init__(self, html, traffic):
+        super().__init__(html, traffic)
+        self.team = [team_item(), team_item("Demo_NV22", state={"key": "issue", "line": "Payment failed"}),
+                     team_item("Demo_AM01", "alex moor", own=True)]
+        self.team_status, self.team_asked, self.refs, self.notes = 200, 0, [], []
+        self.warm, self.note_answer = {}, None
+        for key in ("campaigns", "adsets", "ads"):
+            for x in self.data[key]:
+                x["account"] = TEAM
+        self.data.update(account=TEAM, buyer="nora vale", mine=False, team=True, team_error="")
+        self.answers = {TEAM: lambda made: self.data}
+
+    def route(self, r):
+        url = urlparse(r.request.url)
+        path, query = url.path, parse_qs(url.query)
+        if r.request.resource_type not in ("fetch", "xhr"):
+            return super().route(r)
+        if path == "/api/team-accounts":
+            self.team_asked += 1
+            ok = self.team_status == 200
+            return r.fulfill(status=self.team_status, json={"ok": ok, "accounts": self.team} if ok else {"ok": False, "error": "The Hub is down."})
+        if path == "/api/team-accounts/note":
+            body = r.request.post_data_json
+            self.notes.append(body)
+            status, data = self.note_answer or (200, {"ok": True, "note": body["text"]})
+            return r.fulfill(status=status, json=data)
+        if path == "/api/company-traffic/account":
+            self.refs.append((query["account"][0], query.get("ref", [""])[0]))
+            query.pop("ref", None)
+            status, data = self.made({k: v if k == "also" else v[0] for k, v in query.items()})
+            return r.fulfill(status=status, json=data)
+        if path == "/api/company-traffic/target":
+            self.targets.append({k: v[0] for k, v in query.items()})
+            return r.fulfill(json={"ok": False, "account": TEAM, "reason": "Invented refusal."})
+        if path == "/warm/state":
+            return r.fulfill(json={"available": True, "actions": True, "reason": "", "accounts": {
+                a: {"state": self.warm.get(a, "closed"), "closable": True} for a in query.get("account", [])}})
+        if path == "/warm/open":
+            assert r.request.post_data_json["accounts"] == [TEAM]
+            self.warm[TEAM] = "warm"
+            return r.fulfill(status=202, json={"job_id": "j1"})
+        if path == "/warm/job/j1":
+            return r.fulfill(json={"state": "done", "results": {TEAM: {
+                "ok": True, "state": "ok", "code": "", "status_read": "skipped", "status_reason": "team",
+                "status_note": "The status is updated when the buyer's page reads the account."}}})
+        if path == "/campaign-commands/history":
+            assert query == {"account": [TEAM]}
+            return r.fulfill(json={"ok": True, "entries": self.history})
+        return super().route(r)
+
+
+@pytest.fixture
+def feed(browser, monkeypatch, tmp_path):  # noqa: F811
+    contexts, stands = [], []
+
+    def make(width=1440, theme="", font="", lead=True, adjust=None):
+        served = Stand(site.render(monkeypatch, tmp_path, site.amap(monkeypatch, tmp_path), "", EMAIL), lead_traffic(lead))
+        if adjust:
+            adjust(served)
+        stands.append(served)
+        context = browser.new_context(viewport={"width": width, "height": 900})
+        contexts.append(context)
+        page = context.new_page()
+        page.errors, page.served = [], served
+        page.on("pageerror", lambda error: page.errors.append(str(error)))
+        page.route("**/*", served.route)
+        page.goto("https://acl.test/")
+        expect(page.locator("#ct-body .ct-tiles")).to_have_count(1)
+        if theme:
+            page.evaluate("t => document.documentElement.setAttribute('data-theme', t)", theme)
+        if font:
+            page.add_style_tag(content=f"* {{ font-family: {font} !important; }}")
+        return page
+    yield make
+    for context in contexts:
+        context.close()
+    assert [s.unknown for s in stands if s.unknown] == []
+
+
+def names(page, country):
+    open_country(page, country)
+    return page.locator("#ct-body tr.ct-acct .ct-acct-name").all_inner_texts()
+
+
+def test_team_accounts_stand_between_own_and_others_with_a_tag_a_stripe_and_no_remove(feed):
+    page = feed()
+    team = line(page, TEAM, "Peru")
+    expect(team.locator(".ct-teamtag").first).to_have_text("Team")
+    expect(team).to_contain_text("Nora Vale")
+    assert "inset" in team.locator("td").first.evaluate("n => getComputedStyle(n).boxShadow")
+    box = acts(page, TEAM, "Peru")
+    expect(box.locator(".ct-notef")).to_have_count(1)
+    expect(box.get_by_role("button", name="Open", exact=True)).to_be_visible()
+    expect(box.locator(".ct-ic")).to_have_count(0)
+    other = line(page, OTHER, "Peru")
+    expect(other.locator(".ct-teamtag, .ct-own-acts")).to_have_count(0)
+    order = [n for n in names(page, "Peru") if n]
+    assert order.index("Demo_AM05") < order.index(TEAM) < order.index(OTHER)
+    expect(line(page, "Demo_NV22", "Kuwait").locator(".ct-state").first).to_contain_text("Issue")
+    own = page.locator('#ct-body [data-ct-own="all"]').inner_text()
+    assert own == "All 6"                                       # the lead's own accounts are counted as before
+    assert page.served.team_asked == 1 and not page.errors, page.errors
+
+
+def test_an_admin_or_buyer_asks_nothing_and_sees_no_controls(feed):
+    page = feed(lead=False)
+    team = line(page, TEAM, "Peru")
+    expect(team.locator(".ct-teamtag, .ct-own-acts")).to_have_count(0)
+    box = opened(page, TEAM, "Peru")
+    expect(box.locator('[role="switch"], [data-fm]')).to_have_count(0)
+    expect(box.locator('[data-ha="raise"], [data-ha="stop"]')).to_have_count(0)
+    assert page.served.team_asked == 0 and page.served.refs == [(TEAM, "")] and not page.errors
+
+
+def test_the_lead_switches_raises_and_stops_a_team_campaign(feed):
+    page = feed()
+    acts(page, TEAM, "Peru")
+    box = opened(page, TEAM, "Peru")
+    assert page.served.refs == [(TEAM, team_item()["assignment_ref"])]
+    switch(box, "c:100001").click()
+    dialog(page).get_by_role("button", name="Confirm").click()
+    expect(switch(box, "c:100001")).to_have_attribute("aria-checked", "false")
+    assert page.served.previews[0]["account"] == TEAM
+    assert page.served.previews[0]["targets"] == [{"level": "campaign", "id": "100001"}]
+    row(box, "c:100002").locator('[data-fm="budget"]').click()
+    page.locator("#ct-bud").get_by_role("button", name="+20%").click()
+    page.locator("#ct-bud .ct-fm-save").click()
+    dialog(page).get_by_role("button", name="Confirm").click()
+    expect(row(box, "c:100002")).to_contain_text("$60")
+    assert page.served.executed[-1]["account"] == TEAM and not page.errors, page.errors
+
+
+def test_a_team_account_has_the_history_only(feed):
+    page = feed()
+    acts(page, TEAM, "Peru")
+    box = opened(page, TEAM, "Peru")
+    box.get_by_role("button", name="History", exact=True).click()
+    expect(dialog(page)).to_contain_text("Changes you made")
+    expect(dialog(page).locator("li")).to_have_count(1)
+    expect(dialog(page).locator(".hc")).to_have_count(0)
+    assert not page.errors, page.errors
+
+
+def test_without_the_saved_list_the_reason_is_said_and_nothing_is_managed(feed):
+    def adjust(s):
+        s.answers = {TEAM: lambda made: {**made, "team": False, "team_error": f"Refused. {EVIL}"}}
+    page = feed(adjust=adjust)
+    acts(page, TEAM, "Peru")
+    box = opened(page, TEAM, "Peru")
+    expect(box).to_contain_text("This account cannot be managed here now: Refused.")
+    expect(box.locator('[role="switch"], .ct-fm-bar')).to_have_count(0)
+    assert page.evaluate("window.__pwned") is None and not page.errors
+
+
+def test_stop_on_a_campaign_row_sends_the_assignment(feed):
+    page = feed()
+    acts(page, TEAM, "Peru")
+    page.locator('#ct-body [data-ct-advice="stop"]').click()
+    stop = page.locator(f'#ct-body .ct-actions[data-account="{TEAM}"] [data-ha="stop"]').first
+    stop.click()
+    expect(dialog(page)).to_contain_text("Invented refusal.")
+    expect(dialog(page).get_by_role("button", name="Open account")).to_have_count(0)
+    assert page.served.targets[0]["ref"] == team_item()["assignment_ref"]
+
+
+def test_the_board_gives_the_lead_the_team_campaigns_to_stop(feed):
+    page = feed()
+    acts(page, TEAM, "Peru")
+    page.locator('[data-ct-view="board"]').click()
+    card = page.locator('[data-column="stop"] .ct-item.ct-team').filter(has_text=TEAM)
+    expect(card).to_have_count(1)
+    expect(card.locator('[data-ha="stop"]')).to_be_visible()
+
+
+def write_note(page, text):
+    acts(page, TEAM, "Peru").locator(".ct-notef").click()
+    note_box(page).fill(text)
+    note_box(page).press("Enter")
+
+
+def test_the_note_is_saved_by_the_assignment_and_a_conflict_shows_the_buyers_text(feed):
+    page = feed(adjust=lambda s: s.team[0].update(note="old"))
+    field = acts(page, TEAM, "Peru").locator(".ct-notef")
+    expect(field).to_have_text("old")
+    write_note(page, "call today")
+    expect(field).to_have_text("call today")
+    ref = team_item()["assignment_ref"]
+    assert page.served.notes == [{"assignment_ref": ref, "text": "call today", "was": "old"}]
+    expect(page.locator(".amap-note-pop")).to_be_hidden()
+    page.served.note_answer = (409, {"ok": False, "error": "This note was changed.", "note": "from the buyer"})
+    write_note(page, "mine")
+    expect(page.locator(".amap-note-state")).to_contain_text("from the buyer")
+    page.served.note_answer = None
+    note_box(page).press("Enter")
+    expect(field).to_have_text("mine")
+    assert page.served.notes[-1] == {"assignment_ref": ref, "text": "mine", "was": "from the buyer"} and not page.errors
+
+
+def test_a_deleted_team_note_comes_back_with_undo(feed):
+    page = feed(adjust=lambda s: s.team[0].update(note="old"))
+    acts(page, TEAM, "Peru").locator(".ct-notef").click()
+    page.locator(".amap-note-del").click()
+    page.locator(".amap-note-toast button").click()
+    expect(acts(page, TEAM, "Peru").locator(".ct-notef")).to_have_text("old")
+    assert [(n["text"], n["was"]) for n in page.served.notes] == [("", "old"), ("old", "")]
+
+
+def test_a_refused_note_and_a_doubt_are_said_in_the_line(feed):
+    page = feed(adjust=lambda s: s.team[0].update(note="old", note_doubt="similar"))
+    box = acts(page, TEAM, "Peru")
+    expect(box.locator(".ct-ndoubt")).to_contain_text("The buyer may not see this note")
+    page.served.note_answer = (403, {"ok": False, "error": "This account is not in your team any more."})
+    write_note(page, "new")
+    expect(box.locator(".ct-nerr")).to_have_text("Note not saved: This account is not in your team any more.")
+
+
+def test_open_turns_into_the_dot_and_says_when_the_status_changes(feed):
+    page = feed()
+    box = acts(page, TEAM, "Peru")
+    box.get_by_role("button", name="Open", exact=True).click()
+    expect(box.locator(".ct-opened")).to_be_visible()
+    assert "not in the account list" not in box.inner_text() and not page.errors
+
+
+def test_a_failed_list_is_said_and_asked_again_by_the_person_only(feed):
+    page = feed(adjust=lambda s: setattr(s, "team_status", 503))
+    note = page.locator("#ct-body [role='alert']").filter(has_text="The Hub is down.")
+    expect(note).to_have_count(1)
+    page.served.team_status = 200
+    note.get_by_role("button", name="Try again").click()
+    expect(acts(page, TEAM, "Peru")).to_have_count(1)
+    expect(note).to_have_count(0)
+    assert page.served.team_asked == 2
+    page.evaluate("window.aclCompanyTraffic.reload()")          # after a command: the heavy list is not asked again
+    page.wait_for_timeout(300)
+    assert page.served.team_asked == 2
+    feed_reload(page)                                          # fresh statistics
+    page.wait_for_timeout(300)
+    assert page.served.team_asked == 3
+
+
+def test_a_hub_name_with_a_country_tail_is_the_same_line_and_two_of_them_are_not_guessed(feed):
+    page = feed(adjust=lambda s: s.team.__setitem__(0, team_item(TEAM + " PE")))
+    expect(line(page, TEAM, "Peru").locator(".ct-teamtag:visible")).to_have_count(1)
+    page = feed(adjust=lambda s: s.team.__setitem__(slice(0, 1), [team_item(TEAM + " PE"), team_item(TEAM + " CO")]))
+    expect(acts(page, "Demo_NV22", "Kuwait")).to_have_count(1)
+    expect(line(page, TEAM, "Peru").locator(".ct-teamtag")).to_have_count(0)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [390, 1024, 1440])
+def test_the_line_fits(feed, width, theme):
+    page = feed(width=width, theme=theme, font=FONTS[0] if FONTS else "", adjust=lambda s: s.team[0].update(note="old", note_doubt="unread"))
+    expect(acts(page, TEAM, "Peru")).to_be_visible()
+    opened(page, TEAM, "Peru")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    out = page.evaluate("""() => [...document.querySelectorAll('.ct-team .ct-own-acts > *, .ct-team .ct-teamtag')].filter(n => n.offsetWidth)
+      .filter(n => { const a = n.getBoundingClientRect(), b = n.closest('td').getBoundingClientRect(); return a.right > b.right + 1 || a.left < b.left - 1; }).length""")
+    assert out == 0
+    if SHOTS:
+        page.locator("#ct-root").screenshot(path=f"{SHOTS}/team-{width}-{theme}.png")
+    assert json.dumps(page.errors) == "[]"

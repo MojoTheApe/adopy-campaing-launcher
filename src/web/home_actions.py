@@ -57,8 +57,9 @@ def _answer(fn, *args) -> tuple[int, dict]:
         return 500, {"error": FAILED}
 
 
-def target(country: str, account: str, adset: str) -> tuple[int, dict]:
-    return _answer(_target, country, account, adset)
+def target(country: str, account: str, adset: str, ref: str = "") -> tuple[int, dict]:
+    """``ref``: the Hub assignment of a team account, from the page of its lead (ACL-3635)."""
+    return _answer(_target, country, account, adset, ref.strip())
 
 
 def duplicate(country: str, account: str, adset: str, to: str) -> tuple[int, dict]:
@@ -123,13 +124,26 @@ def _saved(account: str, adset: str) -> tuple[list[str], list[str], list]:
     return ct.saved_for(account, adset, list(ci.saved_accounts()))
 
 
-def _target(country: str, account: str, adset: str) -> dict:
+def _team_saved(ref: str, account: str, adset: str) -> tuple[list[str], list[str], list]:
+    """`_saved` of a member's account; the gateway asks the Hub about the right every time."""
+    from src.web import team_accounts
+
+    snap = team_accounts.saved_list(ref, account)
+    if snap is None:
+        return [account], [account], []
+    name = ct.compared_name(adset)
+    return [snap.account], [], [(snap.account, snap, a) for a in snap.adsets
+                                if ct.compared_name(a.get("name")) == name and a.get("effective_status") not in _GONE]
+
+
+def _target(country: str, account: str, adset: str, ref: str = "") -> dict:
     from src.analysis_agent import campaign_inventory as ci
 
     row = _row(country, account, adset)
-    if not row["mine"]:
+    if not row["mine"] and not ref:
         raise _Refused(403, NOT_YOURS)
-    labels, missing, found = _saved(account.strip(), adset)
+    team = not row["mine"]
+    labels, missing, found = _team_saved(ref, account.strip(), adset) if team else _saved(account.strip(), adset)
 
     def none(reason: str) -> dict:
         return {"ok": False, "account": labels[0] if len(labels) == 1 else account.strip(), "reason": reason}
@@ -140,10 +154,11 @@ def _target(country: str, account: str, adset: str) -> dict:
     if len(found) > 1:
         return none("Several campaigns match this name, so nothing was changed. Open the account and choose there.")
     if not found:
-        return none("This campaign is not in the saved data of the account, so nothing was changed. "
-                    "Open the account and refresh it.")
+        return none("This campaign is not in the saved data of the account, so nothing was changed. " +
+                    ("It appears after the buyer refreshes the account." if team else "Open the account and refresh it."))
     label, snap, obj = found[0]
-    _require_own_account(label)
+    if not team:
+        _require_own_account(label)
     campaign = next((c for c in snap.campaigns if str(c.get("id")) == str(obj.get("campaign_id"))), None)
     budget, level, owner = ci._budget(obj, "adset", snap.currency, campaign), "adset", obj  # noqa: SLF001
     if budget["kind"] in ("inherited", "none") and campaign is not None:

@@ -75,6 +75,13 @@ def _entry(label: str):
     return _as._entry_for(label)  # noqa: SLF001
 
 
+def _team_entry(label: str):
+    """ACL-3635: аккаунт команды тимлида — из его назначения в Hub; в карту он не попадает."""
+    if not web_child.is_web_child():
+        return None
+    return _operational_auth.run_current(label, _entry, label)
+
+
 def _profile_id(label: str) -> str:
     try:
         entry = _entry(label)
@@ -97,14 +104,16 @@ def availability() -> dict:
             "restart_cooldown_s": int(warm.restart_cooldown_s())}
 
 
-def state(labels: list[str]) -> dict:
-    """Что показать в строках. Локально: реестр + процессы. Ни одного вызова к Meta."""
+def state(labels: list[str], profiles: dict[str, str] | None = None) -> dict:
+    """Что показать в строках. Локально: реестр + процессы. Ни одного вызова к Meta.
+
+    `profiles`: профили аккаунтов, которых нет в карте этого человека (ACL-3635: команда тимлида)."""
     info = availability()
     if not info.get("available"):
         return {**info, "accounts": {}}
     labels = _clean_labels(labels)[:200]
     try:
-        got = _registry().states([(label, _profile_id(label)) for label in labels])
+        got = _registry().states([(label, _profile_id(label) or (profiles or {}).get(label, "")) for label in labels])
     except Exception:  # noqa: BLE001 — экран не должен падать из-за подсказки
         log.exception("Could not work out the warm session states")
         got = {}
@@ -495,7 +504,10 @@ def _run_open(job_id: str, labels: list[str], confirm_reopen: bool = False) -> N
     items: list[tuple[str, Any]] = []
     for label in labels:
         try:
-            entry = _entry(label)
+            entry = _entry(label) or _team_entry(label)
+        except _operational_auth.Denied as exc:
+            _set_result(job_id, label, {"ok": False, "code": "denied", "message": str(exc)})
+            continue
         except Exception:
             entry = None
         if entry is None:
@@ -588,6 +600,7 @@ _SKIP_TEXT = {
     "removed": "The account is not in the account list any more.",
     "invalid_account_map": "The account map entry is not valid; check the account connection.",
     "fresh": "The status was read a moment ago.",
+    "team": "The status is updated when the buyer's page reads the account.",
     "profile_held": "This profile is on hold; press Retry on this profile.",
 }
 
@@ -636,6 +649,9 @@ def request_status_read(label: str) -> str:
         # ACL-2668/2653: Open profile is the person's own press: the `open` read passes a held profile like Retry.
         got = account_refresh.queue().request(label, "open", force=True)
         reason = str(got.get("reason") or "")
+        if reason == "removed" and web_child.is_web_child():
+            # ACL-3635: only a team account can be opened without being in this person's list
+            got, reason = {**got, "reason": "team"}, "team"
         if reason == "halted":
             try:
                 got = {**got, "until": ((account_refresh.queue().state() or {}).get("halt") or {}).get("until")}

@@ -150,8 +150,10 @@
             (kind === 'ads' ? '' : act('bulkraise', 'Raise budget')) + (kind === 'adsets' ? act('bid', 'Set bid') : '') +
             (kind === 'ads' ? '' : act('duplicate', 'Duplicate', copies ? '' : 'The ticked rows have no traffic to copy'));
         }
+        // ACL-3635: rules are each person's own, so a lead has only the history of a team account
+        var team = (feed.entry(entry) || {}).team;
         return html + '<button type="button" class="ct-fm-tools" data-fm="tools" data-fm-of="' + esc(entry) + '" data-f="fm:tools:' + esc(entry) +
-          '" title="Rules, sorting by rejected ads and the history of changes of this account">Rules and history</button></span>';
+          '" title="' + (team ? 'The changes you made in this account">History' : 'Rules, sorting by rejected ads and the history of changes of this account">Rules and history') + '</button></span>';
       }
     };
   }
@@ -478,23 +480,23 @@
     var e = feed.entry(entry), s = shown[entry];
     if (!e) return;
     var named = s && s.items.find(function (x) { return x.account; });
-    var account = named ? named.account : e.account;
+    var account = e.team ? e.team.account_name : named ? named.account : e.account;
     var made = tools.get(account);
     if (!made) {
       var d = el('dialog', null, 'ct-fm-window');
-      d.setAttribute('aria-label', 'Rules and history of ' + account);
+      d.setAttribute('aria-label', (e.team ? 'History of ' : 'Rules and history of ') + account);
       var head = el('div', null, 'ct-fm-head'), shut = el('button', 'Close');
       shut.type = 'button';
       shut.addEventListener('click', function () { d.close(); });
       head.append(el('h2', account), shut);
-      var host = el('div'), title = el('h3', 'History of changes'), list = el('ul', null, 'ct-fm-history');
+      var host = el('div'), title = el('h3', e.team ? 'Changes you made' : 'History of changes'), list = el('ul', null, 'ct-fm-history');
       d.append(head, host, title, list);
       d.addEventListener('close', function () { feed.reload(entry); });
       document.body.appendChild(d);
       made = { dialog: d, list: list };
       tools.set(account, made);
       d.showModal();
-      campaignTable(host, account, e.country);
+      if (!e.team) campaignTable(host, account, e.country);
     } else made.dialog.showModal();
     historyInto(made.list, account);
   }
