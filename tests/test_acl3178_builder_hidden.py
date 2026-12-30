@@ -203,19 +203,13 @@ def _post(body):
     return r.status_code, json.loads(r.body)
 
 
-def _get(country):
-    r = asyncio.run(web.api_builder_hidden_list(country=country))
-    return r.status_code, json.loads(r.body)
-
-
-def test_api_hide_list_unhide():
+def test_api_hide_unhide():
     assert _post({"action": "hide", "country": "Mexico", "accounts": ["KLD_TST_901"]}) == (
         200, {"ok": True, "action": "hide", "changed": ["KLD_TST_901"]})
-    assert _get("Mexico") == (200, {"ok": True, "country": "Mexico", "accounts": ["KLD_TST_901"]})
-    assert _get("MX")[1]["accounts"] == ["KLD_TST_901"]
+    assert bh.labels_in(BUYER, "MX") == ["KLD_TST_901"]
     assert _post({"action": "unhide", "country": "Mexico", "accounts": ["KLD_TST_901"]})[1]["changed"] == [
         "KLD_TST_901"]
-    assert _get("Mexico")[1]["accounts"] == []
+    assert bh.labels_in(BUYER, "Mexico") == []
 
 
 @pytest.mark.parametrize("body", [
@@ -232,17 +226,13 @@ def test_api_validation(body, _local_dir):
     assert not (Path(_local_dir) / "builder_hidden_accounts.json").exists()
 
 
-def test_api_get_needs_country():
-    assert _get(" ")[0] == 400
-
-
 def test_api_save_failure_is_named(monkeypatch):
     def boom(*a, **k):
         raise OSError("disk full")
 
     monkeypatch.setattr(bh, "hide", boom)
     status, out = _post({"action": "hide", "country": "Mexico", "accounts": ["KLD_TST_901"]})
-    assert status == 500 and "builder's hidden accounts" in out["error"]
+    assert status == 500 and "country of these accounts" in out["error"]
 
 
 # ── link again → visible again; nothing else changes ─────────────────────
@@ -270,25 +260,21 @@ def _snapshot(folder: Path) -> dict[str, bytes]:
             if p.is_file() and not p.name.startswith("builder_hidden_accounts")}
 
 
-def test_account_map_and_accounts_tab_unchanged(_local_dir):
-    from src.web import account_links, hidden_accounts
+def test_taking_an_account_out_of_a_country_takes_that_country_only(_local_dir):
+    from src.web import account_links
 
     cfg = Path(_local_dir)
     (cfg / "ad_account_map.csv").write_text("account_name,ad_account_id\nKLD_TST_901,act_1234567890\n",
                                             encoding="utf-8")
-    account_links.link("KLD_TST_901", "country", "Mexico", buyer=BUYER)
-    (cfg / "lqa_history.json").write_text('{"KLD_TST_901": ["tkr.example.com"]}', encoding="utf-8")
-    before = _snapshot(cfg)
-    links_before = account_links.load()
+    for country in ("Mexico", "Chile"):
+        account_links.link("KLD_TST_901", "country", country, buyer=BUYER)
+    before_map = (cfg / "ad_account_map.csv").read_bytes()
 
-    _post({"action": "hide", "country": "Mexico", "accounts": ["KLD_TST_901"]})
-    _post({"action": "unhide", "country": "Mexico", "accounts": ["KLD_TST_901"]})
-    _post({"action": "hide", "country": "Mexico", "accounts": ["KLD_TST_901"]})
-
-    assert _snapshot(cfg) == before, "hiding in the Builder wrote outside its own file"
-    assert account_links.load() == links_before
-    assert hidden_accounts.load() == set()
-    assert "KLD_TST_901" in account_links.accounts_for("country", "Mexico")
+    assert _post({"action": "hide", "country": "Mexico", "accounts": ["KLD_TST_901"]})[0] == 200
+    assert account_links.values_for("KLD_TST_901", "country") == ["Chile"]
+    assert _post({"action": "unhide", "country": "Mexico", "accounts": ["KLD_TST_901"]})[0] == 200
+    assert sorted(account_links.values_for("KLD_TST_901", "country")) == ["Chile", "Mexico"]
+    assert (cfg / "ad_account_map.csv").read_bytes() == before_map, "the account stays added"
 
 
 def test_no_meta_call(monkeypatch):
@@ -306,7 +292,6 @@ def test_no_meta_call(monkeypatch):
             monkeypatch.setattr(fb_api, name, no_meta)
     _serve(monkeypatch, _report())
     assert _post({"action": "hide", "country": "Mexico", "accounts": ["KLD_TST_901"]})[0] == 200
-    assert _get("Mexico")[0] == 200
     assert _panel("mexico")[0] == 200
     assert _post({"action": "unhide", "country": "Mexico", "accounts": ["KLD_TST_901"]})[0] == 200
 

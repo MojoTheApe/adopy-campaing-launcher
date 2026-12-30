@@ -1,19 +1,16 @@
-"""Remove in Accounts = remove from ACL: map row gone, the account hidden here.
-
-Reuses the per-machine hidden flag (src/web/hidden_accounts.py) that
-/api/accounts-hidden sets, so a sheet-only account also leaves the list.
-"""
+"""Remove = remove from ACL: the map row is gone and the account is in no list until it is added again."""
 import csv
 
 import pytest
 from fastapi.testclient import TestClient
 
-from src.web import hidden_accounts
+from src.web import user_accounts
 
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(user_accounts, "load_key", lambda: "")
     path = tmp_path / "ad_account_map.csv"
     with open(path, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["account_name", "ad_account_id"])
@@ -25,24 +22,24 @@ def client(tmp_path, monkeypatch):
     return TestClient(web.app, base_url="http://localhost"), path
 
 
-def test_remove_drops_row_and_hides(client):
+def test_remove_drops_the_row_and_the_account(client):
     c, path = client
     r = c.post("/account-map-remove", json={"account_name": "Acc One"}).json()
     assert r["ok"] and r["removed"] == ["Acc One"]
     assert "Acc One" not in path.read_text(encoding="utf-8")
-    assert hidden_accounts.is_hidden("acc one")
+    assert user_accounts.is_removed("acc one")
+    assert r["waiting"] == ["Acc One"], "not signed in: the removal waits for the Hub"
 
 
-def test_remove_sheet_only_account_is_hidden(client):
+def test_an_account_with_no_map_row_is_removed_too(client):
     c, _ = client
     r = c.post("/account-map-remove", json={"account_name": "Sheet Only"}).json()
     assert r["ok"] and r["removed"] == [] and r["missing"] == ["Sheet Only"]
-    assert hidden_accounts.is_hidden("Sheet Only")
+    assert user_accounts.is_removed("Sheet Only")
 
 
-def test_patch_unhides(client):
+def test_saving_the_account_again_brings_it_back(client):
     c, _ = client
     c.post("/account-map-remove", json={"account_name": "Acc One"})
-    assert hidden_accounts.is_hidden("Acc One")
     assert c.post("/account-map-patch", json={"account_name": "Acc One"}).json()["ok"]
-    assert not hidden_accounts.is_hidden("Acc One")
+    assert not user_accounts.is_removed("Acc One")

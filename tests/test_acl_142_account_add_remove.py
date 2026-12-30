@@ -113,10 +113,10 @@ def test_remove_from_acl_drops_the_row_and_every_placement(machine):
     assert account_links.values_for("Acc B", "country") == ["Chile"], "other accounts keep their place"
 
 
-def test_the_plain_map_removal_is_unchanged(machine):
+def test_removing_an_account_takes_it_out_of_every_country(machine):
     out = _remove({"account_name": "Acc A"})
-    assert out["ok"] and out["unlinked"] == []
-    assert account_links.values_for("Acc A", "country") == ["Chile", "Peru"]
+    assert out["ok"] and [u["value"] for u in out["unlinked"]] == ["Chile", "Peru"]
+    assert account_links.values_for("Acc A", "country") == []
 
 
 def test_the_country_row_offers_both_actions_in_plain_words():
