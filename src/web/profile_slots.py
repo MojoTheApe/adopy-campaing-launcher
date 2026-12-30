@@ -1489,16 +1489,17 @@ class RemoteSlots:
         if start_thread:
             threading.Thread(target=self._loop, name="acl-slot-heartbeat", daemon=True).start()
 
-    def _http_post(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def _http_post(self, path: str, body: dict[str, Any], *, headers: "dict[str, str] | None" = None,
+                   timeout: "float | None" = None) -> tuple[int, dict[str, Any]]:
         import json
         import urllib.error
         import urllib.request
 
         req = urllib.request.Request(f"{self.url}{path}", data=json.dumps(body).encode("utf-8"), method="POST",
                                      headers={"content-type": "application/json",
-                                              "x-acl-slot-token": self.current_token()})
+                                              "x-acl-slot-token": self.current_token(), **(headers or {})})
         try:
-            with urllib.request.urlopen(req, timeout=REMOTE_TIMEOUT_S) as res:  # noqa: S310 - loopback coordinator
+            with urllib.request.urlopen(req, timeout=timeout or REMOTE_TIMEOUT_S) as res:  # noqa: S310 - loopback
                 return res.status, json.loads(res.read().decode("utf-8") or "{}")
         except urllib.error.HTTPError as err:
             try:

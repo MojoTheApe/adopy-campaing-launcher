@@ -34,16 +34,42 @@ _lock = threading.RLock()
 log = logging.getLogger(__name__)
 
 
+def _file(path: str | Path | None) -> Path:
+    """Файл заметок: по умолчанию свой; ACL-3634 — явный путь (шлюз читает папку владельца без смены env)."""
+    return Path(path if path is not None else get_account_notes_path())
+
+
 @contextmanager
-def _transaction():
+def _transaction(path: str | Path | None = None):
     with _lock:
-        lock_path = Path(get_account_notes_path()).with_suffix(".lock")
-        with machine_file_lock(lock_path):
+        with machine_file_lock(_file(path).with_suffix(".lock")):
             yield
 
 
 class NoteChanged(Exception):
     """Условная запись (if_empty) отказала: заметку успели написать заново."""
+
+
+class NoteOutdated(NoteChanged):
+    """ACL-3634: запись с `was` отказала, заметка уже другая; `current` — то, что записано сейчас."""
+
+    def __init__(self, key: str, current: str):
+        super().__init__(key)
+        self.current = current
+
+
+def _lines(text: str) -> str:
+    """Для сравнения с `was`: концы строк одинаковые, пустая заметка — пустая строка."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text if text.strip() else ""
+
+
+def key_for(items: dict[str, str], label: str, same) -> str:
+    """Под каким ключом уже лежит заметка аккаунта: своя подпись, иначе другое имя того же аккаунта."""
+    if label in items:
+        return label
+    wanted = same(label)
+    return next((k for k in sorted(items) if same(k) == wanted), label)
 
 
 def country_key(name: str) -> str:
@@ -86,11 +112,11 @@ def _clean(items) -> dict[str, str]:
     return {k: v for k, v in items.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
-def _load_all() -> tuple[dict[str, str], dict[str, str]]:
+def _load_all(path: str | Path | None = None) -> tuple[dict[str, str], dict[str, str]]:
     """(заметки аккаунтов, заметки стран). Битый или отсутствующий файл —
     пусто: страница не должна падать из-за испорченной заметки."""
     try:
-        with open(get_account_notes_path(), encoding="utf-8") as f:
+        with open(_file(path), encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return {}, {}
@@ -99,9 +125,9 @@ def _load_all() -> tuple[dict[str, str], dict[str, str]]:
     return _clean(data.get("notes")), _canon_countries(_clean(data.get("countries")))
 
 
-def load() -> dict[str, str]:
+def load(path: str | Path | None = None) -> dict[str, str]:
     """Заметки аккаунтов."""
-    return _load_all()[0]
+    return _load_all(path)[0]
 
 
 def load_countries() -> dict[str, str]:
@@ -122,7 +148,7 @@ def _backup_path(path: Path) -> Path:
     return backup
 
 
-def _load_strict(report: dict | None = None) -> tuple[dict[str, str], dict[str, str]]:
+def _load_strict(report: dict | None = None, file: str | Path | None = None) -> tuple[dict[str, str], dict[str, str]]:
     """Чтение для записи: ничего не теряет молча.
 
     Нет файла — пусто. Файл есть, но не читается (OSError) — отказ: запись
@@ -133,7 +159,7 @@ def _load_strict(report: dict | None = None) -> tuple[dict[str, str], dict[str, 
 
     report — необязательный словарь: если файл отложен в сторону, туда пишется
     `set_aside` = путь копии (так вызывающий может сказать об этом пользователю)."""
-    path = Path(get_account_notes_path())
+    path = _file(file)
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -153,8 +179,8 @@ def _load_strict(report: dict | None = None) -> tuple[dict[str, str], dict[str, 
     return _clean(data["notes"]), _canon_countries(_clean(data.get("countries")))
 
 
-def _save(notes: dict[str, str], countries: dict[str, str]) -> None:
-    _atomic_write(get_account_notes_path(),
+def _save(notes: dict[str, str], countries: dict[str, str], path: str | Path | None = None) -> None:
+    _atomic_write(_file(path),
                   json.dumps({"notes": notes, "countries": countries}, ensure_ascii=False,
                              indent=2, sort_keys=True).encode("utf-8"))
 
@@ -164,7 +190,8 @@ def get(account: str) -> str:
 
 
 def set_note(account: str, text: str, kind: str = "account", if_empty: bool = False,
-             report: dict | None = None) -> dict[str, str]:
+             report: dict | None = None, *, was: str | None = None, path: str | Path | None = None,
+             same=None) -> dict[str, str]:
     """Сохранить заметку; пустой текст удаляет её. Отдаёт заметки того же вида.
 
     kind: "account" или "country" (страна — по каноническому ключу). Подпись —
@@ -174,6 +201,9 @@ def set_note(account: str, text: str, kind: str = "account", if_empty: bool = Fa
     иначе NoteChanged. ValueError — подпись пуста или слишком длинна, текст
     длиннее потолка или неизвестный вид. report — см. _load_strict: если
     испорченный файл отложен, в нём окажется `set_aside` (путь копии).
+    ACL-3634: was — текст, который видел пишущий; записано другое — NoteOutdated
+    и ничего не меняется. path — чужой файл вместо своего. same — ключ «тот же
+    аккаунт»: имеющаяся заметка под другим именем того же аккаунта правится на месте.
     """
     if kind not in ("account", "country"):
         raise ValueError("unknown note kind")
@@ -183,14 +213,18 @@ def set_note(account: str, text: str, kind: str = "account", if_empty: bool = Fa
     if len(text) > MAX_NOTE_LEN:
         raise ValueError(f"note is longer than {MAX_NOTE_LEN} characters")
     key = country_key(label) if kind == "country" else label
-    with _transaction():
-        notes, countries = _load_strict(report)
+    with _transaction(path):
+        notes, countries = _load_strict(report, path)
         target = notes if kind == "account" else countries
+        if same is not None:
+            key = key_for(target, key, same)
+        if was is not None and _lines(target.get(key, "")) != _lines(was):
+            raise NoteOutdated(key, target.get(key, ""))
         if if_empty and target.get(key, "").strip():
             raise NoteChanged(key)
         if text.strip():
             target[key] = text
         else:
             target.pop(key, None)
-        _save(notes, countries)
+        _save(notes, countries, path)
         return target

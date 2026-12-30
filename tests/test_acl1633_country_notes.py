@@ -554,3 +554,40 @@ def test_a_failed_undo_says_so(browser):
     page.wait_for_function("document.querySelector('.amap-note-toast').textContent === 'Undo failed'")
     assert notes.load() == {}
     page.close()
+
+
+def test_an_outdated_note_keeps_the_typed_text_and_saves_against_the_current_one(browser):
+    # ACL-3634: заметку поменяли, пока редактор открыт (тимлид или сам владелец в другом окне).
+    notes.set_note("Demo", "old")
+    page, errors = _open(browser)
+    _acct(page).click()
+    ta = page.locator(".amap-note-pop textarea")
+    ta.fill("typed by me")
+    current = "written <b>elsewhere</b> " + "x" * 100
+    notes.set_note("Demo", current)
+    page.keyboard.press("Enter")
+    state = page.locator(".amap-note-state")
+    page.wait_for_function("document.querySelector('.amap-note-state').textContent.startsWith('This note was changed')")
+    assert state.inner_text() == ("This note was changed. Enter saves yours, Esc keeps this: "
+                                  + current[:80] + "\u2026")
+    assert state.get_attribute("title") == current and state.locator("b").count() == 0
+    assert ta.input_value() == "typed by me" and _acct(page).get_attribute("data-note") == current
+    assert notes.load() == {"Demo": current}
+    page.mouse.click(2, 2)          # a click beside the window decides nothing
+    page.wait_for_timeout(150)
+    assert ta.is_visible() and notes.load() == {"Demo": current}
+    ta.focus()
+    page.keyboard.press("Enter")
+    _gone(page)
+    assert notes.load() == {"Demo": "typed by me"}
+    # Delete тоже против открытого текста.
+    _acct(page).click()
+    notes.set_note("Demo", "newer")
+    page.locator(".amap-note-del").click()
+    page.wait_for_function("document.querySelector('.amap-note-state').textContent.endsWith('Esc keeps this: newer')")
+    assert ta.input_value() == "typed by me" and notes.load() == {"Demo": "newer"}
+    page.keyboard.press("Escape")
+    _gone(page)
+    assert notes.load() == {"Demo": "newer"} and _acct(page).get_attribute("data-note") == "newer"
+    assert not errors, errors
+    page.close()

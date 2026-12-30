@@ -592,8 +592,8 @@ def _store_path() -> Path:
     return Path(paths.get_local_config_dir()) / "campaign_inventory.json"
 
 
-def _load_all() -> dict[str, dict]:
-    path = _store_path()
+def _load_all(path: Path | None = None) -> dict[str, dict]:
+    path = path or _store_path()
     if not path.is_file():
         return {}
     try:
@@ -619,6 +619,11 @@ def _save_all(data: dict[str, dict]) -> None:
         if tmp is not None:
             with suppress(OSError):
                 tmp.unlink(missing_ok=True)
+
+
+def read_records(path: Path) -> dict[str, dict]:
+    """ACL-3634: записи чужого хранилища по явному пути — только чтение, ничего не создаёт."""
+    return _load_all(Path(path))
 
 
 def get_snapshot(account: str) -> Snapshot | None:
