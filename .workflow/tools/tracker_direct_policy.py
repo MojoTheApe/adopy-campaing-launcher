@@ -8,6 +8,7 @@ import datetime
 import hashlib
 import json
 import re
+from urllib.parse import quote
 
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 GIT = re.compile(r'[0-9a-f]{40}\Z')
@@ -843,7 +844,8 @@ def compatible(request, config, receipt, current):
                 or request(root+'/compare/'+previous+'...'+row['main_sha']).get('status')!='ahead'):
             raise ValueError('Invalid genuine independent forward-main compatibility chain')
         commit = request(root+'/git/commits/'+row['combined_head_sha'])
-        if ([p.get('sha') for p in commit.get('parents',[])] != [row['main_sha'],receipt['head_sha']]
+        if (not isinstance(commit, dict) or commit.get('sha') != row['combined_head_sha']
+                or [p.get('sha') for p in commit.get('parents',[])] != [row['main_sha'],receipt['head_sha']]
                 or commit.get('tree',{}).get('sha')!=row['combined_tree_sha']):
             raise ValueError('Compatibility needs the exact native current-main/source combined candidate')
         previous,predecessor = row['main_sha'],digest(row)
@@ -876,6 +878,52 @@ def reviewed_source(request, config, shared, selected, *, completed=False):
     return pr,receipt,lane
 
 
+def live_combination(request, config, shared, pr, receipt, current):
+    """Verify the checked test merge still belongs to the held source and main."""
+    rules = rules_module()
+    root = 'repos/' + config['project']['repository']
+    selected = receipt['subject']
+    row = record(state(shared, config), selected)
+    binding = row['handoff']['source']
+    latest = receipt['compatibility'][-1]
+    if (latest['main_sha'] != current or pr.get('number') != receipt['pr']
+            or rules.route(config, pr, request) not in ('main', 'stage', 'process')
+            or pr['head']['ref'] != binding['branch'] or linkage(pr.get('body'), config) != selected
+            or rules.tree(request, root, receipt['head_sha']) != receipt['tree_sha']):
+        raise ValueError('Compatibility requires the actual unchanged source, linkage and current main')
+    rules.checked(request, root, receipt['head_sha'], config['delivery_policy']['required_checks'])
+    rules.context_module().combined_candidate(request, config, pr, current, receipt['head_sha'], expected=latest)
+    if not identity_module().same_record(config, receipt['scope'], current_scope(request, config, selected, row)):
+        raise ValueError('Compatibility scope changed during admission')
+
+
+def check_compatible_promotion(request, config, pr, source, review, reservation, candidate, main_before):
+    """Recheck a held source until release, even after Stage has entered main."""
+    rules = rules_module()
+    root = 'repos/' + config['project']['repository']
+    staging = config['delivery_policy']['staging']
+    stage = candidate.get('source_sha')
+    verification = candidate.get('verification') or {}
+    latest = review['compatibility'][-1]
+    if (not compatible(request, config, review, main_before) or reservation['main_sha'] != main_before
+            or not reservation.get('entered_stage') or candidate.get('state') != 'passed'
+            or candidate.get('pr') != source['number'] or not source.get('merged')
+            or not git_sha(stage) or source.get('merge_commit_sha') != stage or pr['head']['sha'] != stage
+            or latest['combined_tree_sha'] != candidate['tree_sha']
+            or verification.get('result') != 'passed' or verification.get('target') != staging['target']
+            or verification.get('source_sha') != stage or verification.get('tree_sha') != candidate['tree_sha']):
+        raise ValueError('Promotion has stale compatibility evidence for main or Stage')
+    context = rules.context_module()
+    context.verify_merge(request, root, stage, main_before, review['head_sha'], latest['combined_tree_sha'])
+    if pr.get('merged'):
+        context.verify_merge(request, root, pr['merge_commit_sha'], main_before, stage, candidate['tree_sha'])
+    elif (pr['base']['sha'] != main_before
+          or request(root + '/git/ref/heads/' + quote(staging['branch'], safe=''))['object']['sha'] != stage):
+        raise ValueError('Promotion branches changed after approval')
+    for revision in (review['head_sha'], latest['combined_head_sha']):
+        rules.checked(request, root, revision, config['delivery_policy']['required_checks'])
+
+
 def admit(request, config, pr, selected, shared):
     rules = rules_module()
     section = state(shared,config)
@@ -895,6 +943,11 @@ def admit(request, config, pr, selected, shared):
         raise ValueError('This exact source must own the one current direct integration reservation')
     source_pr,review,lane = reviewed_source(request,config,shared,selected,completed=archived)
     if selected['kind']=='capture':check_capture(request,config,pr,selected,shared)
+    journal = reservation.get('finalization')
+    if (review.get('compatibility') and not archived and journal and direction != 'stage'
+            and (not pr.get('merged') or journal['main_pr'] != pr['number']
+                 or journal['merge_sha'] != pr.get('merge_commit_sha'))):
+        raise ValueError('Compatible merge changed after the finalization journal was recorded')
     if direction=='process':
         process=process_module();actual=process.classify(request,config,pr)
         if (not actual or review.get('process_policy')!=process.fingerprint(config) or review.get('process_proof')!=actual
@@ -909,6 +962,12 @@ def admit(request, config, pr, selected, shared):
         raise ValueError('Direct reservation and actual held source Reviewer must agree')
     actual_main = request(root+'/git/ref/heads/'+config['project']['base_branch'])['object']['sha']
     main_before = rules.merge_base(request,root,pr) if pr.get('merged') and direction in ('main','process','promotion') else actual_main
+    if review.get('compatibility') and not archived:
+        if any(not identity_module().is_live(config, source_pr[key].get('repo'), casefold=True)
+               for key in ('head', 'base')):
+            raise ValueError('Compatibility requires the actual source repository')
+        if pr.get('merged') and direction != 'stage':
+            rules.context_module().verify_inclusion(request, root, main_before, pr['merge_commit_sha'], actual_main)
     if direction=='promotion':
         candidate = shared.get('delivery_workflow',{}).get('promotions',{}).get(str(pr['number'])) or shared.get('delivery_workflow',{}).get('stage',{})
         if (candidate.get('state') not in ('passed','promoted') or candidate.get('subject')!=selected
@@ -918,6 +977,8 @@ def admit(request, config, pr, selected, shared):
                 or rules.tree(request,root,main_before)!=candidate.get('main_tree')
                 or reservation.get('promotion_pr') not in (None,pr['number'])):
             raise ValueError('Promotion needs exact passed Stage/source/reservation/current-main proof')
+        if review.get('compatibility') and not archived:
+            check_compatible_promotion(request, config, pr, source_pr, review, reservation, candidate, main_before)
     else:
         if pr['number']!=reservation['source_pr'] or pr['head']['sha']!=reservation['source_head_sha']:
             raise ValueError('Another source cannot use this direct reservation')
@@ -935,11 +996,12 @@ def admit(request, config, pr, selected, shared):
                     raise ValueError('Stage must start from current main or its exact retained same-operation Stage before an owned fix')
         elif actual_base != expected_base:
             raise ValueError('Actual merged/base source differs from reviewed current main')
-        if review.get('compatibility'):
+        if review.get('compatibility') and pr.get('merged'):
             latest=review['compatibility'][-1]
             rules.checked(request,root,latest['combined_head_sha'],config['delivery_policy']['required_checks'])
-            if pr.get('merged') and rules.pr_tree(request,root,pr)!=latest['combined_tree_sha']:
-                raise ValueError('Actual merge content differs from independently checked combined candidate')
+            branch = config['delivery_policy']['staging']['branch'] if direction == 'stage' and not archived else None
+            rules.context_module().verify_merge(request, root, pr['merge_commit_sha'], main_before,
+                                                review['head_sha'], latest['combined_tree_sha'], stage_branch=branch)
     if selected['kind']=='task':
         rules.dependencies_ready(request,config,[task_number(selected)],shared)
     else:
@@ -959,5 +1021,6 @@ def admit(request, config, pr, selected, shared):
                 reservation_sha256=digest(reservation['id']))
     if direction=='process':result['process_policy']=process_module().fingerprint(config)
     if not pr.get('merged') and direction!='promotion' and review.get('compatibility'):
+        live_combination(request,config,shared,pr,review,main_before)
         result['tree_sha']=review['compatibility'][-1]['combined_tree_sha']
     return result

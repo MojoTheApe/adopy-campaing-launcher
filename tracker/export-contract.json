@@ -33,6 +33,9 @@
     "batch_changelog_fold": [
       1
     ],
+    "canonical_direct_adoption_operator": [
+      1
+    ],
     "ci_context": [
       1
     ],
@@ -75,7 +78,8 @@
       1
     ],
     "state_archive": [
-      1
+      1,
+      2
     ],
     "task_context_policy": [
       1,
@@ -87,45 +91,45 @@
   },
   "engine": {
     "repository": "MojoTheApe/task-tracker",
-    "revision": "c67d64218fa708f5dc153f96fc4197e44a260a39"
+    "revision": "92139e651807dd43688f343dfe02d16ab5dc2331"
   },
   "format_version": 1,
   "layouts": {
     "raw": {
       "scripts/task_tracker.py": "c3de0aaf6b2c66616e497d559f069b3232b5396eff3bd8dc39bb4d2a9f3b4d43",
-      "scripts/tracker_batch_policy.py": "b120cb8c8fff98ec0af7fcd93a45c3760307d8bf6d2bb45522e5a62086231443",
+      "scripts/tracker_batch_policy.py": "559e331d94a91f2b70a07ebd014717b4056a153f25534eb44a9ac6cefa2a6a99",
       "scripts/tracker_ci_accounting.py": "c9c8d12aa05ced4775956fecae7bfa69bbb945e6a940a5bd7fbd326b68f28aed",
       "scripts/tracker_ci_evidence.py": "6189f5697d06fe04ef00f2a2136e09fe7f540745763fc553075703a69435a5f8",
       "scripts/tracker_ci_gate.py": "5386ee69b34a22cd73acd8427b01dabc1a97ad4adec8b312d76d52364f90cda5",
       "scripts/tracker_ci_retry.py": "147c37e7f13a246a2299a5676fe43c1b27ba74f34fac844508398d5addb22ff8",
-      "scripts/tracker_delivery_policy.py": "c001a76d4c7beb773a078c9193cc11a1bc24f66f8e829bfab8dcc8e87754a240",
+      "scripts/tracker_delivery_policy.py": "c10138d188f22489a74f733552595c938c2ba7d09be7f226ddcaa2990da304d6",
       "scripts/tracker_delivery_receipt.py": "1104f8ffdcd64e5199aa0eb0c96772075987cfac4909252912f2304970cf62ed",
-      "scripts/tracker_direct_policy.py": "25240b8b1cb89a49fa99eb216b1da93aabc110bcf11331c062a9ee029b04bb89",
+      "scripts/tracker_direct_policy.py": "65e3af32175141a79dd6c2700732411118ee2afe58cc66dfe912b53ec3448ae0",
       "scripts/tracker_pause_policy.py": "c5a8ae75d56e437750fb4c3dfb26a1652a83a3854e45f488e72187dac020df17",
       "scripts/tracker_pr_check.py": "17f5e972ce987950ff54e4514d8451936cf26181379368eb94dbb5fb11163e4f",
       "scripts/tracker_process_instructions.py": "3a8da96dd367d115eb70059c445757c208216b30caace9895b8914eb9fa6156b",
-      "scripts/tracker_process_support.py": "023530863a42ac2cee383c7bcb238b851b6faec084a04ad499e7c591365ac12d",
+      "scripts/tracker_process_support.py": "05d11ee0f3a3c94780ee8b3722845dd62dd345be9a89b01aefb37a0b38beca46",
       "scripts/tracker_repository_identity.py": "4d19bf2d4d4ec7b49ea7858861a6461645d475b7cef1f333d154737cbd0b2ed8",
-      "scripts/tracker_state_archive.py": "416f0f85ea0bcbcc3550c53b9b4310095afdaa11c05c7c537d1893a2968737a0",
-      "scripts/tracker_task_context.py": "cfe99dbe52cb74b6a67b0546ebde53845b0f99064347c84bd3bad4f3fbe8838c"
+      "scripts/tracker_state_archive.py": "d1972f81213935ed8c6a8cb453e7237427fedce77820bb0e4321eba6bb85944d",
+      "scripts/tracker_task_context.py": "500dd80bbaf8e353240cd0c244eaeb169ec845a54249ee3bcd697855cc0ed33e"
     },
     "separated": {
       ".workflow/tools/task_tracker.py": "dfc707bd0c2a726531c7478f1ed576c9df20b92388a4f7a0564a868c39e31bba",
-      ".workflow/tools/tracker_batch_policy.py": "b120cb8c8fff98ec0af7fcd93a45c3760307d8bf6d2bb45522e5a62086231443",
+      ".workflow/tools/tracker_batch_policy.py": "559e331d94a91f2b70a07ebd014717b4056a153f25534eb44a9ac6cefa2a6a99",
       ".workflow/tools/tracker_ci_accounting.py": "c9c8d12aa05ced4775956fecae7bfa69bbb945e6a940a5bd7fbd326b68f28aed",
       ".workflow/tools/tracker_ci_evidence.py": "6189f5697d06fe04ef00f2a2136e09fe7f540745763fc553075703a69435a5f8",
       ".workflow/tools/tracker_ci_gate.py": "5386ee69b34a22cd73acd8427b01dabc1a97ad4adec8b312d76d52364f90cda5",
       ".workflow/tools/tracker_ci_retry.py": "147c37e7f13a246a2299a5676fe43c1b27ba74f34fac844508398d5addb22ff8",
-      ".workflow/tools/tracker_delivery_policy.py": "c001a76d4c7beb773a078c9193cc11a1bc24f66f8e829bfab8dcc8e87754a240",
+      ".workflow/tools/tracker_delivery_policy.py": "c10138d188f22489a74f733552595c938c2ba7d09be7f226ddcaa2990da304d6",
       ".workflow/tools/tracker_delivery_receipt.py": "1104f8ffdcd64e5199aa0eb0c96772075987cfac4909252912f2304970cf62ed",
-      ".workflow/tools/tracker_direct_policy.py": "25240b8b1cb89a49fa99eb216b1da93aabc110bcf11331c062a9ee029b04bb89",
+      ".workflow/tools/tracker_direct_policy.py": "65e3af32175141a79dd6c2700732411118ee2afe58cc66dfe912b53ec3448ae0",
       ".workflow/tools/tracker_pause_policy.py": "c5a8ae75d56e437750fb4c3dfb26a1652a83a3854e45f488e72187dac020df17",
       ".workflow/tools/tracker_pr_check.py": "c23bc02d5dac0678f5fdc100c8cf0eb14f89bc182712b3dc9f9c2202d1e0e5ba",
       ".workflow/tools/tracker_process_instructions.py": "3a8da96dd367d115eb70059c445757c208216b30caace9895b8914eb9fa6156b",
-      ".workflow/tools/tracker_process_support.py": "023530863a42ac2cee383c7bcb238b851b6faec084a04ad499e7c591365ac12d",
+      ".workflow/tools/tracker_process_support.py": "05d11ee0f3a3c94780ee8b3722845dd62dd345be9a89b01aefb37a0b38beca46",
       ".workflow/tools/tracker_repository_identity.py": "4d19bf2d4d4ec7b49ea7858861a6461645d475b7cef1f333d154737cbd0b2ed8",
-      ".workflow/tools/tracker_state_archive.py": "416f0f85ea0bcbcc3550c53b9b4310095afdaa11c05c7c537d1893a2968737a0",
-      ".workflow/tools/tracker_task_context.py": "cfe99dbe52cb74b6a67b0546ebde53845b0f99064347c84bd3bad4f3fbe8838c",
+      ".workflow/tools/tracker_state_archive.py": "d1972f81213935ed8c6a8cb453e7237427fedce77820bb0e4321eba6bb85944d",
+      ".workflow/tools/tracker_task_context.py": "500dd80bbaf8e353240cd0c244eaeb169ec845a54249ee3bcd697855cc0ed33e",
       "scripts/task_tracker.py": "404a87faf60b4daec1965c7ff5bd34e0da11215b53cc6dfa5216c9e205e55887",
       "scripts/tracker_batch_policy.py": "fcd088bcfc2d282f4a8e6d6daee22dbce6e780c29e484090f00f7cac8020240e",
       "scripts/tracker_ci_accounting.py": "a100c55c6de8419d01f6b79a0d30c40bcdea9fc4412aeb5ff3c92f5187f50737",
@@ -149,7 +153,7 @@
     "source": "tracker/ci_retry.py"
   },
   "route_validator": {
-    "sha256": "25240b8b1cb89a49fa99eb216b1da93aabc110bcf11331c062a9ee029b04bb89",
+    "sha256": "65e3af32175141a79dd6c2700732411118ee2afe58cc66dfe912b53ec3448ae0",
     "source": "tracker/direct_policy.py"
   },
   "runtime": {
