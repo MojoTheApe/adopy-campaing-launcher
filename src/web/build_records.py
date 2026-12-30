@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from config import signed_in
 from src.web import build_fields, user_accounts as ua
 
 log = logging.getLogger(__name__)
@@ -270,11 +271,13 @@ def _owner() -> dict:
 
     if web_child.is_web_child():
         return {"owner": web_child.web_user()}
+    if email := signed_in.current():              # ACL-3603: the person the job was started by
+        return {"owner": email}
     record = ua._read_key_record()
     email, grant = ua._email_of(ua.load_key()), ua._google_binding()
     if not email and grant and grant != record.get("google_binding"):
         return {"owner": "", "grant": grant}         # вошёл уже другой человек: прежнему запись не отдаём
-    return {"owner": email or ua._email_of(str(record.get("key") or "")) or ua._workspace_email(record).lower()}
+    return {"owner": email or ua._email_of(str(record.get("key") or ""))}
 
 
 def _may_send(envelope: dict, key: str, email: str) -> bool:
@@ -283,7 +286,7 @@ def _may_send(envelope: dict, key: str, email: str) -> bool:
         return owner == email
     if envelope.get("grant"):
         return envelope["grant"] == ua._read_key_record().get("google_binding")
-    return not ua._uses_other_desktop_workspace(key)
+    return not signed_in.tag()                   # nobody was signed in: it goes with the list it was made from
 
 
 def _write(path: Path, envelope: dict) -> None:

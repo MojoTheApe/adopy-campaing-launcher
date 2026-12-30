@@ -525,6 +525,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     #work-identity { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .work-account:has(#work-identity:empty):has(#work-google[hidden]):not(:has(#work-logout)) { display: none; }
     .work-account:has(#work-logout) { flex-wrap: nowrap; }
+    .work-account:has(#work-logout) #work-identity { min-width: 0; }
     #work-logout { margin: 0; flex: none; }
     @media (pointer: coarse) { #work-logout button { min-height: 44px; } }
     .buyer-pick label { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
@@ -6595,7 +6596,9 @@ window.ACL_BUILDER_BUYER = {{ (builder_buyer|default({}))|tojson }};
 window.ACL_BSFX = window.ACL_BUILDER_BUYER.suffix || '';
 window.cbSrv = (function () {
   var BUYER = (window.ACL_BUILDER_BUYER || {}).name || '';
-  var URL = '/api/builder-state' + (BUYER ? '?buyer=' + encodeURIComponent(BUYER) : '');
+  /* ACL-3603: чья страница. Вошёл другой человек — сервер не примет от неё черновики и не отдаст ей чужие. */
+  var PERSON = (window.ACL_BUILDER_BUYER || {}).person || '';
+  var URL = '/api/builder-state' + (BUYER || PERSON ? '?' + new URLSearchParams(Object.assign(BUYER ? { buyer: BUYER } : {}, PERSON ? { person: PERSON } : {})) : '');
   var SYNC_KEY = 'acl.builder.sync' + (window.ACL_BSFX || '');
   var DEBOUNCE_MS = 800;
   var RETRY_MS = 3000, RETRY_MAX_MS = 60000, retries = 0;   // ACL-3526: сервер ответил 503 — повторяем сами, всё реже
@@ -6637,7 +6640,7 @@ window.cbSrv = (function () {
     var reg = regs[name];
     var at = stamp(name);
     var generation = generations[name] || 0;
-    var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
+    var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, PERSON ? { person: PERSON } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
     var request = { controller: new AbortController() };
     inFlight[name] = request;
     dirty[name] = false;
@@ -7731,7 +7734,7 @@ window.cbKeep = (function () {
         return { key: ref.key, id: ref.id, revision: life ? life.revision : 0 };
       });
       return fetch('/api/builder-lifecycle', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', campaigns: campaigns, state: target }) });
+        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', person: (window.ACL_BUILDER_BUYER || {}).person || '', campaigns: campaigns, state: target }) });
     }).then(function (r) { return r.json(); }).then(function (j) {
       if (!j || !j.ok || !j.doc) throw new Error((j && j.error) || 'Could not change archive state. Try again.');
       window.cbSrv.apply('keep', j.doc);
@@ -8220,6 +8223,7 @@ window.cbKeep = (function () {
     writeSlot: writeSlot,
     withViewChange: withViewChange,
     reference: reference,
+    stateOf: function (ref) { return !recordOf(ref) ? null : isArchived(ref.key, ref.id) ? 'archived' : 'active'; },
     resolve: function (ref) {
       if (!ref) return null;
       var form = forms().find(function (f) { return stamp(f) === ref.key; });
@@ -11614,9 +11618,25 @@ window.cbTree = (function () {
   }
 
   var archivePending = false;
-  function archiveMessage(text) {
+  /* ACL-3613: the message is state, not DOM text: a repaint replaces the foot. It is kept
+     with the buyer, the campaigns of the attempt and the state it implies for them
+     ('active' or 'archived'), and dropped once that is no longer so. */
+  var archiveNote = null;
+  function archiveMessage(text, refs, state) {
+    var left = refs.filter(function (ref) { return window.cbKeep.stateOf(ref); });   // removed meanwhile
+    archiveNote = left.length ? { text: text, refs: left, state: state, buyer: (window.ACL_BUILDER_BUYER || {}).name || '' } : null;
+    showArchiveMessage();
+  }
+  function showArchiveMessage() {
     var el = foot.querySelector('.cbd-archive-message');
-    if (el) el.textContent = text;
+    if (!el) return;
+    if (archiveNote) {
+      var holds = archiveNote.buyer === ((window.ACL_BUILDER_BUYER || {}).name || '')
+        && archiveNote.refs.every(function (ref) { return window.cbKeep.stateOf(ref) === archiveNote.state; });
+      if (!holds) archiveNote = null;
+    }
+    var text = archiveNote ? archiveNote.text : '';
+    if (el.textContent !== text) el.textContent = text;
   }
   function paintFoot() {
     if (footBusy()) { footPending = true; refreshTicks(); return; }
@@ -11708,6 +11728,7 @@ window.cbTree = (function () {
     /* Аккаунт только что подключили: он выбран внутри «+ Add», поэтому выбор открыт. */
     if (landedMsg || (afterConnect && afterConnect.account)) footAdd = true;
     showFootAdd();
+    showArchiveMessage();
     var landed = landedMsg && foot.querySelector('.cbd-new-msg');
     if (landed && !landed.textContent) { landed.className = 'cbd-new-msg'; landed.textContent = landedMsg; }
     if (window.CB_QUEUE && window.CB_QUEUE.progress) showQueue(window.CB_QUEUE.progress);
@@ -13013,11 +13034,13 @@ window.cbTree = (function () {
       if (!refs.length || archivePending) return;
       archivePending = true;
       hit.disabled = true;
-      archiveMessage('Saving…');
-      window.cbKeep.transition(refs, act === 'archive-selected' ? 'archived' : 'active')
-        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.'); },
-          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.'); })
-        .finally(function () { archivePending = false; hit.disabled = false; });
+      var before = act === 'archive-selected' ? 'active' : 'archived';
+      var after = act === 'archive-selected' ? 'archived' : 'active';
+      archiveMessage('Saving…', refs, before);
+      window.cbKeep.transition(refs, after)
+        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.', refs, after); },
+          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.', refs, before); })
+        .finally(function () { archivePending = false; hit.disabled = false; refreshTicks(); });
     } else if (act === 'remove-selected') {
       removeSelected();
     } else if (act === 'hidden-show') {
@@ -18776,6 +18799,7 @@ async function amapOpenFoundProfile(box, p, inst, btn, row) {
   if ((box.querySelector('.amap-inst').value || 'A') !== inst) return false;
   msg.textContent = (d && (d.message || d.error)) || '';
   msg.className = 'amap-msg' + (d && d.ok ? '' : ' bad');
+  if (d && d.sign_in_required) return null;    /* ACL-3603: без входа подключать некуда */
   if (!d || !d.ok) return false;
   delete p._details;
   try {
@@ -18805,6 +18829,7 @@ async function amapOpenAndConnect(box, p, inst, btn, row) {
   };
   try {
     var opened = await amapOpenFoundProfile(box, p, inst, btn, row);
+    if (opened === null) return;
     if ((box.querySelector('.amap-inst').value || 'A') !== inst) return;
     await amapConnect(box, p, inst, btn, opened);
   } finally {
@@ -29317,6 +29342,7 @@ function aclPickerSearchAll(text, insts) {
         + '" aria-label="select ' + esc(a.label) + '">' + '</td>'
         + '<td><div class="acc-name">' + esc(a.label) + '</div>'
         + '<div class="acc-meta">' + pill + local
+        + (a.not_saved ? ' <span class="acc-pill todo" title="ACL sends it again on the next sync.">not saved to the Hub yet</span>' : '')
         + amapOwnerHint(a, esc)
         + '</div></td>'
         + '<td>' + countryCell(a) + '</td>'

@@ -48,24 +48,40 @@
 
   function money(n, cur) {
     if (n == null || !isFinite(n)) return '—';
-    var s = (Math.ceil(n - 1e-6) || 0).toLocaleString('en-US');   // || 0: never "-0"
-    return !cur || cur === 'USD' ? '$' + s : esc(cur) + ' ' + s;
+    n = (n < 0 ? Math.round(n) : Math.ceil(n - 1e-6)) || 0;        // || 0: never "-0"
+    var s = Math.abs(n).toLocaleString('en-US'), sign = n < 0 ? '-' : '';
+    return sign + (!cur || cur === 'USD' ? '$' : esc(cur) + ' ') + s;
   }
-  /* Money of different currencies is never added up: spend null. */
+  /* Money of different currencies is never added up: spend and net null. */
   function sum(rows) {
-    var t = { spend: 0, leads: 0, ftds: 0, cur: '' };
+    var t = { spend: 0, leads: 0, ftds: 0, net: 0, cur: '' };
     rows.forEach(function (r) {
       if (!t.cur) t.cur = r.currency; else if (t.cur !== r.currency) t.mixed = true;
-      t.spend += r.spend; t.leads += r.leads; t.ftds += r.ftds;
+      t.spend += r.spend; t.leads += r.leads; t.ftds += r.ftds; t.net += r.net;
     });
-    if (t.mixed) t.spend = null;
+    if (t.mixed) t.spend = t.net = null;
     return t;
   }
   function per(t, n) { return t.spend > 0 && n > 0 ? money(t.spend / n, t.cur) : '—'; }
-  function numbers(rows) {
+  function cr(t) { return t.leads > 0 ? (t.ftds / t.leads * 100).toFixed(1) + '%' : '—'; }
+  /* Player value: net deposit per FTD. */
+  function playerValue(t) { return t.net != null && t.ftds > 0 ? money(t.net / t.ftds, t.cur) : '—'; }
+  /* The sums of the listed campaigns and of the stopped ones (`late`). Net of another currency is not added up. */
+  function sumAll(rows, late) {
     var t = sum(rows);
-    return '<td>' + (rows.length ? money(t.spend, t.cur) : '—') + '<td>' + (rows.length ? t.ftds : '—') +
-      '<td>' + per(t, t.leads) + '<td>' + per(t, t.ftds);
+    (late || []).forEach(function (r) {
+      t.leads += r.leads;
+      if (!r.net) return;
+      if (!t.cur) t.cur = r.currency;                              // only stopped ones here
+      t.net = t.net == null || r.currency !== t.cur ? null : t.net + r.net;
+    });
+    if (!t.cur && late && late.length) t.cur = late[0].currency;
+    return t;
+  }
+  function numbers(rows, late) {
+    var t = sumAll(rows, late);
+    return '<td>' + [money(t.spend, t.cur), t.leads.toLocaleString('en-US'), t.ftds.toLocaleString('en-US'), per(t, t.leads), per(t, t.ftds), cr(t),
+      money(t.net, t.cur), playerValue(t)].join('<td>');
   }
 
   function goalOf(row) {
@@ -121,9 +137,17 @@
   }
   function inMarket(row) { return S.market === 'All' || (S.countries[row.country] || {}).market === S.market; }
   /* A launch with neither spend nor FTDs in the period says nothing here; My campaigns still lists it. */
-  function scope() { return S.data.rows.filter(function (r) { return (r.spend > 0 || r.ftds > 0) && inMarket(r) && inTeams(r.buyer); }); }
-  function base() { return scope().filter(function (r) { return !S.picked.size || S.picked.has(r.buyer); }); }
+  function ran(r) { return r.spend > 0 || r.ftds > 0; }
+  function inFilters(r) { return inMarket(r) && inTeams(r.buyer); }
+  function isPicked(r) { return !S.picked.size || S.picked.has(r.buyer); }
+  function scope() { return S.data.rows.filter(function (r) { return ran(r) && inFilters(r); }); }
+  function base() { return scope().filter(isPicked); }
   function listed() { return base().filter(function (r) { return !S.advice || r.advice === S.advice; }); }
+  /* Stopped campaigns whose players still pay in, take out or arrive as leads in this period (ACL-3612). They are not
+     listed or counted, but are in the sums of the list and in CPL of the tiles. A chosen advice is about campaigns
+     that run, so the list leaves them out then. */
+  function lateScope() { return S.data.rows.filter(function (r) { return !ran(r) && (r.net || r.leads) && inFilters(r); }); }
+  function late() { return S.advice ? [] : lateScope().filter(isPicked); }
 
   /* -- pieces -------------------------------------------------------------- */
 
@@ -177,10 +201,10 @@
     return seg('Market', 'market', [['All', 'All'], ['Latam', 'Latam'], ['GCC', 'GCC']], S.market) + teams + buyers;
   }
 
-  function tile(key, name, rows, on, me) {
+  function tile(key, name, rows, late, on, me) {
     var t = sum(rows), how = tone(rows), spent = rows.some(function (r) { return r.spend > 0; });
     var line = !S.data.stats_available ? 'No statistics' : !spent ? 'No spend'
-      : 'CPL ' + per(t, t.leads) + ' · CPA ' + per(t, t.ftds);
+      : 'CPL ' + per(t, sumAll(rows, late).leads) + ' · CPA ' + per(t, t.ftds);
     var early = how === 'e' && rows.some(function (r) { return r.advice === 'too_early'; });
     return '<button type="button" class="ct-tile" data-ct-who="' + esc(key) + '" data-f="who:' + esc(key) + '" data-tone="' + how + '"' + pressed(on) + '>' +
       '<span class="ct-name"><span class="ct-n">' + esc(name) + '</span>' + (me ? ' <span class="ct-me">Me</span>' : '') + '</span>' +
@@ -188,7 +212,7 @@
       '<span>' + (counts(rows) || (early ? '<span class="ct-sub">Too early</span>' : '&nbsp;')) + '</span></button>';
   }
   function tiles() {
-    var rows = scope(), by = {};
+    var rows = scope(), rest = lateScope(), by = {};
     rows.forEach(function (r) { (by[r.buyer] = by[r.buyer] || []).push(r); });
     var people = S.data.buyers.filter(function (b) { return inTeams(b.key); }).map(function (b) {
       var own = by[b.key] || [], t = sum(own);
@@ -196,8 +220,10 @@
     }).sort(function (a, b) {
       return b.b.me - a.b.me || b.ftds - a.ftds || b.spend - a.spend || a.b.name.localeCompare(b.b.name);
     });
-    return '<div class="ct-tiles">' + tile('', summary(S.teams, 'All buyers', teamName, 'teams'), rows, !S.picked.size, false) +
-      people.map(function (p) { return tile(p.b.key, p.b.name, p.rows, S.picked.has(p.b.key), p.b.me); }).join('') + '</div>';
+    return '<div class="ct-tiles">' + tile('', summary(S.teams, 'All buyers', teamName, 'teams'), rows, rest, !S.picked.size, false) +
+      people.map(function (p) {
+        return tile(p.b.key, p.b.name, p.rows, rest.filter(function (r) { return r.buyer === p.b.key; }), S.picked.has(p.b.key), p.b.me);
+      }).join('') + '</div>';
   }
 
   function actions(row) {
@@ -211,58 +237,72 @@
   }
 
   /* The line under a name on a phone, where the number columns do not fit. */
-  function phoneLine(who, rows, tail) {
-    var t = sum(rows);
-    return '<span class="ct-nums"><span class="ct-muted">' + who + '</span><span>' + t.ftds + ' FTDs · CPA ' + per(t, t.ftds) +
-      ' · Spend ' + money(t.spend, t.cur) + '</span>' + tail + '</span>';
+  function phoneLine(who, rows, late) {
+    var t = sumAll(rows, late);
+    return '<span class="ct-nums"><span class="ct-muted">' + who + '</span><span>' + t.leads.toLocaleString('en-US') + ' leads · ' + t.ftds.toLocaleString('en-US') + ' FTDs · CR ' + cr(t) +
+      ' · CPA ' + per(t, t.ftds) + ' · Spend ' + money(t.spend, t.cur) + ' · Net Deposit ' + money(t.net, t.cur) + ' · PV ' + playerValue(t) + '</span></span>';
   }
 
   function columns(first, second) {
-    return '<colgroup>' + [22, 10.5, 7, 5.5, 5.5, 6.5, 12.5, 9.5, 21].map(function (w) { return '<col style="width:' + w + '%">'; }).join('') +
+    return '<colgroup>' + '<col>'.repeat(12) +     // the widths are in _company_traffic.html
       '</colgroup><thead><tr><th scope="col" class="ct-l">' + first + '<th scope="col" class="ct-l">' + second +
-      '<th scope="col">Spend<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col" class="ct-l">Result' +
+      '<th scope="col">Spend<th scope="col">Leads<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col">CR' +
+      '<th scope="col">Net Deposit<th scope="col" title="Player value: net deposit per FTD">PV' +
       '<th scope="col">Budget / day<th scope="col"><span class="ct-sr">Actions</span></tr></thead>';
   }
-  function byCountry(rows) {
+  /* Countries with campaigns that run by spend, then the ones with only stopped campaigns. */
+  function byCountry(rows, late) {
     var map = new Map();
-    rows.forEach(function (r) { if (!map.has(r.country)) map.set(r.country, []); map.get(r.country).push(r); });
-    return Array.from(map.entries()).map(function (e) { return [e[0], e[1], sum(e[1]).spend || 0]; })
-      .sort(function (a, b) { return b[2] - a[2] || a[0].localeCompare(b[0]); });
-  }
-  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
-
-  /* One group per account and buyer of a country: own ones first, then by spend (ACL-3596). */
-  function byAccount(rows) {
-    var map = new Map();
-    rows.forEach(function (r) {
-      var key = JSON.stringify([r.country, r.buyer, r.account]);
-      if (!map.has(key)) map.set(key, { key: key, account: r.account, buyer: r.buyer, mine: r.mine, rows: [] });
-      map.get(key).rows.push(r);
-    });
+    function put(list, r) {
+      if (!map.has(r.country)) map.set(r.country, { country: r.country, rows: [], late: [] });
+      map.get(r.country)[list].push(r);
+    }
+    rows.forEach(function (r) { put('rows', r); });
+    late.forEach(function (r) { put('late', r); });
     var groups = Array.from(map.values());
     groups.forEach(function (g) { g.spend = sum(g.rows).spend || 0; });
     return groups.sort(function (a, b) {
-      return b.mine - a.mine || b.spend - a.spend || a.account.localeCompare(b.account) || a.buyer.localeCompare(b.buyer);
+      return !a.rows.length - !b.rows.length || b.spend - a.spend || a.country.localeCompare(b.country);
+    });
+  }
+  var STOPPED = ' <span class="ct-stopped" title="No spend and no FTDs in this period, but late leads, deposits or withdrawals">stopped</span>';
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+  /* One group per account and buyer of a country: own ones first, then by spend (ACL-3596). */
+  function accountKey(r) { return JSON.stringify([r.country, r.buyer, r.account]); }
+  function byAccount(rows, late) {
+    var map = new Map();
+    function put(list, r) {
+      var key = accountKey(r);
+      if (!map.has(key)) map.set(key, { key: key, account: r.account, buyer: r.buyer, mine: r.mine, rows: [], late: [] });
+      map.get(key)[list].push(r);
+    }
+    rows.forEach(function (r) { put('rows', r); });
+    late.forEach(function (r) { put('late', r); });
+    var groups = Array.from(map.values());
+    groups.forEach(function (g) { g.spend = sum(g.rows).spend || 0; });
+    return groups.sort(function (a, b) {
+      return b.mine - a.mine || !a.rows.length - !b.rows.length || b.spend - a.spend || a.account.localeCompare(b.account) || a.buyer.localeCompare(b.buyer);
     });
   }
   function who(mine, buyer) { return mine ? '<span class="ct-me">Me</span>' : esc(buyerName(buyer)); }
   function mineClass(mine) { return mine ? ' ct-mine' : ''; }
   function moreRow(key, left, cls) {
-    return '<tr class="ct-rest' + cls + '"><td class="ct-l' + (cls ? ' ct-in' : '') + '" colspan="9"><button type="button" class="ct-more" data-ct-more="' +
+    return '<tr class="ct-rest' + cls + '"><td class="ct-l' + (cls ? ' ct-in' : '') + '" colspan="12"><button type="button" class="ct-more" data-ct-more="' +
       esc(key) + '" data-f="more:' + esc(key) + '">Show ' + left + ' more</button></td></tr>';
   }
   function accountRow(g, open) {
-    var name = g.account || 'No account name';
-    return '<tr class="ct-acct' + mineClass(g.mine) + '"><td class="ct-l ct-in"><button type="button" class="ct-x" data-ct-account="' + esc(g.key) +
-      '" data-f="account:' + esc(g.key) + '" aria-expanded="' + open + '" title="' + esc(name) + '"><span aria-hidden="true">' + (open ? '▾' : '▸') +
-      '</span><span class="ct-acct-name">' + esc(name) + '</span></button>' + phoneLine(who(g.mine, g.buyer), g.rows, counts(g.rows)) +
-      '<td class="ct-l ct-muted">' + who(g.mine, g.buyer) + numbers(g.rows) + '<td class="ct-l">' + counts(g.rows) + '<td><td></tr>';
+    var name = esc(g.account || 'No account name'), key = esc(g.key);
+    var head = g.rows.length ? '<button type="button" class="ct-x" data-ct-account="' + key + '" data-f="account:' + key + '" aria-expanded="' + open +
+      '" title="' + name + '"><span aria-hidden="true">' + (open ? '▾' : '▸') + '</span><span class="ct-acct-name">' + name + '</span></button>'
+      : '<span class="ct-still" tabindex="-1" data-ct-late="' + key + '" data-f="account:' + key + '" title="' + name + '"><span class="ct-acct-name">' + name + '</span>' + STOPPED + '</span>';
+    return '<tr class="ct-acct' + mineClass(g.mine) + '"><td class="ct-l ct-in">' + head + phoneLine(who(g.mine, g.buyer), g.rows, g.late) +
+      '<td class="ct-l ct-muted">' + who(g.mine, g.buyer) + numbers(g.rows, g.late) + '<td><td></tr>';
   }
   function campaignRow(r) {
     return '<tr class="ct-row' + mineClass(r.mine) + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
-      esc(launchName(r)) + '</b>' + phoneLine(who(r.mine, r.buyer), [r],
-      '<span class="ct-mres" data-tone="' + result(r).tone + '">' + result(r).text + '</span>') + '<td class="ct-l">' +
-      who(r.mine, r.buyer) + numbers([r]) + resultCell(r) +
+      esc(launchName(r)) + '</b>' + phoneLine(who(r.mine, r.buyer), [r]) + '<td class="ct-l">' +
+      who(r.mine, r.buyer) + numbers([r]) +
       '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td>' + actions(r) + '</tr>';
   }
 
@@ -270,12 +310,12 @@
   function line(f, make) { return { f: f, make: make }; }
 
   /* The table rows of one open country. Closed accounts have no campaign rows. */
-  function countryRows(country, own) {
-    var out = [], groups = byAccount(own), key = 'in:' + country, shown = S.more[key] ? groups.length : ROWS;
+  function countryRows(country, own, late) {
+    var out = [], groups = byAccount(own, late), key = 'in:' + country, shown = S.more[key] ? groups.length : ROWS;
     groups.slice(0, shown).forEach(function (g) {
       var open = S.advice ? !S.shut.has(g.key) : S.openAccounts.has(g.key);
       out.push(line('account:' + g.key, function () { return accountRow(g, open); }));
-      if (!open) return;
+      if (!open || !g.rows.length) return;
       var more = 'acct:' + g.key, first = S.more[more] ? g.rows.length : ROWS;
       g.rows.slice().sort(function (a, b) { return b.spend - a.spend; }).slice(0, first).forEach(function (r) {
         out.push(line('', function () { return campaignRow(r); }));
@@ -287,28 +327,28 @@
   }
 
   function list() {
-    var rows = listed();
+    var rows = listed(), rest = late();
     var acts = '<div class="ct-acts" role="group" aria-label="Show campaigns by advice">' +
       [['', 'All campaigns', base().length]].concat(ADVICE.map(function (a) { return [a[0], a[1], count(base(), a[0])]; })).map(function (a) {
         return '<button type="button" class="ct-act ' + a[0] + '" data-ct-advice="' + a[0] + '" data-f="advice:' + a[0] + '"' + pressed(S.advice === a[0]) + '>' + a[1] + ' ' + a[2] + '</button>';
       }).join('') + '</div>';
-    if (!rows.length) return acts + '<div class="ct-card ct-none">' + emptyWords() + '</div>';
-    var groups = byCountry(rows);
-    if (!S.openSet) { S.openSet = true; S.open.add(groups[0][0]); }
+    if (!rows.length && !rest.length) return acts + '<div class="ct-card ct-none">' + emptyWords() + '</div>';
+    var groups = byCountry(rows, rest);
+    if (!S.openSet && rows.length) { S.openSet = true; S.open.add(groups[0].country); }
     var lines = [line('', function () {
-      return '<tr class="ct-total"><td class="ct-l">Total' + phoneLine(plural(rows.length, 'campaign'), rows, counts(rows)) +
-        '<td class="ct-l">' + plural(rows.length, 'campaign') + numbers(rows) +
-        '<td class="ct-l">' + counts(rows) + '<td>' + budget(rows) + '<td></tr>';
+      return '<tr class="ct-total"><td class="ct-l">Total' + phoneLine(plural(rows.length, 'campaign'), rows, rest) +
+        '<td class="ct-l">' + plural(rows.length, 'campaign') + numbers(rows, rest) +
+        '<td>' + budget(rows) + '<td></tr>';
     })];
     groups.forEach(function (g) {
-      var country = g[0], own = g[1], open = !!S.advice || S.open.has(country);
+      var country = g.country, own = g.rows, open = !!S.advice || S.open.has(country);
       lines.push(line('country:' + country, function () {
-        var people = new Set(own.map(function (r) { return r.buyer; })).size;
+        var people = new Set(own.concat(g.late).map(function (r) { return r.buyer; })).size;
         return '<tr class="ct-group"><td class="ct-l"><button type="button" class="ct-x" data-ct-country="' + esc(country) + '" data-f="country:' + esc(country) +
-          '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' +
-          phoneLine(plural(people, 'buyer'), own, counts(own)) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own) + '<td class="ct-l">' + counts(own) + '<td>' + budget(own) + '<td></tr>';
+          '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' + (own.length ? '' : STOPPED) +
+          phoneLine(plural(people, 'buyer'), own, g.late) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own, g.late) + '<td>' + budget(own) + '<td></tr>';
       }));
-      if (open) lines = lines.concat(countryRows(country, own));     // closed countries are not drawn at all
+      if (open) lines = lines.concat(countryRows(country, own, g.late));     // closed countries are not drawn at all
     });
     S.later = lines;                                                  // draw() puts them into the table
     return acts + '<div class="ct-card ct-scroll" tabindex="0" role="region" aria-label="Company campaigns by country"><table class="ct-table">' +
@@ -540,8 +580,8 @@
 
   /* The pressed button is gone afterwards: from the keyboard the focus goes on to the first new row. */
   function showMore(key, byKeyboard) {
-    var ROW = '#ct-body [data-ct-account], #ct-body .ct-actions';
-    function idOf(n) { return n.getAttribute('data-ct-account') || n.getAttribute('data-i'); }
+    var ROW = '#ct-body [data-ct-account], #ct-body [data-ct-late], #ct-body .ct-actions';
+    function idOf(n) { return n.getAttribute('data-ct-account') || n.getAttribute('data-ct-late') || n.getAttribute('data-i'); }
     var had = new Set(Array.from(document.querySelectorAll(ROW), idOf));
     S.more[key] = true;
     draw();
@@ -549,7 +589,7 @@
     function fresh() { return Array.from(document.querySelectorAll(ROW)).find(function (n) { return !had.has(idOf(n)); }); }
     var first = fresh();
     while (!first && S.later.length) { drawRows(PORTION); first = fresh(); }
-    var next = first && (first.matches('button') ? first : first.querySelector('button'));
+    var next = first && (first.matches('button, [data-ct-late]') ? first : first.querySelector('button'));
     if (next) next.focus({ preventScroll: true });
   }
 

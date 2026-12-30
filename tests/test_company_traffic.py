@@ -98,6 +98,15 @@ def test_one_row_per_launch_with_sums_period_and_market(env):
     assert markets == {"Mexico": ("MX", "Latam"), "Kuwait": ("KW", "GCC"), "France": ("FR", "Other")}
 
 
+def test_net_deposit_is_summed_per_launch_and_may_be_negative(env):
+    env["df"] = _stats([_raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 100.0, 5, 1, NET=250.5),
+                        _raw("2026-03-03", "1", "AccA", "set-1", "Mexico", 50.0, 2, 0, NET=-50.0),
+                        _raw("2026-03-03", "2", "AccB", "set-2", "Kuwait", 40.0, 0, 0, NET=-30.0)])
+    data = read()[1]
+    assert row(data, "set-1")["net"] == pytest.approx(200.5)
+    assert row(data, "set-2")["net"] == -30.0
+
+
 def test_cpl_and_cpa_are_empty_when_they_cannot_be_calculated(env):
     data = read()[1]
     kuwait = row(data, "set-2")

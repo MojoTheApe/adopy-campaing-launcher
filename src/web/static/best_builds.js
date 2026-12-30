@@ -518,6 +518,14 @@
       return !!text && !!text.value.trim();
     });
   }
+  /* ACL-3555: Stories / Reels of a duplicate holding a name that picks no file. The field is optional, so leaving it
+     empty closes its gap; a name written there afterwards has to count all the same. */
+  function unpicked(slot) {
+    return Object.keys(read(slot)._names || {}).filter(function (k) {
+      var f = /^ad_\d+_creative_file_vertical$/.test(k) && field(slot, k), text = f && !f.value && box(slot, k);
+      return !!text && !!text.value.trim();
+    });
+  }
   function box(slot, key) {
     var f = field(slot, key);
     if (key === 'end_time' || key === 'start_time') return slot.querySelector('[data-lt-part="' + key.slice(0, -5) + '"]');

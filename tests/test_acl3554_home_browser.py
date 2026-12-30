@@ -9,11 +9,15 @@ from tests.test_builder_duplicate_buttons import browser  # noqa: F401
 from tests.test_web_home import EMAIL
 
 
+# The page's own font, and a wide one as on Linux: its digits are 18% wider than the ones of Segoe UI.
+FONTS = ["", 'Verdana, sans-serif']
+
+
 @pytest.fixture
 def home(browser, monkeypatch, tmp_path):
     contexts = []
 
-    def make(role="", width=1440, traffic=None, accounts=site.MY_ACCOUNTS, status=200):
+    def make(role="", width=1440, traffic=None, accounts=site.MY_ACCOUNTS, status=200, font=""):
         view = site.amap(monkeypatch, tmp_path, accounts)
         served = site.Site(site.render(monkeypatch, tmp_path, view, role, EMAIL),
                            site.answer() if traffic is None else traffic)
@@ -26,6 +30,8 @@ def home(browser, monkeypatch, tmp_path):
         page.route("**/*", served.route)
         page.goto("https://acl.test/")
         expect(page.locator("#ct-body .ct-tiles, #ct-body .ct-bad")).to_have_count(1)
+        if font:
+            page.add_style_tag(content=f"* {{ font-family: {font} !important; }}")
         return page
     yield make
     for context in contexts:
@@ -91,7 +97,12 @@ def test_every_market_team_and_buyer_choice_gives_the_right_tiles_totals_and_row
                 if rows:
                     cells = total_row(page)
                     assert cells[1] == f"{len(rows)} campaign{'' if len(rows) == 1 else 's'}", where
-                    assert cells[2] == f"${sum(x[4] for x in rows):,}" and cells[3] == str(sum(x[6] for x in rows)), where
+                    assert cells[2] == f"${sum(x[4] for x in rows):,}" and cells[4] == f"{sum(x[6] for x in rows):,}", where
+                    leads, ftds = sum(x[5] for x in rows), sum(x[6] for x in rows)
+                    net = ftds * 200 - 100 * len(rows)
+                    assert cells[3] == f"{leads:,}" and cells[7] == f"{ftds / leads * 100:.1f}%", where
+                    assert cells[8] == f"{'-' if net < 0 else ''}${abs(net):,}", where
+                    assert cells[9] == (site.money(net / ftds) if ftds else "—"), where
                 else:
                     expect(page.locator("#ct-body .ct-none")).to_have_text("No campaigns for this choice.")
     assert not page.errors, page.errors
@@ -122,13 +133,13 @@ def test_colours_results_budgets_and_advice_buttons(home):
     expect(rows).to_have_count(sum(x[1] == "Peru" for x in site.LAUNCHES))       # only the biggest country is open
     expect(rows.first).to_have_class("ct-row ct-mine")
     am01 = of("Demo_AM01").first
-    assert am01.locator("td").all_inner_texts()[:8] == ["PE_Demo_Offer_1", "Me", "$410", "7", "$8", "$59",
-                                                         "35% below goal", "$40"]
-    expect(am01.locator(".ct-res")).to_have_attribute("data-tone", "g")
-    expect(of("Demo_NV21").locator(".ct-res")).to_have_text("No FTDs")
-    expect(of("Demo_NV21").locator(".ct-res")).to_have_attribute("data-tone", "r")
-    assert of("Demo_MS11").locator("td").nth(7).inner_text() == "", "another buyer's budget is unknown"
-    expect(of("Demo_AM01").nth(1).locator(".ct-res")).to_have_attribute("data-tone", "y")  # 17% above
+    assert am01.locator("td").all_inner_texts()[:11] == ["PE_Demo_Offer_1", "Me", "$410", "58", "7", "$8", "$59",
+                                                          "12.1%", "$1,300", "$186", "$40"]
+    assert page.locator("#ct-body thead th").all_inner_texts()[:11] == [
+        "Country", "Buyer", "Spend", "Leads", "FTDs", "CPL", "CPA", "CR", "Net Deposit", "PV", "Budget / day"]
+    expect(page.locator("#ct-body .ct-table .ct-res")).to_have_count(0)
+    assert of("Demo_NV21").locator("td").all_inner_texts()[7:10] == ["0.0%", "-$100", "—"], "no FTDs: no player value"
+    assert of("Demo_MS11").locator("td").nth(10).inner_text() == "", "another buyer's budget is unknown"
     for advice in ("raise", "keep", "stop", "too_early"):
         page.locator(f'[data-ct-advice="{advice}"]').click()
         shown = page.locator("#ct-body tr.ct-row .ct-actions")
@@ -137,6 +148,182 @@ def test_colours_results_budgets_and_advice_buttons(home):
         assert set(shown.evaluate_all("els => els.map(e => e.dataset.advice)")) <= {advice}
     page.locator('[data-ct-advice=""]').click()
     expect(rows).to_have_count(sum(x[1] == "Peru" for x in site.LAUNCHES))
+
+
+def test_results_on_the_board_and_in_my_campaigns_keep_their_words_and_colours(home):
+    launches = [*site.LAUNCHES, (0, "Peru", "Demo_AM05", 3, 360, 12, 0)]
+    page = home(traffic=site.answer(site.frame(launches)))
+    read = """box => [...document.querySelectorAll(box)].map(e => {
+      const r = e.querySelector('.ct-res'); return [e.querySelector('.ct-actions').dataset.account, r.textContent, r.dataset.tone]; })"""
+    assert sorted(page.evaluate(read, "#aov tr.ct-launch")) == [
+        ["Demo_AM01", "17% above goal", "y"], ["Demo_AM01", "35% below goal", "g"], ["Demo_AM02", "117% above goal", "r"],
+        ["Demo_AM03", "Too early", "e"], ["Demo_AM04", "16% below goal", "g"], ["Demo_AM05", "No FTDs", "r"]]
+    page.locator('[data-ct-view="board"]').click()
+    assert sorted(page.evaluate(read, '#ct-body [data-column="raise"] .ct-item')) == [
+        ["Demo_AM01", "35% below goal", "g"], ["Demo_AM04", "16% below goal", "g"]]
+    assert sorted(page.evaluate(read, '#ct-body [data-column="stop"] .ct-item')) == [
+        ["Demo_AM02", "117% above goal", "r"], ["Demo_AM05", "No FTDs", "r"]]
+    others = page.evaluate(read, '#ct-body [data-column="others"] .ct-item')
+    assert ["Demo_BO11", "46% below goal", "g"] in others and all(tone == "g" for _, _, tone in others)
+    assert not page.errors, page.errors
+
+
+# amounts that are cut or stand on two lines
+BROKEN = """() => [...document.querySelectorAll('.ct-table tbody td:nth-child(n+3):nth-child(-n+11)')].filter(td => {
+      const r = document.createRange(); r.selectNodeContents(td);
+      return td.scrollWidth > td.clientWidth || new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1; }).map(td => td.innerText)"""
+
+
+def late_money(currency="USD", more=(), nora=-641.7) -> dict:
+    """Two campaigns that run and stopped ones, without spend and FTDs, whose players still move money or arrive late:
+    in an account that runs, in an account of its own and in a country of its own. The last one has nothing at all."""
+    launches = [(0, "Peru", "Demo_AM01", 1, 100, 5, 1), (1, "Peru", "Demo_NV21", 2, 100, 5, 1), (0, "Peru", "Demo_AM01", 3, 0, 20, 0),
+                (3, "Peru", "Demo_BO11", 4, 0, 0, 0), (4, "Kuwait", "Demo_IL32", 5, 0, 7, 0), (4, "Chile", "Demo_IL31", 6, 0, 0, 0)]
+    df = site.frame([*launches, *more])
+    df["$ Net"] = [200.0, nora, 30.0, -80.0, 5000.0, 0.0] + [200.0 * x[6] - 100 for x in more]
+    data = site.answer(df)
+    for row in data["rows"]:
+        if row["account"] == "Demo_BO11":
+            row["currency"] = currency
+    return data
+
+
+def sums(page, cls):
+    """{name: [buyer, spend, leads, FTDs, CPL, CPA, CR, net deposit, PV]} of the rows of one level."""
+    return {" ".join(r[0].split()).lstrip("▾▸ "): r[1:10] for r in page.locator(f"#ct-body tr.{cls}").evaluate_all(
+        "rows => rows.map(r => [...r.cells].map(c => c.innerText.trim()))")}
+
+
+def tile_cpl(page, who=""):
+    return next(t["text"] for t in page.evaluate(TILES) if t["who"] == who).split("CPL ")[1].split(" ")[0]
+
+
+def test_stopped_campaigns_are_in_the_sums_and_have_a_row_only_where_nothing_runs(home):
+    page = home(traffic=late_money())
+    site.open_accounts(page)
+    assert sums(page, "ct-total") == {"Total": ["2 campaigns", "$200", "37", "2", "$6", "$100", "5.4%", "$4,509", "$2,255"]}
+    assert sums(page, "ct-group") == {
+        "Peru": ["3 buyers", "$200", "30", "2", "$7", "$100", "6.7%", "-$492", "-$246"],
+        "Kuwait stopped": ["1 buyer", "$0", "7", "0", "—", "—", "0.0%", "$5,000", "—"]}
+    assert sums(page, "ct-acct") == {
+        "Demo_AM01": ["Me", "$100", "25", "1", "$4", "$100", "4.0%", "$230", "$230"],
+        "Demo_NV21": ["Nora Vale", "$100", "5", "1", "$20", "$100", "20.0%", "-$642", "-$642"],
+        "Demo_BO11 stopped": ["Ben Ortega", "$0", "0", "0", "—", "—", "—", "-$80", "—"]}
+    expect(page.locator("#ct-body tr.ct-row")).to_have_count(2)                    # the stopped ones are not listed
+    expect(page.locator("#ct-body tr:has(.ct-stopped)")).to_have_count(2)
+    expect(page.locator("#ct-body tr.ct-acct:has(.ct-stopped) button")).to_have_count(0)   # nothing to open
+    page.locator('[data-ct-country="Kuwait"]').click()                             # a country opens to its stopped accounts
+    assert sums(page, "ct-acct")["Demo_IL32 stopped"] == ["Ivy Lund", "$0", "7", "0", "—", "—", "0.0%", "$5,000", "—"]
+    expect(page.locator('[data-ct-advice=""]')).to_have_text("All campaigns 2")
+    assert not page.errors, page.errors
+
+
+def test_accounts_add_up_to_their_country_and_countries_to_the_total(home):
+    page = home(traffic=late_money(nora=-641.0, more=[(2, "Peru", "Demo_MS11", 7, 820, 131, 13), (4, "Mexico", "Demo_IL33", 8, 130, 15, 1)]))
+    for country in ("Peru", "Mexico", "Kuwait"):
+        button = page.locator(f'[data-ct-country="{country}"]')
+        if button.get_attribute("aria-expanded") == "false":
+            button.click()
+
+    def added(rows):                                                              # spend, leads, FTDs, net deposit
+        return [sum(int(r[i].replace("$", "").replace(",", "")) for r in rows) for i in (1, 2, 3, 7)]
+    rows = page.locator("#ct-body tbody tr").evaluate_all("rows => rows.map(r => [r.className, ...[...r.cells].slice(1, 10).map(c => c.innerText.trim())])")
+    total, groups = next(r[1:] for r in rows if r[0].startswith("ct-total")), []
+    for r in rows:
+        if r[0].startswith("ct-group"):
+            groups.append((r[1:], []))
+        elif r[0].startswith("ct-acct"):
+            groups[-1][1].append(r[1:])
+    assert len(groups) == 3 and added([g for g, _ in groups]) == added([total])
+    assert [len(accounts) for _, accounts in groups] == [4, 1, 1]                 # Kuwait has only a stopped one
+    for group, accounts in groups:
+        assert added(accounts) == added([group])
+
+
+def test_stopped_campaigns_follow_market_team_and_buyer_and_stand_alone_without_running_ones(home):
+    page = home(traffic=late_money())
+    market(page, "GCC")
+    assert sums(page, "ct-total") == {"Total": ["0 campaigns", "$0", "7", "0", "—", "—", "0.0%", "$5,000", "—"]}
+    assert list(sums(page, "ct-group")) == ["Kuwait stopped"]
+    market(page, "Latam")
+    assert sums(page, "ct-total")["Total"][2:] == ["30", "2", "$7", "$100", "6.7%", "-$492", "-$246"]
+    assert tile_cpl(page) == "$7"
+    market(page, "All")
+    choose(page, "t", ["B"])
+    assert sums(page, "ct-total")["Total"][:3] == ["0 campaigns", "$0", "7"] and sums(page, "ct-total")["Total"][7] == "$4,920"
+    assert list(sums(page, "ct-group")) == ["Kuwait stopped", "Peru stopped"]
+    choose(page, "t", ["A"])
+    assert sums(page, "ct-total")["Total"][2:] == ["30", "2", "$7", "$100", "6.7%", "-$412", "-$206"]
+    choose(page, "t", [])
+    choose(page, "b", ["nora vale"])
+    assert sums(page, "ct-total")["Total"][2:] == ["5", "1", "$20", "$100", "20.0%", "-$642", "-$642"]
+    choose(page, "b", ["ivy lund"])
+    assert list(sums(page, "ct-group")) == ["Kuwait stopped"]
+    choose(page, "b", ["ben ortega"])
+    assert list(sums(page, "ct-group")) == ["Peru stopped"]
+    choose(page, "b", ["zoe marsh"])
+    expect(page.locator("#ct-body .ct-none")).to_have_text("No campaigns for this choice.")
+    choose(page, "b", [])
+    expect(page.locator('[data-ct-country="Peru"]')).to_have_attribute("aria-expanded", "true")
+    assert not page.errors, page.errors
+
+
+def test_show_more_from_the_keyboard_reaches_a_stopped_account(home):
+    df = site.frame([(3, "Peru", f"Demo_{i:02}", 1, 500 - i, 9, 2) for i in range(25)] + [(3, "Peru", "Demo_Quiet", 1, 0, 4, 0)])
+    df["$ Net"] = 10.0
+    page = home(traffic=site.answer(df))
+    page.get_by_role("button", name="Show 1 more", exact=True).press("Enter")
+    assert page.evaluate("document.activeElement.innerText").split() == ["Demo_Quiet", "stopped"]
+
+
+def test_cpl_of_a_tile_is_the_cpl_of_the_list(home):
+    page = home(traffic=late_money())
+    before = page.evaluate(TILES)
+    assert tile_cpl(page) == sums(page, "ct-total")["Total"][4] == "$6"
+    assert tile_cpl(page, "alex moor") == "$4" and tile_cpl(page, "nora vale") == "$20"
+    assert [(t["ftds"], t["text"].split("CPA ")[1][:4]) for t in before if "CPA" in t["text"]] == [
+        ("2 FTDs", "$100"), ("1 FTDs", "$100"), ("1 FTDs", "$100")]
+    for who in ("alex moor", "nora vale"):
+        choose(page, "b", [who])
+        assert sums(page, "ct-total")["Total"][4] == tile_cpl(page, who)
+        assert tile_cpl(page) == "$6", "All buyers does not follow the chosen buyer"
+    choose(page, "b", [])
+    page.locator('[data-ct-advice="too_early"]').click()
+    assert tile_cpl(page) == "$6", "nor the chosen advice"
+
+
+@pytest.mark.parametrize("advice", ["raise", "keep", "stop", "too_early"])
+def test_an_advice_filter_sums_only_campaigns_with_that_advice(home, advice):
+    data = late_money(more=[(b, c, a, n + 6, *rest) for b, c, a, n, *rest in site.LAUNCHES])
+    page = home(traffic=data)
+    page.locator(f'[data-ct-advice="{advice}"]').click()
+    want = [r for r in data["rows"] if r["advice"] == advice and (r["spend"] or r["ftds"])]
+    assert want
+    total = sums(page, "ct-total")["Total"]
+    assert total[0] == f"{len(want)} campaign{'' if len(want) == 1 else 's'}"
+    assert total[2] == f"{sum(r['leads'] for r in want):,}" and total[7] == site.money(sum(r["net"] for r in want))
+    expect(page.locator("#ct-body .ct-stopped")).to_have_count(0)
+
+
+def test_late_money_in_another_currency_is_not_added_up_and_spoils_nothing_else(home):
+    page = home(traffic=late_money("EUR"))
+    total = sums(page, "ct-total")["Total"]
+    assert total[1:7] == ["$200", "37", "2", "$6", "$100", "5.4%"] and total[7:] == ["—", "—"]
+    assert sums(page, "ct-acct")["Demo_BO11 stopped"][7] == "-EUR 80"
+
+
+@pytest.mark.parametrize("font", FONTS)
+@pytest.mark.parametrize("width", [1366, 1440, 1920])
+def test_seven_digit_amounts_stand_whole_on_one_line(home, width, font):
+    launches = [(0, "Peru", "Demo_AM01", 1, 1050000, 55000, 10500)]
+    df = site.frame(launches)
+    df["$ Net"] = -1050000.0
+    page = home(width=width, traffic=site.answer(df), font=font)
+    site.open_accounts(page)
+    cells = total_row(page)
+    assert cells[2:5] == ["$1,050,000", "55,000", "10,500"] and cells[8:10] == ["-$1,050,000", "-$100"]
+    broken = page.evaluate(BROKEN)
+    assert not broken, broken
 
 
 def test_closed_countries_are_drawn_only_when_opened(home):
@@ -182,7 +369,7 @@ def test_my_campaigns_never_changes_with_the_top_of_the_page(home):
     assert not page.errors, page.errors
 
 
-def test_my_campaigns_has_own_launches_under_each_account_and_lines_up_with_the_top(home):
+def test_my_campaigns_has_own_launches_under_each_account(home):
     page = home()
     row = page.locator('#aov tr.aov-row[data-search^="demo_am01"]')
     expect(row.locator(".ct-result")).to_have_text("1 raise")
@@ -204,10 +391,6 @@ def test_my_campaigns_has_own_launches_under_each_account_and_lines_up_with_the_
     expect(row.locator("[data-aov-takeout]")).to_be_visible()
     expect(page.locator("#amap-new-country")).to_be_visible()
     expect(page.locator("#aov-expanded .aov-rm").first).to_be_visible()
-    top = page.evaluate("[...document.querySelectorAll('.ct-table thead th')].map(e => Math.round(e.getBoundingClientRect().width))")
-    own = page.evaluate("[...document.querySelectorAll('.aov-colhead th')].map(e => Math.round(e.getBoundingClientRect().width))")
-    assert all(abs(a - b) <= 2 for a, b in zip(top[:8], own[:8])), (top, own)
-    assert abs(top[8] - own[8] - own[9]) <= 3, (top, own)
 
 
 @pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
@@ -248,6 +431,46 @@ def test_the_page_never_scrolls_sideways_and_the_tables_do(home, width):
     assert page.locator("#aov .aov-sheet").evaluate("e => e.scrollWidth >= 1040")
 
 
+@pytest.mark.parametrize("font", FONTS)
+@pytest.mark.parametrize("width", [1366, 1440, 1920])
+def test_every_column_and_button_of_company_traffic_fits_without_scrolling(home, width, font):
+    page = home(width=width, font=font)
+    site.open_accounts(page)
+    expect(page.locator("#ct-body .ct-row .ct-actions button").first).to_be_visible()
+    assert page.locator("#ct-body .ct-scroll").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    cut = page.evaluate("""() => [...document.querySelectorAll('.ct-table th, .ct-table td')]
+      .filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.innerText)""")
+    assert not cut, cut
+
+
+@pytest.mark.parametrize("font", FONTS)
+@pytest.mark.parametrize("width", [1366, 1440, 1920])
+@pytest.mark.parametrize("currency", ["USD", "EUR"])
+def test_long_amounts_are_shown_whole(home, currency, width, font):
+    df = site.frame([(0, "Peru", "Demo_AM01", 1, 14000, 10, 10)])
+    df["$ Net"] = -14000.0
+    traffic = site.answer(df)
+    traffic["rows"][0].update(currency=currency, budget_day=1400.0)
+    page = home(width=width, traffic=traffic, font=font)
+    site.open_accounts(page)
+    sign = "$" if currency == "USD" else "EUR "
+    cells = page.locator("#ct-body tr.ct-row td")
+    assert [" ".join(cells.nth(i).inner_text().split()) for i in (2, 5, 6, 8, 9, 10)] == [
+        f"{sign}14,000", f"{sign}1,400", f"{sign}1,400", f"-{sign}14,000", f"-{sign}1,400", f"{sign}1,400"]
+    cut = page.evaluate("""() => [...document.querySelectorAll('.ct-table td')]
+      .filter(e => e.scrollWidth > e.clientWidth).map(e => e.innerText)""")
+    assert not cut, cut
+    if currency == "USD":
+        assert page.evaluate(BROKEN) == []
+
+
+def test_cr_is_a_dash_without_leads_and_zero_without_ftds(home):
+    page = home(traffic=site.answer(site.frame([(0, "Peru", "Demo_AM01", 1, 240, 0, 2), (0, "Peru", "Demo_AM02", 2, 200, 12, 0)])))
+    site.open_accounts(page)
+    crs = page.locator("#ct-body tr.ct-row td:nth-child(8)")
+    assert crs.all_inner_texts() == ["—", "0.0%"]
+
+
 def test_a_phone_shows_the_numbers_under_the_name_without_scrolling(home):
     page = home(width=390)
     site.open_accounts(page)
@@ -255,8 +478,7 @@ def test_a_phone_shows_the_numbers_under_the_name_without_scrolling(home):
     assert card.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     line = page.locator("#ct-body tr.ct-row .ct-nums").first
     expect(line).to_be_visible()
-    expect(line).to_contain_text("FTDs · CPA $")
-    assert line.locator(".ct-mres").inner_text()
+    expect(line).to_contain_text("58 leads · 7 FTDs · CR 12.1% · CPA $59 · Spend $410 · Net Deposit $1,300 · PV $186")
     wide = home(width=1440)
     site.open_accounts(wide)
     expect(wide.locator("#ct-body tr.ct-row .ct-nums").first).to_be_hidden()
@@ -392,20 +614,20 @@ def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width,
     assert not page.errors, page.errors
 
 
-def test_countries_and_campaigns_without_spend_and_ftds_are_left_out(home):
+def test_countries_and_campaigns_without_any_numbers_are_left_out(home):
     before = home()
     mine_before, tiles_before = before.locator("#aov").inner_text(), before.evaluate(TILES)
     traffic = site.answer()
     for row in traffic["rows"]:
         if row["country"] in ("Kuwait", "Chile"):
-            row.update(spend=0, ftds=0, advice="too_early")
+            row.update(spend=0, ftds=0, leads=0, net=0, advice="too_early")
         if row["country"] == "Mexico":
             row.update(spend=0, ftds=1, advice="too_early")
     page = home(traffic=traffic)
     top = page.locator("#ct-body").inner_text()
     assert "Kuwait" not in top and "Chile" not in top
     mexico = page.locator("#ct-body tr.ct-group", has_text="Mexico").locator("td").all_inner_texts()
-    assert mexico[2] == "$0" and mexico[3] == "3" and "-0" not in top       # FTDs without spend stay
+    assert mexico[2] == "$0" and mexico[4] == "3" and "-0" not in top       # FTDs without spend stay
     left = sum(x[1] not in ("Kuwait", "Chile") for x in site.LAUNCHES)
     expect(page.locator('[data-ct-advice=""]')).to_have_text(f"All campaigns {left}")
     assert total_row(page)[1] == f"{left} campaigns"

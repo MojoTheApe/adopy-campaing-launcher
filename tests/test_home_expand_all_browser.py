@@ -69,3 +69,44 @@ def test_compact_view_has_no_fold_buttons(home):
     page = home()
     page.locator('[data-aov-view="compact"]').click()
     expect(page.get_by_role("button", name="Collapse all", exact=True)).to_be_hidden()
+
+
+def test_the_buttons_work_from_the_keyboard_and_keep_the_focus(home):
+    page = home()
+    button = page.get_by_role("button", name="Collapse all", exact=True)
+    button.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(SHOWN)).to_have_count(0)
+    expect(button).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(page.get_by_role("button", name="Expand all", exact=True)).to_be_focused()
+    page.keyboard.press("Space")
+    expect(page.locator(SHOWN).first).to_be_visible()
+
+
+def test_on_a_phone_the_buttons_fit_and_work(home):
+    page = home(width=390)
+    fold(page, "Collapse all")
+    expect(page.locator(SHOWN)).to_have_count(0)
+    for name in ("Expand all", "Collapse all"):
+        box = page.get_by_role("button", name=name, exact=True).bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 390
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_without_browser_storage_the_buttons_still_work(home):
+    page = home()
+    page.add_init_script("""for (const m of ['getItem', 'setItem']) {
+      const real = Storage.prototype[m];
+      Storage.prototype[m] = function (key) {
+        if (key === 'acl.home.campaigns') throw new DOMException('denied', 'SecurityError');
+        return real.apply(this, arguments);
+      };
+    }""")
+    page.reload()
+    expect(page.locator(SHOWN).first).to_be_visible()       # nothing remembered: opened, as before
+    fold(page, "Collapse all")
+    expect(page.locator(SHOWN)).to_have_count(0)
+    fold(page, "Expand all")
+    expect(page.locator(SHOWN).first).to_be_visible()
+    assert not page.errors, page.errors

@@ -69,6 +69,23 @@ def _seed(p, account=0, count=2, ads=1):
         [account, ads],
     )
     p.evaluate("cbTree.paint()")
+    _wait_for_redraw(p)
+
+
+def _wait_for_redraw(p):
+    """Seeding leaves a delayed redraw of the tree pending (120 ms after the last change), and it
+    replaces the drag handles. The timer set here is longer and set later, so the pending one fires
+    first however busy the machine is; every change of the tree starts the wait again."""
+    p.evaluate(
+        """() => new Promise((done, fail) => {
+          let timer = null;
+          const limit = setTimeout(() => { watch.disconnect(); clearTimeout(timer); fail(new Error('the tree kept redrawing')); }, 15000);
+          const again = () => { clearTimeout(timer); timer = setTimeout(() => { watch.disconnect(); clearTimeout(limit); done(); }, 250); };
+          const watch = new MutationObserver(again);
+          watch.observe(document.getElementById('cbd-body'), { childList: true, subtree: true });
+          again();
+        })"""
+    )
 
 
 def _files(p, account):
