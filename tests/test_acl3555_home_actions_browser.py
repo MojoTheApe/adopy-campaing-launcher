@@ -87,7 +87,7 @@ def home(browser, monkeypatch, tmp_path):  # noqa: F811
 
     contexts = []
 
-    def make(width=1440):
+    def make(width=1440, font=""):
         mock = test_web_drill._MOCK_REPORT
         country = {**mock["countries"][0], "country": "Mexico", "close_recs": {},
                    "open_recs": {"Demo_AM06": [], "Demo_AM07": []}}
@@ -107,6 +107,8 @@ def home(browser, monkeypatch, tmp_path):  # noqa: F811
         page.goto("https://acl.test/")
         expect(page.locator("#ct-body .ct-tiles")).to_have_count(1)
         site.open_accounts(page)
+        if font:
+            page.add_style_tag(content=f"* {{ font-family: {font} !important; }}")
         return page
     yield make
     for context in contexts:
@@ -134,8 +136,9 @@ def duplicate_their_mexico_launch(page):
     return page.locator("dialog[open]")
 
 
-def test_own_rows_have_three_buttons_others_only_duplicate(home):
-    page = home()
+@pytest.mark.parametrize("font", ["", "Verdana, sans-serif"])            # the second is wide, as on Linux
+def test_own_rows_have_three_buttons_others_only_duplicate(home, font):
+    page = home(font=font)
     boxes = page.evaluate("""() => [...document.querySelectorAll('.ct-actions')].map(b =>
         [b.dataset.mine, b.dataset.advice, [...b.querySelectorAll('button')].map(x => x.textContent + ((/ha-(go|no)/.exec(x.className) || [''])[0]))])""")
     assert boxes
