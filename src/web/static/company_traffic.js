@@ -943,6 +943,7 @@
             if (item[f] != null && !(had.mixed && (f === 'spend' || f === 'net'))) had[f] = (had[f] || 0) + item[f];
           });
           had.unsure = had.unsure || item.unsure;
+          had.goal = had.goal == null ? item.goal : item.goal != null && item.goal !== had.goal ? null : had.goal;   // two goals: none is judged by
           had.cpl = had.spend > 0 && had.leads > 0 ? had.spend / had.leads : null;
           had.cpa = had.spend > 0 && had.ftds > 0 ? had.spend / had.ftds : null;
         });
@@ -1030,7 +1031,8 @@
     }
     if (!budgetCell && rows.length && rows[0].budget_day != null) budgetCell = money(rows[0].budget_day, rows[0].currency);
     // ACL-3631: an own saved item is switched, raised and stopped by its id; the statistics row gives Duplicate only.
-    var only = manage && x.id ? 'duplicate' : '';
+    // Statistics with a short name can bring items of another own account here: those get no controls.
+    var foreign = manage && x.id && !manage.own(x), only = manage && x.id ? 'duplicate' : '';
     if (manage) manage.rows(x, rows);
     rows.forEach(function (r) {
       end += (r.advice === 'check' ? checkChip(r) + ' ' : '') + actions(r, only) + (r.advice === 'check' && S.why.has(whyKey(r)) ? whyLine(r) : '');
@@ -1044,6 +1046,7 @@
     var doubt = !x.unsure ? '' : ' ' + chipWhy('unsure:' + e.key + x.key, x.spend == null ? 'Numbers unknown' : 'May be more', x.spend == null ? NO_NUMBERS : SOME_NUMBERS);
     return '<tr class="ct-it" tabindex="-1" data-key="' + esc(x.key) + '"><td class="ct-l" title="' + esc(name) + '">' + (manage ? manage.lead(x) : '') +
       '<b>' + esc(name) + '</b>' + paused(x) +
+      (foreign ? '<span class="ct-under">In another account: ' + esc(x.account) + '. Manage it there.</span>' : '') +
       (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + doubt + (manage ? manage.note(x) : '') + itemLine(x) +
       itemNumbers(x).map(function (n, i) { return (n === '—' && x.unsure ? '<td title="' + NO_NUMBERS + '">' : '<td>') + (i === 3 || i === 4 ? whole(n) : n); }).join('') +
       '<td>' + budgetCell + '<td class="ct-last">' + end + '</tr>';
@@ -1631,6 +1634,7 @@
   if (window.aclFeedManage) window.aclFeedManage.connect({
     redraw: draw,
     entry: entryOf,
+    account: function (key) { return (entryOf(key) || {}).account || ''; },     // commands of a line go to this account only
     pending: function () { return S.later.length > 0; },
     answers: function () { return Array.from(S.got.values()).filter(function (g) { return g.data; }).map(function (g) { return g.data; }); },
     reload: function (key) {                          // the campaign table can have changed the account: read it again

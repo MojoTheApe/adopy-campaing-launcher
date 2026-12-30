@@ -42,7 +42,15 @@
   function availability() {
     if (asked || !window.acmCommands) return;
     asked = true;
-    window.acmCommands.home.availability().then(function (a) { avail = a; feed.redraw(); });
+    check().then(function () { if (avail) feed.redraw(); });
+  }
+  /* A question that got no answer says nothing about the commands: it is asked again, and nothing is switched off. */
+  function check() {
+    return window.acmCommands.home.availability().then(function (a) {
+      avail = a.failed ? null : a;
+      asked = !!avail;
+      return a;
+    });
   }
   /* Why commands cannot be sent now; '' when they can, or while it is not known yet. */
   function off() {
@@ -51,8 +59,12 @@
   }
   function disabled(key) {
     var why = off();
-    return why ? ' disabled title="' + esc(why) + '"' : busy.has(key) ? ' disabled aria-busy="true"' : '';
+    // a busy button keeps the focus, its presses do nothing
+    return why ? ' disabled title="' + esc(why) + '"' : busy.has(key) ? ' aria-disabled="true" aria-busy="true"' : '';
   }
+  function plainName(v) { return String(v || '').trim().toLowerCase(); }
+  /* A saved item of the account of its line. Only these are managed: each command goes to the account it is shown in. */
+  function own(entry, x) { return !!x.id && plainName(x.account) === plainName(feed.account(entry)); }
 
   /* Where the budget of a row is set: on itself, on its campaign, or on the only ad set of its campaign. */
   function owner(x, kind, data) {
@@ -98,8 +110,9 @@
         (off() ? '' : ' title="' + esc(title) + '"') + ' aria-label="' + esc(text + ': ' + title) + '">' + text + '</button>';
     }
     return {
+      own: function (x) { return own(entry, x); },
       lead: function (x) {
-        if (!x.id) return '';
+        if (!own(entry, x)) return '';
         var key = id(entry, x.key), words = 'the ' + WORD[level] + ' ' + name(x);
         var box = '<input type="checkbox" class="ct-fm-tick"' + attrs('tick', x) + (ticks.has(key) ? ' checked' : '') +
           ' aria-label="' + esc('Tick ' + words) + '">';
@@ -113,7 +126,7 @@
         return n ? '<span class="ct-fm-said" data-tone="' + n.tone + '" role="status">' + esc(n.text) + '</span>' : '';
       },
       budget: function (x, plain) {
-        if (!x.id) return plain;
+        if (!own(entry, x)) return plain;
         var o = owner(x, kind, data);
         if (!o) return plain || (x.budget && x.budget.kind === 'ad_sets' ? '<span class="ct-muted">ad sets</span>' : '');
         if (o.shared) return '<span class="ct-muted ct-fm-bud" title="The budget is set on the campaign">campaign</span>';
@@ -123,7 +136,7 @@
           money(b.amount, b.currency) + (b.kind === 'lifetime' ? ' <span class="ct-muted">lifetime</span>' : '') + ' <span aria-hidden="true">✎</span></button>';
       },
       actions: function (x, rows) {
-        if (!x.id || kind === 'ads') return '';
+        if (!own(entry, x) || kind === 'ads') return '';
         var html = '', o = owner(x, kind, data), t = stops(x, kind, data);
         function advised(a) { return rows.some(function (r) { return r.advice === a; }); }
         if (o && on(x)) {
@@ -143,7 +156,7 @@
           return '<button type="button" data-fm="' + what + '" data-fm-of="' + esc(entry) + '" data-f="fm:' + what + ':' + esc(entry) + '"' +
             (why || off() ? ' disabled title="' + esc(why || off()) + '"' : '') + '>' + text + '</button>';
         }
-        if (!n) html += items.some(function (x) { return x.id; }) ? '<span class="ct-muted">Tick rows to change several at once</span>' : '';
+        if (!n) html += items.some(function (x) { return own(entry, x); }) ? '<span class="ct-muted">Tick rows to change several at once</span>' : '';
         else {
           var copies = withTraffic(entry, picked).length;
           html += '<span class="ct-muted" role="status">' + n + ' ticked</span>' + act('on', 'Turn on') + act('off', 'Turn off') +
@@ -158,7 +171,7 @@
   }
   function ticked(entry) {
     var s = shown[entry];
-    return s ? s.items.filter(function (x) { return x.id && ticks.has(id(entry, x.key)); }) : [];
+    return s ? s.items.filter(function (x) { return own(entry, x) && ticks.has(id(entry, x.key)); }) : [];
   }
   /* The ticked rows that have a Duplicate button (home_actions.js): only those with traffic. */
   function withTraffic(entry, picked) {
@@ -169,7 +182,7 @@
 
   /* A copy of a row for the command helpers: they change what they are given. */
   function row(entry, t, at) {
-    return { key: id(entry, at.key), id: String(t.x.id), level: t.level, account: t.x.account || (feed.entry(entry) || {}).account };
+    return { key: id(entry, at.key), id: String(t.x.id), level: t.level, account: t.x.account };
   }
   function reason(text) {
     var out = window.acmCommands.explain(text, 'warn');
@@ -179,6 +192,18 @@
   function say(rows, text, tone) {
     rows.forEach(function (r) { if (text) notes[r.key] = { text: text, tone: tone }; else delete notes[r.key]; });
   }
+  /* Where the keyboard was: after a dialog and after a redraw the pressed control is a new element, or gone. */
+  function focusOf(entry, x) {
+    var at = document.activeElement, f = at && at.getAttribute && at.getAttribute('data-f');
+    return function () {
+      var now = document.activeElement;
+      if (now && now !== document.body && document.contains(now)) return;
+      var next = f && document.querySelector('#ct-body [data-f="' + CSS.escape(f) + '"]:not([disabled])');
+      if (!next && x) next = document.querySelector('#ct-body tr.ct-inside[data-of="' + CSS.escape(entry) + '"] tr.ct-it[data-key="' + CSS.escape(x) + '"]');
+      if (next) next.focus({ preventScroll: true });
+    };
+  }
+  function firstOf(rows) { return JSON.parse(rows[0].key); }
   function hold(rows, yes) { rows.forEach(function (r) { if (yes) busy.add(r.key); else busy.delete(r.key); }); }
 
   /* Only what Meta confirmed changes on the screen. */
@@ -200,12 +225,14 @@
     var skipped = (res.op && res.op.skipped) || [];
     rows.forEach(function (r) {
       var n = out[r.key], left = skipped.find(function (s) { return String(s.id) === r.id; });
-      if (res.kind === 'cancelled') delete notes[r.key];
-      else if (left) notes[r.key] = { text: 'Skipped: ' + left.reason, tone: 'warn' };
+      if (left) notes[r.key] = { text: 'Skipped: ' + left.reason, tone: 'warn' };
+      else if (res.kind === 'cancelled') delete notes[r.key];
+      else if (res.kind === 'unknown') notes[r.key] = { text: UNKNOWN, tone: 'warn' };
       else if (res.kind === 'nothing') notes[r.key] = { text: reason(res.message || 'Nothing to change.'), tone: 'warn' };
       else if (n) notes[r.key] = { text: n.tone === 'ok' ? 'Saved' : reason(n.text), tone: n.tone };
     });
   }
+  var UNKNOWN = 'The result is not known. Look at the history of this account or in Meta before trying again.';
   function failed(rows, e) { say(rows, 'Not sent: ' + reason(String((e && e.message) || e)), 'bad'); }
   function done(rows, results) {
     hold(rows, false);
@@ -217,16 +244,18 @@
   function command(rows, request, note) {
     var home = window.acmCommands.home;
     rows = rows.filter(function (r) { return !busy.has(r.key); });
-    var plan = home.batchPlan(rows, avail);
-    if (!plan.ok) { say(rows, plan.reason, 'warn'); feed.redraw(); return; }
-    hold(rows, true); say(rows, 'Previewing…', 'busy'); feed.redraw();
-    var req = Object.assign({ account: plan.account, actor: home.actor(), targets: plan.targets }, request);
-    home.flow(req, {
-      onState: function (text) { say(rows, text, 'busy'); feed.redraw(); },
-      confirm: function (op) { return window.aclHomeActions.ask(op, note); }
-    }).then(function (res) {
-      apply(res); told(rows, res); done(rows, [res]);
-    }, function (e) { failed(rows, e); done(rows, []); });
+    if (!rows.length) return;
+    var at = firstOf(rows), refocus = focusOf(at[0], at[1]);
+    hold(rows, true); say(rows, 'Previewing…', 'busy'); feed.redraw(); refocus();
+    (avail ? Promise.resolve(avail) : check()).then(function (known) {
+      var plan = home.batchPlan(rows, known);
+      if (!plan.ok) { say(rows, plan.reason, 'warn'); done(rows, []); return null; }
+      var req = Object.assign({ account: plan.account, actor: home.actor(), targets: plan.targets }, request);
+      return home.flow(req, {
+        onState: function (text) { say(rows, text, 'busy'); feed.redraw(); },
+        confirm: function (op) { return window.aclHomeActions.ask(op, note).then(function (yes) { refocus(); return yes; }); }
+      }).then(function (res) { apply(res); told(rows, res); done(rows, [res]); });
+    }).catch(function (e) { failed(rows, e); done(rows, []); }).then(refocus);
   }
 
   /* Budgets: each amount is its own command. All are previewed first, then one confirmation shows every change.
@@ -234,7 +263,11 @@
   function budgets(jobs, note) {
     var A = window.acmCommands, home = A.home, all = [];
     jobs.forEach(function (j) { all = all.concat(j.rows); });
-    hold(all, true); say(all, 'Previewing…', 'busy'); feed.redraw();
+    if (new Set(jobs.map(function (j) { return j.account; })).size > 1) {
+      say(all, 'Not sent: these budgets are in two accounts. Change them one account at a time.', 'warn'); feed.redraw(); return;
+    }
+    var at = firstOf(all), refocus = focusOf(at[0], at[1]);
+    hold(all, true); say(all, 'Previewing…', 'busy'); feed.redraw(); refocus();
     var groups = new Map();
     jobs.forEach(function (j) {
       var key = JSON.stringify([j.account, j.value]);
@@ -264,12 +297,19 @@
           }
         });
       });
+      list.forEach(function (g) {
+        if (!g.error) return;
+        g.jobs.forEach(function (j) {
+          whole.skipped.push({ level: j.level, id: j.id, name: j.name, reason: 'not sent. ' + reason(String(g.error.message || g.error)) });
+        });
+      });
       return window.aclHomeActions.ask(whole, note, why).then(function (yes) {
+        refocus();
         var results = [], next = Promise.resolve();
         ready.forEach(function (g) {
           var rows = [];
           g.jobs.forEach(function (j) { rows = rows.concat(j.rows); });
-          if (!yes) { say(rows, why, 'bad'); return; }
+          if (!yes) { say(rows, why, 'bad'); if (!why) told(rows, { kind: 'cancelled', op: g.op, applied: [], notes: {} }); return; }
           next = next.then(function () {
             return home.flow(g.req, { op: g.op, confirm: function () { return Promise.resolve(true); },
               onState: function (text) { say(rows, text, 'busy'); feed.redraw(); } })
@@ -282,7 +322,7 @@
         });
         return next.then(function () { return results; });
       });
-    }).then(function (results) { done(all, results); }, function (e) { failed(all, e); done(all, []); });
+    }).then(function (results) { done(all, results); }, function (e) { failed(all, e); done(all, []); }).then(refocus);
   }
 
   /* -- the budget window ----------------------------------------------------- */
@@ -354,11 +394,15 @@
     if (!o) return;
     var b = o.x.budget, now = b.amount, cur = b.currency, tip = suggestion(o.x), node = box();
     var every = b.kind === 'daily' ? ' a day' : ' lifetime';
-    start(node, { entry: entry, key: x.key, anchor: anchorKey }, 'Raise budget of the ' + WORD[o.level] + ' ' + name(o.x));
+    start(node, { entry: entry, key: x.key, anchor: anchorKey }, 'Budget of the ' + WORD[o.level] + ' ' + name(o.x));
     node.appendChild(el('div', (o.level === 'campaign' ? 'Campaign' : 'Ad set') + ' budget: ' + name(o.x) + (o.shared ? ' (shared by its ad sets)' : ''), 'ct-fm-what'));
     var line = el('div', null, 'ct-fm-line'), amount = field('New ' + (b.kind === 'daily' ? 'daily' : 'lifetime') + ' budget'), change = el('b', null, 'ct-fm-change');
     line.append(el('span', 'Now', 'ct-fm-muted'), el('span', money(now, cur), 'ct-fm-big'), el('span', '→', 'ct-fm-muted'), amount, change);
     node.appendChild(line);
+    if (o.x.unsure) {
+      node.appendChild(el('div', (o.x.spend == null ? 'The numbers of this ' + WORD[o.level] + ' are not known' : 'This ' + WORD[o.level] + ' can have more traffic than shown') +
+        ', so no raise is suggested.', 'ct-fm-tip ct-fm-none'));
+    }
     if (tip) node.appendChild(el('div', tip.text, 'ct-fm-tip' + (tip.pct ? '' : ' ct-fm-none')));
     var percent = field('Change in percent', 'ct-fm-pct');
     function set(q) { percent.value = q; amount.value = round(now * (1 + q / 100), cur); paint(); }
@@ -370,13 +414,13 @@
     function paint() {
       var ok = amountOk(amount.value, cur), value = Number(amount.value), same = ok && value === now;
       var pct = ok ? percentOf(value, now) : null;
-      change.textContent = pct === null ? '' : (pct >= 0 ? '+' : '') + pct + '%';
+      change.textContent = pct === null ? '' : (pct >= 0 ? '+' + pct + '%' : pct + '% lower');
       change.classList.toggle('ct-fm-less', pct < 0);
       amount.setAttribute('aria-invalid', String(!ok));
       node.querySelectorAll('[data-fm-pct]').forEach(function (c) { c.setAttribute('aria-pressed', String(Number(c.getAttribute('data-fm-pct')) === pct)); });
       go.disabled = !ok || same;
       go.textContent = !ok ? (zeroDecimal(cur) ? 'Enter a whole positive amount' : 'Enter a positive amount') : same ? 'Enter a new amount'
-        : 'Save ' + money(value, cur) + every;
+        : (value < now ? 'Lower to ' : 'Save ') + money(value, cur) + every;
     }
     amount.addEventListener('input', function () {
       percent.value = amountOk(amount.value, cur) ? percentOf(Number(amount.value), now) : '';
@@ -391,8 +435,9 @@
       if (go.disabled) return;
       var value = amount.value.trim(), r = row(entry, o, x);
       close(true);
-      budgets([{ rows: [r], account: r.account, level: o.level, id: r.id, amount: now, value: value }],
-        'Changes the budget of the ' + WORD[o.level] + ' ' + name(o.x) + '.');
+      budgets([{ rows: [r], account: r.account, level: o.level, id: r.id, name: name(o.x), amount: now, value: value }],
+        (Number(value) < now ? 'Lowers' : 'Raises') + ' the budget of the ' + WORD[o.level] + ' ' + name(o.x) + '.' +
+        (o.shared ? ' It is shared by the ad sets of the campaign.' : ''));
     });
     if (tip && tip.pct) set(tip.pct); else { amount.value = now; percent.value = 0; paint(); }
     place();
@@ -420,17 +465,20 @@
     percent.addEventListener('input', paint);
     go.addEventListener('click', function () {
       if (go.disabled) return;
-      var p = Number(percent.value), jobs = new Map();
+      var p = Number(percent.value), jobs = new Map(), shared = [];
       close(true);
       picked.forEach(function (x) {
+        if (busy.has(id(entry, x.key))) return;          // its own command is still running
         var o = owner(x, s.kind, s.data);
         if (!o) { say([{ key: id(entry, x.key) }], 'Skipped: no budget to raise here', 'warn'); return; }
         var r = row(entry, o, x), had = jobs.get(r.id);
+        if (o.shared && shared.indexOf(name(o.x)) === -1) shared.push(name(o.x));
         if (had) had.rows.push(r);
-        else jobs.set(r.id, { rows: [r], account: r.account, level: o.level, id: r.id, amount: o.x.budget.amount,
+        else jobs.set(r.id, { rows: [r], account: r.account, level: o.level, id: r.id, name: name(o.x), amount: o.x.budget.amount,
           value: String(round(o.x.budget.amount * (1 + p / 100), o.x.budget.currency)) });
       });
-      if (jobs.size) budgets(Array.from(jobs.values()), 'Raises each budget by ' + p + '%.'); else feed.redraw();
+      if (jobs.size) budgets(Array.from(jobs.values()), 'Raises each budget by ' + p + '%.' +
+        (shared.length ? ' The budget of ' + shared.join(', ') + ' is the campaign budget, shared by all its ad sets.' : '')); else feed.redraw();
     });
     paint();
     place();
@@ -476,10 +524,9 @@
     });
   }
   function openTools(entry) {
-    var e = feed.entry(entry), s = shown[entry];
+    var e = feed.entry(entry);
     if (!e) return;
-    var named = s && s.items.find(function (x) { return x.account; });
-    var account = named ? named.account : e.account;
+    var account = feed.account(entry);
     var made = tools.get(account);
     if (!made) {
       var d = el('dialog', null, 'ct-fm-window');
@@ -531,7 +578,7 @@
       close(false);
       if (same) return;
     }
-    if (!t || !feed || t.disabled) return;
+    if (!t || !feed || t.disabled || t.getAttribute('aria-disabled') === 'true') return;
     var entry = t.getAttribute('data-fm-of'), key = t.getAttribute('data-fm-key'), what = t.getAttribute('data-fm');
     var x = key && itemOf(entry, key), s = shown[entry];
     if (what === 'tick') {
@@ -574,6 +621,7 @@
     + '#ct-root .ct-fm-sw { width: 32px; height: 18px; min-height: 18px; padding: 0; border: 0; border-radius: 9px; background: var(--ct-nk); position: relative; margin-right: 9px; vertical-align: -4px; }'
     + '#ct-root .ct-fm-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; }'
     + '#ct-root .ct-fm-sw[aria-checked="true"] { background: var(--adopy-primary); } #ct-root .ct-fm-sw[aria-checked="true"]::after { left: 16px; }'
+    + '#ct-root [data-fm][aria-disabled="true"] { opacity: .55; cursor: default; }'
     + '#ct-root button.ct-fm-bud { border-style: dashed; background: none; padding: 2px 7px; min-height: 28px; white-space: nowrap; }'
     + '.ct-items td:has(> .ct-fm-bud) { overflow: visible; }'
     + '.ct-fm-said { display: block; font-size: 12.5px; font-weight: 400; color: var(--adopy-text-muted); white-space: normal; overflow-wrap: anywhere; }'
@@ -617,6 +665,7 @@
 
   window.aclFeedManage = {
     connect: function (api) { feed = api; },
+    budgets: budgets,                       // refuses two accounts by itself, whoever calls it
     panel: panel,
     drawn: drawn
   };

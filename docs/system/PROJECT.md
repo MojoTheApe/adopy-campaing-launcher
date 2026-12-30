@@ -819,8 +819,11 @@ is changed where it is set (campaign, or its ad set). Stop pauses the ad set of 
 campaign with one ad set and says so. The suggestion compares CPA with the goal:
 more than 20% below it +20%, at or below it +10%, above it or without FTDs none.
 Bulk actions take only the ticked rows on the screen. Rules, sorting by rejected
-ads and the command history open in a window over the feed. The server checks the
-right to the account on every command.
+ads and the command history open in a window over the feed. Only items of the
+account of the line are managed: statistics with a short name can bring items of
+another own account, they are shown with that account's name and no controls. On
+the website the server checks the right to the account on every command; on the
+Desktop the account list of the computer decides.
 
 ### Web Campaign Builder Generate
 

@@ -255,7 +255,7 @@
 
   function availability() {
     return root.fetch('/campaign-commands/availability').then(readReply).catch(function (e) {
-      return { available: false, reason: String((e && e.message) || e) };
+      return { available: false, failed: true, reason: String((e && e.message) || e) };
     });
   }
 
