@@ -59,6 +59,7 @@ class Stand(site.Site):
         self.contents: list[dict] = []          # the query of every request for contents
         self.answers, self.holding, self.held = {}, False, []
         self.unknown, self.writes, self.targets = [], [], []
+        self.lists = {}         # account -> its summary in /account-refresh/state
 
     def made(self, query):
         data = contents_of(self.traffic["rows"], query["account"], query["buyer"], query.get("country", ""), query["buyer"] == ME)
@@ -75,22 +76,24 @@ class Stand(site.Site):
 
     def route(self, r):
         url = urlparse(r.request.url)
-        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        query = {k: v if k == "also" else v[0] for k, v in parse_qs(url.query).items()}
         if r.request.resource_type in ("fetch", "xhr"):
             if url.path == ACCOUNT_PATH:
                 self.contents.append(query)
-                assert set(query) <= {"account", "buyer", "country", "date_from", "date_to"}, query
+                assert set(query) <= {"account", "buyer", "country", "date_from", "date_to", "also"}, query
                 if self.holding:
                     self.held.append((r, query))
                     return None
                 status, data = self.made(query)
                 return r.fulfill(status=status, json=data)
+            if url.path == "/account-refresh/state":
+                return r.fulfill(json={"ok": True, "queued": [], "rows": {}, "holds": {}, "accounts": self.lists})
             if url.path == "/api/company-traffic/target":
                 self.targets.append(query)
                 return r.fulfill(json={"ok": False, "account": query["account"], "reason": "Invented refusal."})
             if url.path == "/campaign-commands/availability":
                 return r.fulfill(json={"available": True})
-            if url.path not in PAGE_ASKS:
+            if url.path not in PAGE_ASKS and not (self.lists and url.path in ("/campaign-inventory/tree", "/rules/cells")):   # My campaigns
                 self.unknown.append(url.path)
                 return r.fulfill(status=404, json={})
             if r.request.method == "POST":
@@ -586,6 +589,92 @@ def test_one_account_under_two_statistics_names_is_one_list_that_adds_up(feed):
     expect(tab(box, "Ads")).to_have_text("Ads 4")
     spends = rows_of(box).evaluate_all("rows => rows.map(r => r.cells[1].innerText)")
     assert sorted(spends) == ["$100", "$60"]
+    assert {q["account"]: q["also"] for q in page.served.contents} == {"Demo_AM01": ["Demo_AM01 PE"], "Demo_AM01 PE": ["Demo_AM01"]}
+
+
+def test_one_ad_set_under_two_statistics_names_is_one_row_with_the_sum(feed):
+    data = site.answer(site.frame([(0, "Peru", "Demo_AM01", 1, 100, 10, 2), (0, "Peru", "Demo_AM01 PE", 1, 60, 6, 1)]))
+    page = feed(traffic=data, accounts=[("Demo_AM01", "Peru", "")])
+    box = opened(page, "Demo_AM01", "Peru")
+    for name in ("Campaigns", "Ad sets"):
+        tab(box, name).click()
+        expect(rows_of(box)).to_have_count(1)
+        assert rows_of(box).locator("td").all_inner_texts()[1:6] == ["$160", "16", "3", "$10", "$54"]
+    assert "May be more" not in box.inner_text()
+
+
+def test_a_saved_twin_with_unknown_numbers_has_no_buttons(feed):
+    page = feed()
+
+    def twin(data):
+        own = data["adsets"][0]
+        data["adsets"].insert(0, {**own, "key": "s:77", "unsure": True, **dict.fromkeys(("spend", "leads", "ftds", "net", "cpl", "cpa"))})
+        return data
+    page.served.answers["Demo_AM01"] = twin
+    box = opened(page, "Demo_AM01", "Peru")
+    tab(box, "Ad sets").click()
+    saved = box.locator('tr[data-key="s:77"]')
+    expect(saved.get_by_role("button")).to_have_text(["Numbers unknown"])
+    expect(rows_of(box).get_by_role("button", name="Stop")).to_have_count(2)
+
+
+def test_names_that_differ_only_in_spaces_keep_their_own_buttons(feed):
+    data = site.answer(site.frame(LAUNCHES))
+    first, second = [r for r in data["rows"] if r["account"] == "Demo_AM01"][:2]
+    first["adset"], second["adset"] = "Demo  gap", "Demo gap"
+    page = feed(traffic=data)
+    box = opened(page, "Demo_AM01", "Peru")
+    tab(box, "Ad sets").click()
+    for name in ("Demo  gap", "Demo gap"):
+        row = box.locator(f'tr[data-key="s:name:{name}"]')
+        expect(row.get_by_role("button", name="Stop")).to_have_count(1)
+        row.get_by_role("button", name="Stop").click()
+        expect(page.locator("dialog[open]")).to_contain_text("Invented refusal.")
+        assert page.served.targets[-1]["adset"] == name
+        page.keyboard.press("Escape")
+
+
+@pytest.mark.parametrize("before", [None, "a"])
+def test_opened_tabs_are_read_again_after_the_list_of_the_account_was_refreshed(feed, before):
+    page = feed()
+    page.served.lists = {"Demo_AM01": {"state": "done", "revision": before}}
+    page.evaluate("window.aclAccountRefresh.load()")
+    box = opened(page, "Demo_AM01", "Peru")
+    count = len(page.served.contents)
+
+    def renamed(data):
+        data["campaigns"][0]["name"] = "Demo renamed in Meta"
+        return data
+    page.served.answers["Demo_AM01"] = renamed
+    page.evaluate("window.aclAccountRefresh.load()")
+    page.wait_for_timeout(300)
+    assert len(page.served.contents) == count, "nothing new: nothing is read"
+    page.served.lists = {"Demo_AM01": {"state": "done", "revision": "b"}}
+    page.evaluate("window.aclAccountRefresh.load()")
+    expect(rows_of(box).first.locator("b")).to_have_text("Demo renamed in Meta")
+    assert len(page.served.contents) == count + 1
+
+
+def test_twins_with_many_ad_sets_and_long_tabs_stay_short(feed):
+    page = feed()
+
+    def big(data):
+        one, other = data["campaigns"][:2]
+        one["name"] = other["name"] = "Demo Twin"
+        data["adsets"] = [{**data["adsets"][0], "key": f"s:{i}", "name": f"Demo set {i}"} for i in range(300)]
+        data["ads"] = [{**data["ads"][0], "key": f"a:{i}", "parent": "s:1", "name": f"Demo ad {i}"} for i in range(12000)]
+        return data
+    page.served.answers["Demo_AM01"] = big
+    box = opened(page, "Demo_AM01", "Peru")
+    expect(rows_of(box).first.locator(".ct-under")).to_have_text(
+        "1 of 2 with this name · Ad sets: Demo set 0, Demo set 1, Demo set 2 and 297 more")
+    tab(box, "Ads").click()
+    box.get_by_role("button", name="Show 100 more of 11,975").press("Enter")
+    expect(rows_of(box)).to_have_count(125)
+    expect(rows_of(box).nth(25)).to_be_focused()
+    box.get_by_role("button", name="Show 100 more of 11,875").press("Enter")
+    expect(rows_of(box)).to_have_count(225)
+    expect(rows_of(box).nth(125)).to_be_focused()
 
 
 def test_a_chip_opens_the_account_with_its_tabs(feed):

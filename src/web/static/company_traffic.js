@@ -25,6 +25,8 @@
   var CARDS = 50;                       // cards a Board column shows before "Show more"
   var ROWS = 25;                        // accounts of a country, campaigns of an account before «Show N more»
   var AT_ONCE = 60, PORTION = 100;      // table rows drawn with the click and then per idle step (ACL-3596)
+  var STEP = 100;                       // rows one press on «Show N more» adds inside an account
+  var NAMED = 3;                        // ad sets named under one of several campaigns of one name
   var ASKS = 3;                         // account contents read at once (ACL-3629)
   var TABS = [['campaigns', 'Campaigns'], ['adsets', 'Ad sets'], ['ads', 'Ads']];
   var UNNAMED = { campaigns: 'Campaign name not known', adsets: 'Ad set name not known', ads: 'Ad name not known' };
@@ -842,7 +844,13 @@
     var seen = new Map();
     e.rows.concat(e.late).forEach(function (r) { seen.set(JSON.stringify([e.buyer, r.account, r.country]), [r.account, e.buyer, r.country]); });
     if (!seen.size) seen.set(JSON.stringify([e.buyer, e.account, e.country]), [e.account, e.buyer, e.country]);
-    return Array.from(seen, function (x) { return { key: x[0], account: x[1][0], buyer: x[1][1], country: x[1][2] }; });
+    var asks = Array.from(seen, function (x) { return { key: x[0], account: x[1][0], buyer: x[1][1], country: x[1][2] }; });
+    // The names read together: traffic under one of them is on the screen, so it makes no number of another doubtful.
+    asks.forEach(function (a) {
+      a.also = asks.filter(function (b) { return b !== a && b.country === a.country; }).map(function (b) { return b.account; });
+      a.key = JSON.stringify([a.key, a.also]);
+    });
+    return asks;
   }
   /* What is known about the account now; asks for what is missing. Called only while its tabs are drawn. */
   function contents(e) {
@@ -873,6 +881,7 @@
   function ask(key, got) {
     var period = S.data.period || {}, seq = S.seq;
     var q = new URLSearchParams({ account: got.ask.account, buyer: got.ask.buyer, country: got.ask.country });
+    got.ask.also.forEach(function (name) { q.append('also', name); });
     if (period.from) q.set('date_from', period.from);
     if (period.to) q.set('date_to', period.to);
     got.state = 'busy';
@@ -937,12 +946,18 @@
   function actionRows(e, data) {
     var at = new Map(), left = [], names = new Map();
     function better(a) { return (a.key.indexOf('s:name:') === 0 ? 2 : 0) + (a.spend > 0 ? 1 : 0); }
-    data.adsets.forEach(function (a) {
-      var name = a.name == null ? '' : plain(a.name), had = names.get(name);
+    function keep(name, a) {
+      var had = names.get(name);
       if (!had || better(a) > better(had)) names.set(name, a);
+    }
+    // The exact name first ("="); the shortened one only among the ad sets no other row means exactly.
+    var exact = new Set(e.rows.filter(function (r) { return r.matched; }).map(function (r) { return r.adset; }));
+    data.adsets.forEach(function (a) {
+      if (a.name != null) keep('=' + a.name, a);
+      if (a.name == null || !exact.has(a.name)) keep(a.name == null ? '' : '~' + plain(a.name), a);
     });
     e.rows.forEach(function (r) {
-      var item = names.get(r.matched ? plain(r.adset) : '');
+      var item = r.matched ? names.get('=' + r.adset) || names.get('~' + plain(r.adset)) : names.get('');
       if (!item) { left.push(r); return; }
       var list = at.get(item.key) || [];
       // one set of buttons per ad set name; of two currencies the one with an advice
@@ -982,7 +997,8 @@
       var same = data.campaigns.filter(function (c) { return c.name === x.name; });
       if (x.name == null || same.length < 2) return '';
       var sets = data.adsets.filter(function (a) { return a.parent === x.key; }).map(function (a) { return a.name == null ? UNNAMED.adsets : a.name; });
-      return (same.indexOf(x) + 1) + ' of ' + same.length + ' with this name · ' + (sets.length ? 'Ad sets: ' + sets.join(', ') : 'No ad sets');
+      return (same.indexOf(x) + 1) + ' of ' + same.length + ' with this name · ' + (!sets.length ? 'No ad sets'
+        : 'Ad sets: ' + sets.slice(0, NAMED).join(', ') + (sets.length > NAMED ? ' and ' + (sets.length - NAMED) + ' more' : ''));
     }
     var above = kind === 'adsets' ? 'campaigns' : 'adsets';
     var parent = data[above].find(function (p) { return p.key === x.parent; });
@@ -1017,7 +1033,7 @@
   }
 
   function panel(e, kind, data) {
-    var items = data[kind], more = 'tab:' + e.key + kind, shown = S.more[more] ? items.length : ROWS;
+    var items = data[kind], more = 'tab:' + e.key + kind, shown = S.more[more] || ROWS;
     var found = actionRows(e, data);
     var html = !items.length ? '<p class="ct-note">No ' + TABS.find(function (t) { return t[0] === kind; })[1].toLowerCase() + ' for this period.</p>'
       : '<table class="ct-items"><colgroup>' + '<col>'.repeat(11) + '</colgroup><thead><tr><th scope="col" class="ct-l">Name<th scope="col">Spend<th scope="col">Leads' +
@@ -1025,7 +1041,8 @@
         '<th scope="col"><span class="ct-sr">Actions</span></tr></thead><tbody>' +
         items.slice(0, shown).map(function (x) { return itemRow(e, kind, x, data, found); }).join('') + '</tbody></table>';
     if (items.length > shown) {
-      html += '<button type="button" class="ct-more" data-ct-items="' + esc(more) + '" data-f="more:' + esc(more) + '">Show ' + (items.length - shown) + ' more</button>';
+      html += '<button type="button" class="ct-more" data-ct-items="' + esc(more) + '" data-f="more:' + esc(more) + '">Show ' +
+        (items.length - shown > STEP ? STEP + ' more of ' + (items.length - shown).toLocaleString('en-US') : items.length - shown + ' more') + '</button>';
     }
     // A feed row whose ad set the answer does not have keeps its buttons.
     if (kind === 'adsets' && found.left.length) {
@@ -1524,10 +1541,11 @@
       else if (d.ctTab) { chooseTab(d.ctOf, d.ctTab); return; }
       else if (d.ctItems) {
         var id = t.closest('[role="tabpanel"]').id;
-        S.more[d.ctItems] = true;
+        var had = S.more[d.ctItems] || ROWS;
+        S.more[d.ctItems] = had + STEP;
         draw();
         // the pressed button is gone: from the keyboard the focus goes on to the first new row
-        var next = e.detail === 0 && document.querySelectorAll('#' + id + ' tr.ct-it')[ROWS];
+        var next = e.detail === 0 && document.querySelectorAll('#' + id + ' tr.ct-it')[had];
         if (next) next.focus({ preventScroll: true });
         return;
       }
