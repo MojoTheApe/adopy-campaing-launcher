@@ -288,6 +288,28 @@ def test_a_hub_name_with_a_country_tail_is_the_same_line_and_two_of_them_are_not
     expect(line(page, TEAM, "Peru").locator(".ct-teamtag")).to_have_count(0)
 
 
+
+def test_a_team_line_manages_only_its_own_account_also_under_a_hub_name_with_a_tail(feed):
+    """The rule of ACL-3631: commands of a line go to the account of the line, here as the Hub names it."""
+    hub = TEAM + " PE"
+
+    def adjust(served):
+        served.team[0] = team_item(hub)
+        for level in ("campaigns", "adsets", "ads"):
+            for x in served.data[level]:
+                x["account"] = TEAM + " CO" if x["key"] == "c:100002" else hub
+    page = feed(adjust=adjust)
+    acts(page, TEAM, "Peru")
+    box = opened(page, TEAM, "Peru")
+    foreign = row(box, "c:100002")
+    expect(foreign).to_contain_text("In another account: " + TEAM + " CO")
+    expect(foreign.locator('[role="switch"], input, .ct-fm-bud, .ct-fm-acts, [data-ha="stop"], [data-ha="raise"]')).to_have_count(0)
+    switch(box, "c:100001").click()
+    dialog(page).get_by_role("button", name="Confirm").click()
+    expect(switch(box, "c:100001")).to_have_attribute("aria-checked", "false")
+    assert {p["account"] for p in page.served.previews} == {hub} and not page.errors, page.errors
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("width", [390, 1024, 1440])
 def test_the_line_fits(feed, width, theme):

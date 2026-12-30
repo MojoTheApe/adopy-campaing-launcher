@@ -427,8 +427,9 @@
       }).join('') + '</div>';
   }
 
-  function actions(row, only) {
-    return '<div class="ct-actions"' + (only ? ' data-only="' + only + '"' : '') + ' data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
+  /* `sets`: how many ad sets the campaign has, of which this row is one (ACL-3632). */
+  function actions(row, only, sets) {
+    return '<div class="ct-actions"' + (only ? ' data-only="' + only + '"' : '') + (sets > 1 ? ' data-sets="' + sets + '"' : '') + ' data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
       '" data-country="' + esc(row.country) + '" data-mine="' + (row.mine ? '1' : '0') + '" data-advice="' + esc(row.advice || '') + '"></div>';
   }
   function launchName(row) { return row.matched ? row.adset : 'Not matched to an ad set'; }
@@ -1024,6 +1025,7 @@
             if (item[f] != null && !(had.mixed && (f === 'spend' || f === 'net'))) had[f] = (had[f] || 0) + item[f];
           });
           had.unsure = had.unsure || item.unsure;
+          had.goal = had.goal == null ? item.goal : item.goal != null && item.goal !== had.goal ? null : had.goal;   // two goals: none is judged by
           had.cpl = had.spend > 0 && had.leads > 0 ? had.spend / had.leads : null;
           had.cpa = had.spend > 0 && had.ftds > 0 ? had.spend / had.ftds : null;
         });
@@ -1099,11 +1101,12 @@
   }
 
   function itemRow(e, kind, x, data, found, manage) {
-    var rows = [], elsewhere = [], budgetCell = ownBudget(x), end = '';
+    var rows = [], elsewhere = [], many = 0, budgetCell = ownBudget(x), end = '';
     if (kind === 'adsets') rows = found.at.get(x.key) || [];
     if (kind === 'campaigns') {
       var sets = data.adsets.filter(function (a) { return a.parent === x.key; });
       var theirs = [];
+      many = sets.length;
       sets.forEach(function (a) { theirs = theirs.concat(found.at.get(a.key) || []); });
       // a campaign of one ad set is that ad set: its buttons stand here too
       if (x.name != null && sets.length === 1 && theirs.length === 1) { rows = theirs; budgetCell = budgetCell || ownBudget(sets[0]); }
@@ -1111,21 +1114,25 @@
     }
     if (!budgetCell && rows.length && rows[0].budget_day != null) budgetCell = money(rows[0].budget_day, rows[0].currency);
     // ACL-3631: an own saved item is switched, raised and stopped by its id; the statistics row gives Duplicate only.
-    var only = manage && x.id ? 'duplicate' : '';
-    if (manage) manage.rows(x, rows.concat(elsewhere));
+    // Statistics with a short name can bring items of another own account here: those get no controls.
+    var foreign = manage && x.id && !manage.own(x), only = manage && x.id ? 'duplicate' : '';
+    // Ad sets of an unknown campaign can be of several campaigns: each is copied on Ad sets, not together here.
+    var mixed = x.name == null && many > 1;
+    if (manage) manage.rows(x, mixed ? [] : rows.concat(elsewhere), many);
     rows.forEach(function (r) {
       end += (r.advice === 'check' ? checkChip(r) + ' ' : '') + actions(r, only) + (r.advice === 'check' && S.why.has(whyKey(r)) ? whyLine(r) : '');
     });
     if (elsewhere.length) {
       end = '<button type="button" class="ct-link" data-ct-tab="adsets" data-ct-of="' + esc(e.key) + '" data-f="to:' + esc(e.key + x.key) + '">' +
         (counts(elsewhere, true) || 'Actions') + ' <span class="ct-muted">on Ad sets</span></button>' +
-        actions(elsewhere[0], 'duplicate');              // Raise and Stop stay on Ad sets
+        (mixed ? '' : actions(elsewhere[0], 'duplicate', many));              // Raise and Stop stay on Ad sets
     }
     if (manage) { end = manage.actions(x, rows.concat(elsewhere)) + end; budgetCell = manage.budget(x, budgetCell); }
     var name = x.name == null ? UNNAMED[kind] : x.name, under = underName(kind, x, data);
     var doubt = !x.unsure ? '' : ' ' + chipWhy('unsure:' + e.key + x.key, x.spend == null ? 'Numbers unknown' : 'May be more', x.spend == null ? NO_NUMBERS : SOME_NUMBERS);
     return '<tr class="ct-it" tabindex="-1" data-key="' + esc(x.key) + '"><td class="ct-l" title="' + esc(name) + '">' + (manage ? manage.lead(x) : '') +
       '<b>' + esc(name) + '</b>' + paused(x) +
+      (foreign ? '<span class="ct-under">In another account: ' + esc(x.account) + '. Manage it there.</span>' : '') +
       (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + doubt + (manage ? manage.note(x) : '') + itemLine(x) +
       itemNumbers(x).map(function (n, i) { return (n === '—' && x.unsure ? '<td title="' + NO_NUMBERS + '">' : '<td>') + (i === 3 || i === 4 ? whole(n) : n); }).join('') +
       '<td>' + budgetCell + '<td class="ct-last">' + end + '</tr>';
@@ -1720,6 +1727,8 @@
   if (window.aclFeedManage) window.aclFeedManage.connect({
     redraw: draw,
     entry: entryOf,
+    /* Commands of a line go to this account only; ACL-3635: a team account by its name in the Hub. */
+    account: function (key) { var e = entryOf(key) || {}; return (e.team ? e.team.account_name : e.account) || ''; },
     pending: function () { return S.later.length > 0; },
     answers: function () { return Array.from(S.got.values()).filter(function (g) { return g.data; }).map(function (g) { return g.data; }); },
     reload: function (key) {                          // the campaign table can have changed the account: read it again
@@ -1740,6 +1749,8 @@
       return S.accounts.filter(function (e) { return e.map.length; })
         .map(function (e) { return { account: e.account, country: e.country, state: e.state, note: e.tips[0] || '' }; });
     },
+    /* Why nothing opens in Builder: its blocks are of the buyer chosen in Workspace (until ACL-3636). */
+    otherBuyer: function () { return S.ownMap.other_buyer ? OTHER_BUYER : ''; },
     paintWarm: paintWarm,                 // ACL-3630: called by warm_sessions.js
     profileAccounts: profileAccounts
   };

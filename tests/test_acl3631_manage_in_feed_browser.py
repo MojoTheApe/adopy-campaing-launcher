@@ -375,7 +375,7 @@ def test_save_raises_the_budget_where_it_is_set_and_shows_it_only_after_meta_sav
     budget(box, "c:100001").click()
     amount(page).fill("91")
     save(page).click()
-    expect(dialog(page)).to_contain_text("Changes the budget of the ad set " + SET1)
+    expect(dialog(page)).to_contain_text("Raises the budget of the ad set " + SET1)
     expect(budget(box, "c:100001")).to_have_text("$70 ✎")
     confirm(page)
     expect(budget(box, "c:100001")).to_have_text("$91 ✎")
@@ -569,6 +569,205 @@ def test_expand_all_reads_nothing_and_opening_sends_no_write(feed):
     own(page)
     assert page.served.writes[before:] == []
     assert page.served.previews == []
+
+
+# -- one line manages one account (review of ACL-3631) --------------------------
+
+def two_accounts(served):
+    """The Peru traffic is named plain "Elf191", so the answer brings the saved lists of both own accounts."""
+    served.traffic = site.answer(site.frame([(0, "Peru", "Elf191", 1, 410, 58, 7), (0, "Saudi Arabia", "Elf191 SA", 1, 300, 20, 2)]))
+    for level, theirs in (("campaigns", "c:100002"), ("adsets", "s:200002"), ("adsets", "s:200003")):
+        for x in served.data[level]:
+            x["account"] = "Elf191 SA" if x["key"] == theirs else x.get("account") if x.get("account") == "Elf191 SA" else "Elf191 PE"
+    served.answers["Elf191"] = lambda made: served.data
+
+
+ELVES = [("Elf191 PE", "Peru", ""), ("Elf191 SA", "Saudi Arabia", "")]
+
+
+def test_items_of_another_own_account_in_the_line_are_named_and_get_no_controls(feed):
+    page = feed(accounts=ELVES, adjust=two_accounts)
+    box = opened(page, "Elf191 PE", "Peru")
+    expect(switch(box, "c:100001")).to_have_count(1)
+    foreign = row(box, "c:100002")
+    expect(foreign).to_contain_text("In another account: Elf191 SA")
+    expect(foreign.locator('[role="switch"], input, .ct-fm-bud, .ct-fm-acts, [data-ha="stop"], [data-ha="raise"]')).to_have_count(0)
+    tick(box, "c:100001")
+    expect(bar(box).get_by_role("status")).to_have_text("1 ticked")
+    switch(box, "c:100001").click()
+    confirm(page)
+    expect(row(box, "c:100001").locator(".ct-fm-said")).to_have_text("Saved")
+    assert {p["account"] for p in page.served.previews} == {"Elf191 PE"} and not page.errors
+
+
+def test_budgets_of_two_accounts_are_refused_before_anything_is_asked(feed):
+    page = feed()
+    box = own(page)
+    page.evaluate("""() => {
+      const of = document.querySelector('#ct-body tr.ct-inside').dataset.of;
+      const job = (account, key, id) => ({ rows: [{ key: JSON.stringify([of, key]), id, level: 'campaign', account }], account, level: 'campaign', id, name: id, amount: 50, value: '60' });
+      window.aclFeedManage.budgets([job('Demo_AM01', 'c:100001', '100001'), job('Demo_AM02', 'c:100002', '100002')], 'x');
+    }""")
+    expect(row(box, "c:100002").locator(".ct-fm-said")).to_contain_text("these budgets are in two accounts")
+    assert page.served.previews == [] and dialog(page).count() == 0
+
+
+def test_traffic_that_fits_two_own_accounts_is_not_managed(feed):
+    def adjust(served):
+        two_accounts(served)
+        served.traffic = site.answer(site.frame([(0, "Peru", "Elf191", 1, 410, 58, 7)]))
+    page = feed(accounts=[("Elf191 PE", "Peru", ""), ("Elf191 SA", "Peru", "")], adjust=adjust)
+    page.locator("#ct-body tr.ct-acct", has_text="could be Elf191 PE or Elf191 SA").locator("[data-ct-account]").click()
+    box = page.locator("#ct-body tr.ct-inside")
+    expect(box.locator('[role="tab"]')).to_have_count(3)
+    expect(box.locator('[role="switch"], .ct-fm-bar, .ct-fm-bud')).to_have_count(0)
+
+
+def test_a_command_goes_to_the_account_as_its_saved_list_names_it(feed):
+    def adjust(served):
+        for level in ("campaigns", "adsets", "ads"):
+            for x in served.data[level]:
+                x["account"] = "demo_am01 "
+    page = feed(adjust=adjust)
+    box = own(page)
+    switch(box, "c:100001").click()
+    dialog(page).locator('[data-acm="cancel"]').click()
+    assert [p["account"] for p in page.served.previews] == ["demo_am01 "]
+
+
+def test_unknown_numbers_keep_the_controls_and_give_no_advice(feed):
+    def adjust(served):
+        served.data["campaigns"][1].update(unsure=True, spend=None, leads=None, ftds=None, net=None, cpl=None, cpa=None)
+    page = feed(adjust=adjust)
+    box = own(page)
+    expect(switch(box, "c:100002")).to_be_enabled()
+    expect(row(box, "c:100002").locator(".ha-go, .ha-no")).to_have_count(0)
+    budget(box, "c:100002").click()
+    expect(window(page)).to_contain_text("The numbers of this campaign are not known, so no raise is suggested.")
+    expect(percent(page)).to_have_value("0")
+
+
+def test_more_traffic_than_shown_gives_no_advice_either(feed):
+    page = feed(adjust=lambda s: s.data["campaigns"][1].update(unsure=True))
+    budget(own(page), "c:100002").click()
+    expect(window(page)).to_contain_text("can have more traffic than shown, so no raise is suggested")
+    expect(window(page)).not_to_contain_text("Suggested")
+
+
+def test_a_busy_row_is_not_sent_again_alone_or_in_bulk(feed):
+    page = feed()
+    held = []
+    page.route("**/campaign-commands/execute", lambda r: held.append(r))
+    box = own(page)
+    switch(box, "c:100001").click()
+    confirm(page)
+    expect(switch(box, "c:100001")).to_have_attribute("aria-busy", "true")
+    switch(box, "c:100001").click(force=True)
+    row(box, "c:100001").get_by_role("button", name="Stop").click(force=True)
+    budget(box, "c:100001").click(force=True)
+    expect(window(page)).to_be_hidden()
+    assert len(page.served.previews) == 1
+    tick(box, "c:100001")
+    tick(box, "c:100002")
+    bar(box).get_by_role("button", name="Raise budget").click()
+    window(page).get_by_role("button", name="+10%").click()
+    save(page).click()
+    expect(dialog(page).locator("table.acm-diff tr")).to_have_count(1)
+    assert sent(page)[1:] == [("set_budget", "55", [("campaign", "100002")], ACC)]
+
+
+def test_one_refused_budget_is_named_and_the_others_are_saved(feed):
+    page = feed()
+    page.served.refuse["200001"] = "Budget type changed or unclear. Review again."
+    box = own(page)
+    tick(box, "c:100001")
+    tick(box, "c:100002")
+    bar(box).get_by_role("button", name="Raise budget").click()
+    window(page).get_by_role("button", name="+10%").click()
+    save(page).click()
+    expect(dialog(page)).to_contain_text(SET1)
+    expect(dialog(page)).to_contain_text("not sent.")
+    confirm(page)
+    expect(row(box, "c:100002").locator(".ct-fm-said")).to_have_text("Saved")
+    expect(row(box, "c:100001").locator(".ct-fm-said")).to_contain_text("Not sent")
+    expect(budget(box, "c:100001")).to_have_text("$70 ✎")
+
+
+def test_a_lower_amount_and_a_shared_campaign_budget_are_named(feed):
+    page = feed()
+    box = own(page)
+    budget(box, "c:100002").click()
+    amount(page).fill("40")
+    expect(window(page)).to_contain_text("-20% lower")
+    expect(save(page)).to_have_text("Lower to $40 a day")
+    save(page).click()
+    expect(dialog(page)).to_contain_text("Lowers the budget of the campaign Demo Beta.")
+    dialog(page).locator('[data-acm="cancel"]').click()
+    tab(box, "Ad sets").click()
+    tick(box, "s:200002")
+    bar(box).get_by_role("button", name="Raise budget").click()
+    window(page).get_by_role("button", name="+10%").click()
+    save(page).click()
+    expect(dialog(page)).to_contain_text("The budget of Demo Beta is the campaign budget, shared by all its ad sets.")
+
+
+@pytest.mark.parametrize("how", ["cancel", "escape", "confirm"])
+def test_the_keyboard_stays_on_the_pressed_control(feed, how):
+    page = feed()
+    box = own(page)
+    for control in (switch(box, "c:100002"), budget(box, "c:100002")):
+        control.focus()
+        page.keyboard.press("Enter")
+        if window(page).is_visible():
+            amount(page).fill("61")
+            amount(page).press("Enter")
+        expect(dialog(page)).to_be_visible()
+        if how == "escape":
+            page.keyboard.press("Escape")
+        elif how == "cancel":
+            dialog(page).locator('[data-acm="cancel"]').click()
+        else:
+            confirm(page)
+            expect(row(box, "c:100002").locator(".ct-fm-said")).to_have_text("Saved")
+        expect(dialog(page)).to_have_count(0)
+        expect(control).to_be_focused()
+
+
+def test_stop_that_removes_its_button_leaves_the_keyboard_on_the_row(feed):
+    page = feed()
+    box = own(page)
+    stop = row(box, "c:100002").get_by_role("button", name="Stop")
+    stop.focus()
+    page.keyboard.press("Enter")
+    confirm(page)
+    expect(stop).to_have_count(0)
+    expect(row(box, "c:100002")).to_be_focused()
+
+
+def test_one_unanswered_availability_question_does_not_switch_the_controls_off(feed):
+    page = feed()
+    asked = []
+
+    def answer(r):
+        asked.append(1)
+        return r.fulfill(status=503, json={}) if len(asked) == 1 else r.fulfill(json={"available": True})
+    page.route("**/campaign-commands/availability", answer)
+    box = own(page)
+    expect(switch(box, "c:100001")).to_be_enabled()
+    switch(box, "c:100001").click()
+    confirm(page)
+    expect(row(box, "c:100001").locator(".ct-fm-said")).to_have_text("Saved")
+
+
+def test_a_lost_answer_does_not_send_the_person_to_a_button_that_is_not_here(feed):
+    page = feed()
+    page.route("**/campaign-commands/execute", lambda r: r.abort())
+    box = own(page)
+    switch(box, "c:100001").click()
+    confirm(page)
+    said = row(box, "c:100001").locator(".ct-fm-said")
+    expect(said).to_contain_text("The result is not known.")
+    expect(said).not_to_contain_text("Retry")
 
 
 @pytest.mark.parametrize("width, theme", [(1600, ""), (1440, ""), (1366, "dark"), (390, "")])

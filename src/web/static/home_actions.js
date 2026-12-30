@@ -204,7 +204,8 @@
 
   function duplicate(row, button) {
     if (!row.matched) return explain('This row is not matched to an ad set, so there is nothing to copy.');
-    window.aclDuplicatePanel.open([row], button);
+    var box = button.closest('[data-sets]');
+    window.aclDuplicatePanel.open([box ? Object.assign({}, row, { ad_sets: Number(box.dataset.sets) }) : row], button);
   }
 
   /* -- one state for both parts ------------------------------------------- */

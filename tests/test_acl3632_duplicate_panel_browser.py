@@ -360,6 +360,88 @@ def test_a_campaign_of_several_ad_sets_offers_only_duplicate_on_its_campaign_row
     expect(box.locator("button")).to_have_text(["Duplicate"])
     box.locator("button").click()
     expect(panel(page)).to_have_count(1)
+    expect(panel(page).locator(".dp-camp")).not_to_contain_text("Only ad set")          # its composition is saved: all of it is copied
+
+
+def in_one_campaign(name):
+    def joined(data):
+        first = data["adsets"][0]["parent"]
+        data["adsets"] = [{**a, "parent": first} for a in data["adsets"]]
+        data["campaigns"] = [{**data["campaigns"][0], "name": name}]
+        return data
+    return joined
+
+
+def test_a_campaign_without_a_saved_composition_says_that_one_ad_set_of_several_is_copied(feed):
+    page = feed(card=unknown_card)
+    seen = []
+    page.served.answers["Demo_AM01"] = lambda data: seen.append(len(data["adsets"])) or in_one_campaign("Demo several")(data)
+    account(page, "Demo_AM01", "Peru").click()
+    page.locator('#ct-body .ct-actions[data-only="duplicate"] button').click()
+    assert seen[-1] > 1
+    expect(panel(page).locator(".dp-camp")).to_contain_text(f"Only ad set PE_Demo_Offer_1 of {seen[-1]} is copied.")
+
+
+def test_ad_sets_of_an_unknown_campaign_are_not_duplicated_together(feed):
+    page = feed(card=unknown_card)
+    page.served.answers["Demo_AM01"] = in_one_campaign(None)
+    account(page, "Demo_AM01", "Peru").click()
+    line = page.locator("#ct-body tr.ct-it")
+    expect(line).to_have_count(1)
+    expect(line).to_contain_text("Campaign name not known")
+    expect(line.locator('[data-ha="duplicate"]')).to_have_count(0)
+    line.get_by_role("button", name="on Ad sets").click()
+    first = page.locator('#ct-body tr.ct-it [data-ha="duplicate"]').first
+    first.click()
+    expect(panel(page)).to_have_count(1)
+    expect(panel(page).locator(".dp-camp")).not_to_contain_text("Only ad set")
+
+
+def test_ticked_campaigns_also_say_what_is_left_out(feed):
+    page = feed(card=unknown_card)
+    page.evaluate("""async () => { const d = await (await fetch('/api/company-traffic')).json();
+        window.aclDuplicatePanel.open([{ ...d.rows.find(r => r.account === 'Demo_MS11'), ad_sets: 3 }, { ...d.rows.find(r => r.account === 'Demo_BO11'), ad_sets: 1 }], null); }""")
+    expect(panel(page).locator(".dp-camp")).to_have_count(2)
+    expect(panel(page).get_by_text("of 3 is copied")).to_have_count(1)
+    expect(panel(page).get_by_text("Only ad set")).to_have_count(1)
+
+
+@pytest.mark.parametrize("change", [
+    lambda c: c["form"]["fields"].update(budget="900"), lambda c: c["form"]["fields"].update(ad_0_tbody1="Other text"),
+    lambda c: c["missing"].append("budget"), lambda c: c["check"].append("age"), lambda c: c.update(currency="EUR"),
+    lambda c: c["names"].update(ad_0_creative_file="other.mp4"), lambda c: c.update(name="Demo renamed")])
+def test_any_change_since_the_panel_was_drawn_opens_no_card_in_any_account(feed, change):
+    page = feed()
+    open_peru(page)
+    acc(page, "Demo_AM05").locator("input").check()
+    expect(go(page)).to_have_text("Open 2 cards in Builder")
+
+    def changed(adset):
+        card = known_card(adset)
+        change(card)
+        return card
+    page.served.card = changed
+    go(page).click()
+    expect(panel(page).get_by_role("alert")).to_contain_text("has changed")
+    expect(go(page)).to_be_enabled()
+    expect(page.locator(".cb-slot")).to_have_count(0)                      # not in the second account either
+    go(page).click()
+    expect(page.locator(".cb-slot")).to_have_count(2)
+
+
+def test_with_another_buyer_in_workspace_the_panel_says_what_to_do(feed):
+    page = feed()
+    page.evaluate("""() => {                                 // the account map of the page, as the server marks it
+      const map = document.getElementById('ct-own-accounts');
+      map.textContent = JSON.stringify({ ...JSON.parse(map.textContent), other_buyer: true });
+      window.aclCompanyTraffic.reload();
+    }""")
+    page.wait_for_function("window.aclCompanyTraffic.otherBuyer() !== ''")
+    open_peru(page)
+    expect(panel(page).locator(".dp-camp dl")).to_have_count(1)
+    expect(panel(page)).to_contain_text("Choose your own name in Workspace to open cards in Builder.")
+    expect(go(page)).to_be_disabled()
+    assert facts(page)["Ad sets"] == "2"                                   # what is copied is still shown
 
 
 @pytest.mark.parametrize("font", FONTS)
