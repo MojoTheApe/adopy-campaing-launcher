@@ -8,7 +8,7 @@ CREATE TABLE hidden_conversion (
 
 CREATE TABLE hidden_conversion_backup (
   applied_at   TEXT NOT NULL,
-  source       TEXT NOT NULL CHECK (source IN ('assignment', 'link')),
+  source       TEXT NOT NULL CHECK (source IN ('assignment', 'link', 'mark')),
   user_email   TEXT NOT NULL,
   account_name TEXT NOT NULL COLLATE NOCASE,
   kind         TEXT,

@@ -1,5 +1,6 @@
 """ACL-3601: an account is added or removed. Remove reaches the Hub; there is no hidden state."""
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -244,7 +245,8 @@ def test_no_hidden_state_or_action_is_left_in_the_interface():
 PLAN = {"ok": True, "state": None, "people": [{"user_email": "buyer@adopy.test", "marks": 2, "accounts": 1,
                                                "countries": 1, "kept": 1}],
         "assignments": [{"user_email": "buyer@adopy.test", "account_name": "A"}], "links": [],
-        "kept": [{"user_email": "buyer@adopy.test", "account_name": "B"}]}
+        "kept": [{"user_email": "buyer@adopy.test", "account_name": "B", "marked_at": "2026-06-01", "used_at": "2026-06-01",
+                  "use": "assigned", "reason": "same time, cannot decide"}]}
 
 
 def test_conversion_script_is_a_dry_run_unless_told_otherwise(monkeypatch, tmp_path, capsys):
@@ -254,7 +256,7 @@ def test_conversion_script_is_a_dry_run_unless_told_otherwise(monkeypatch, tmp_p
 
     def post(url, body, headers):
         modes.append(json.loads(body)["mode"])
-        return 200, {**PLAN, "applied_at": "t", "accounts": 1, "countries": 1, "rolled_back_at": "t"}
+        return 200, {**PLAN, "applied_at": "t", "accounts": 1, "countries": 1, "marks": 1, "rolled_back_at": "t"}
 
     assert conversion.main([], post=post) == 0
     assert modes == ["dry_run"] and "1 account(s) to remove" in capsys.readouterr().out
@@ -262,8 +264,10 @@ def test_conversion_script_is_a_dry_run_unless_told_otherwise(monkeypatch, tmp_p
     copy = tmp_path / "rows.json"
     assert conversion.main(["--apply", "--copy", str(copy)], post=post) == 0
     assert modes == ["dry_run", "dry_run", "apply"]
-    assert [r["account_name"] for r in json.loads(copy.read_text(encoding="utf-8"))["assignments"]] == ["A"]
+    saved = json.loads(copy.read_text(encoding="utf-8"))
+    assert [r["account_name"] for r in saved["assignments"]] == ["A"] and saved["kept"] == PLAN["kept"]
     assert conversion.main(["--rollback"], post=post) == 0 and modes[-1] == "rollback"
+    assert "1 mark(s) of kept accounts" in capsys.readouterr().out
 
 
 def test_the_dry_run_names_both_groups_only_in_a_file_outside_the_repository(monkeypatch, tmp_path, capsys):
@@ -277,11 +281,39 @@ def test_the_dry_run_names_both_groups_only_in_a_file_outside_the_repository(mon
 
     names = tmp_path / "names.txt"
     assert conversion.main(["--names", str(names)], post=post) == 0 and modes == ["dry_run"]
-    assert "kept, in use again: 1" in capsys.readouterr().out
+    screen = capsys.readouterr().out
+    assert "kept, in use again: 1" in screen and "Kept, same time, cannot decide: 1" in screen
+    assert ": B" not in screen and "2026-06-01" not in screen
     text = names.read_text(encoding="utf-8")
     removed, kept = text.split("Kept, in use again")
-    assert "Will be removed" in removed and "buyer@adopy.test: A" in removed and "buyer@adopy.test: B" in kept
+    assert "Will be removed" in removed and "buyer@adopy.test: A" in removed
+    assert "buyer@adopy.test: B | marked 2026-06-01 | assigned 2026-06-01 | same time, cannot decide" in kept
     assert conversion.main(["--names", str(ROOT / "names.txt")], post=post) == 1 and not (ROOT / "names.txt").exists()
+
+
+def _no_post(url, body, headers):
+    raise AssertionError("refused before the Hub is asked")
+
+
+def _refused(option, path, capsys):
+    args = ["--names", str(path)] if option == "--names" else ["--apply", "--copy", str(path)]
+    assert conversion.main(args, post=_no_post) == 1 and not path.exists()
+    assert "outside the repository" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--names", "--copy"])
+def test_a_file_in_another_checkout_of_this_repository_is_refused(option, tmp_path, capsys):
+    checkout = tmp_path / "other"
+    (checkout / "deploy" / "acl-hub").mkdir(parents=True)
+    (checkout / ".git").write_text("gitdir: elsewhere", encoding="utf-8")     # a worktree has a file here
+    (checkout / "output").mkdir()
+    _refused(option, checkout / "output" / "names.txt", capsys)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a \\\\?\\ path is a Windows spelling")
+@pytest.mark.parametrize("option", ["--names", "--copy"])
+def test_the_long_path_spelling_of_the_repository_is_refused(option, capsys):
+    _refused(option, Path("\\\\?\\" + str(ROOT / "names-refused.txt")), capsys)
 
 
 # -- review of b70ad5826 ------------------------------------------------------
@@ -403,3 +435,9 @@ def test_no_text_describes_a_state_that_no_longer_exists():
     code = (ROOT / "src/web/app.py").read_text(encoding="utf-8")
     assert "stays assigned and moves" not in page and "on this computer: its row" not in page
     assert "still hidden" not in code and "«show»" not in code
+    report = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
+    for leftover in ("«show»", "under the builder brings", "the account map and Meta", "Statistics, the account map",
+                     "Show hidden", "show hidden", "Hidden in builder", "hidden in Builder", "hidden accounts",
+                     "Unhide", "Hide account"):
+        assert leftover not in report, leftover
+    assert report.count("on Home and in the Builder, on every computer") == 2

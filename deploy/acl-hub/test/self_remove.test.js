@@ -149,6 +149,7 @@ test("conversion: only the owner key", async () => {
   assert.equal((await convert(env, "nonsense")).status, 400);
 });
 
+const LATER = "2026-07-01T00:00:00Z";
 const marks = async (env) => (await env.DB.prepare(
   "SELECT account_name, hidden FROM user_hidden WHERE user_email = ? ORDER BY account_name").bind(ONE).all())
   .results.map((r) => `${r.account_name}:${r.hidden}`);
@@ -158,28 +159,58 @@ const alone = async () => {                               // ONE holds the accou
   return env;
 };
 
-for (const [why, change] of [
-  ["put into a country after the mark", (env) => env.DB.prepare(
-    "UPDATE user_links SET updated_at = '2026-07-01T00:00:00.000Z' WHERE user_email = ? AND account_name = 'Acc A'").bind(ONE).run()],
-  ["assigned again after the mark", (env) => env.DB.prepare(
-    "UPDATE account_assignments SET assigned_at = '2026-07-01T00:00:00Z' WHERE user_email = ? AND account_name = 'Acc A'").bind(ONE).run()],
-  ["the date of the country cannot be read", (env) => env.DB.prepare(
-    "UPDATE user_links SET updated_at = 'x' WHERE user_email = ? AND account_name = 'Acc A'").bind(ONE).run()],
-  ["the date of the mark cannot be read", (env) => env.DB.prepare("UPDATE user_hidden SET updated_at = 'x'").run()],
+const assignedAt = (env, at, by = "test") => env.DB.prepare(
+  "UPDATE account_assignments SET assigned_at = ?, assigned_by = ? WHERE user_email = ? AND account_name = 'Acc A'")
+  .bind(at, by, ONE).run();
+const countryAt = (env, at) => env.DB.prepare(
+  "UPDATE user_links SET updated_at = ? WHERE user_email = ? AND account_name = 'Acc A'").bind(at, ONE).run();
+const TIE = "same time, cannot decide";
+const UNREADABLE = "unreadable date, cannot decide";
+
+for (const [why, change, used_at, use, reason, marked_at = MARKED_AT] of [
+  ["put into a country after the mark", (env) => countryAt(env, LATER), LATER, "put into a country",
+    "put into a country after the mark"],
+  ["assigned again after the mark", (env) => assignedAt(env, LATER), LATER, "assigned", "assigned after the mark"],
+  ["added again after the mark", (env) => assignedAt(env, LATER, ONE), LATER, "added", "added after the mark"],
+  ["with the latest of two later uses", async (env) => { await assignedAt(env, LATER); await countryAt(env, "2026-08-01T00:00:00Z"); },
+    "2026-08-01T00:00:00Z", "put into a country", "put into a country after the mark"],
+  ["assigned at the very time of the mark", (env) => assignedAt(env, "2026-06-01T00:00:00Z"), "2026-06-01T00:00:00Z", "assigned", TIE],
+  ["put into a country at the very time of the mark", (env) => countryAt(env, MARKED_AT), MARKED_AT, "put into a country", TIE],
+  ["the date of the country cannot be read", (env) => countryAt(env, "x"), "x", "put into a country", UNREADABLE],
+  ["the date of the mark cannot be read", (env) => env.DB.prepare("UPDATE user_hidden SET updated_at = 'x'").run(),
+    "2026-01-01T00:00:00Z", "assigned", UNREADABLE, "x"],
 ]) {
-  test(`conversion keeps an account ${why}, and its mark loses effect for good`, async () => {
+  test(`conversion keeps an account ${why}, says why, and clears its mark until a rollback`, async () => {
     const env = await alone();
     await mark(env, ONE, "acc a");
     await change(env);
     const dry = await (await convert(env, "dry_run")).json();
     assert.deepEqual(dry.people, [{ user_email: ONE, marks: 1, accounts: 0, countries: 0, kept: 1 }]);
-    assert.deepEqual(dry.kept, [{ user_email: ONE, account_name: "acc a" }]);
+    assert.deepEqual(dry.kept, [{ user_email: ONE, account_name: "acc a", marked_at, used_at, use, reason }]);
     assert.deepEqual(await marks(env), ["acc a:1"]);
     assert.equal((await (await convert(env, "apply")).json()).accounts, 0);
     assert.deepEqual(await active(env, ONE), ["Acc A", "Acc B"]);
     assert.deepEqual(await marks(env), ["acc a:0"]);
+    assert.equal((await (await convert(env, "rollback")).json()).marks, 1);
+    assert.deepEqual(await marks(env), ["acc a:1"]);
+    const row = await env.DB.prepare("SELECT updated_at FROM user_hidden").first();
+    assert.equal(row.updated_at, marked_at);
   });
 }
+
+test("conversion: a rollback leaves a kept mark that was written again since, and it can run again", async () => {
+  const env = await alone();
+  await mark(env, ONE, "Acc A");
+  await mark(env, ONE, "Acc B");
+  await assignedAt(env, LATER);
+  await env.DB.prepare("UPDATE account_assignments SET assigned_at = ? WHERE account_name = 'Acc B'").bind(LATER).run();
+  await convert(env, "apply");
+  await env.DB.prepare("UPDATE user_hidden SET updated_at = '2099-01-01T00:00:00Z' WHERE account_name = 'Acc B'").run();
+  assert.equal((await (await convert(env, "rollback")).json()).marks, 1);
+  assert.deepEqual(await marks(env), ["Acc A:1", "Acc B:0"]);
+  assert.equal((await convert(env, "apply")).status, 200);
+  assert.equal((await (await convert(env, "rollback")).json()).marks, 1);
+});
 
 test("adding through the new Hub makes an old mark void", async () => {
   const env = await alone();

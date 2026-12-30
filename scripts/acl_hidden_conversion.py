@@ -16,6 +16,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import Callable
 
@@ -34,6 +35,20 @@ def _http_post(url: str, body: bytes, headers: dict) -> tuple:
             return exc.code, {}
 
 
+def _names_the_repository(path: Path) -> bool:
+    """Inside this checkout or any other checkout of this repository, however the path is spelled."""
+    text = str(path)
+    for prefix, plain in (("\\\\?\\UNC\\", "\\\\"), ("\\\\?\\", ""), ("\\\\.\\", "")):
+        if text.upper().startswith(prefix):
+            text = plain + text[len(prefix):]
+            break
+    target = Path(text).resolve()
+    if target.is_relative_to(Path(__file__).resolve().parents[1]):
+        return True
+    return any((folder / ".git").exists() and ((folder / "deploy" / "acl-hub").is_dir() or (folder / "serve.py").is_file())
+               for folder in (target, *target.parents))
+
+
 def main(argv: list[str] | None = None, *, post: Post | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
@@ -42,9 +57,8 @@ def main(argv: list[str] | None = None, *, post: Post | None = None) -> int:
     parser.add_argument("--copy", type=Path, help="new file for the rows as they are now; required with --apply")
     parser.add_argument("--names", type=Path, help="new file for the account names of both groups")
     args = parser.parse_args(argv)
-    repository = Path(__file__).resolve().parents[1]
     for path in (args.names, args.copy):
-        if path is not None and path.resolve().is_relative_to(repository):
+        if path is not None and _names_the_repository(path):
             print("The file names people: choose a place outside the repository.")
             return 1
     if args.names is not None and args.names.exists():
@@ -76,7 +90,8 @@ def main(argv: list[str] | None = None, *, post: Post | None = None) -> int:
         done = call("rollback")
         if done is None:
             return 2
-        print(f"Rolled back: {done['accounts']} account(s), {done['countries']} countr(y/ies).")
+        print(f"Rolled back: {done['accounts']} account(s), {done['countries']} countr(y/ies), "
+              f"{done['marks']} mark(s) of kept accounts.")
         return 0
 
     plan = call("dry_run")
@@ -88,11 +103,15 @@ def main(argv: list[str] | None = None, *, post: Post | None = None) -> int:
     total = sum(p["accounts"] for p in plan["people"])
     kept = sum(p["kept"] for p in plan["people"])
     print(f"Total: {len(plan['people'])} person(s), {total} account(s) to remove, {kept} kept.")
+    for reason, count in sorted(Counter(r["reason"] for r in plan["kept"]).items()):
+        print(f"Kept, {reason}: {count}")
     if args.names is not None:
         with open(args.names, "x", encoding="utf-8") as fh:
-            for title, rows in (("Will be removed", plan["assignments"]), ("Kept, in use again", plan["kept"])):
-                fh.write(f"{title}\n")
-                fh.writelines(f"  {r['user_email']}: {r['account_name']}\n" for r in rows)
+            fh.write("Will be removed\n")
+            fh.writelines(f"  {r['user_email']}: {r['account_name']}\n" for r in plan["assignments"])
+            fh.write("Kept, in use again\n")
+            fh.writelines(f"  {r['user_email']}: {r['account_name']} | marked {r['marked_at']} | "
+                          f"{r['use']} {r['used_at']} | {r['reason']}\n" for r in plan["kept"])
         print(f"Names written to {args.names}")
     if plan.get("state") and not plan["state"].get("rolled_back_at"):
         print(f"Already applied at {plan['state']['applied_at']}.")
@@ -101,7 +120,7 @@ def main(argv: list[str] | None = None, *, post: Post | None = None) -> int:
         print("Dry run: nothing was changed.")
         return 0
     with open(args.copy, "x", encoding="utf-8") as fh:
-        json.dump({"assignments": plan["assignments"], "links": plan["links"]}, fh, ensure_ascii=False, indent=2)
+        json.dump({key: plan[key] for key in ("assignments", "links", "kept")}, fh, ensure_ascii=False, indent=2)
     done = call("apply")
     if done is None:
         return 2

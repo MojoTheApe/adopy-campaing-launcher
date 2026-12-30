@@ -10856,9 +10856,10 @@ window.cbTree = (function () {
       if (!yes) return false;
       if (!plan.accounts.length) return true;
       var k = plan.accounts.length;
-      return window.aclConfirm(plan.accounts.map(function (a) { return a.account; }).join('\n')
-        + '\n\nStatistics, the account map and Meta are not changed. «show» under the builder brings '
-        + (k === 1 ? 'it' : 'them') + ' back.', {
+      return window.aclConfirm(plan.accounts.map(function (a) { return a.account + ' — ' + a.country; }).join('\n')
+        + '\n\n' + (k === 1 ? 'The account leaves this country' : 'Each account leaves its country')
+        + ' on Home and in the Builder, on every computer. '
+        + (k === 1 ? 'It stays' : 'They stay') + ' added. Statistics and Meta are not changed.', {
         title: 'Also remove ' + (k === 1 ? 'this account' : 'these ' + k + ' accounts') + ' from the builder?',
         okLabel: 'Remove ' + (k === 1 ? 'account' : 'accounts'), cancelLabel: 'Campaigns only'
       }).then(function (alsoAccounts) { withAccounts = !!alsoAccounts; return true; });
@@ -10890,7 +10891,7 @@ window.cbTree = (function () {
       var chosen = emptyPickedAccount(cid, account);
       if (!chosen) { removeMsg('Pick an empty account that is not being built. Accounts with campaigns use Remove selected.'); return; }
       removing = true;
-      window.aclConfirm(account + ' — ' + chosen.country + '\n\nRemove this empty account from the builder? Statistics, the account map and Meta stay unchanged.', {
+      window.aclConfirm(account + ' — ' + chosen.country + '\n\nRemove this empty account from the builder? It leaves this country on Home and in the Builder, on every computer. It stays added. Statistics and Meta are not changed.', {
         title: 'Remove 1 account from the builder?', okLabel: 'Remove account', danger: true
       }).then(function (yes) {
         if (!yes) return;
