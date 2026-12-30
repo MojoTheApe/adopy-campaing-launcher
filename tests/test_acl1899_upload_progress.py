@@ -443,8 +443,8 @@ new Function('globalThis','location','document','performance','fetch','URL','URL
 const h = G[NAME];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Задание заканчивается не за заданное время (хеш, таймеры, загруженная машина): ждём конца, но не бесконечно.
-const settled = async (job) => {
-  const end = Date.now() + 10000;
+const settled = async (job, limitMs = 10000) => {
+  const end = Date.now() + limitMs;
   while (h.poll(job).state === 'running' && Date.now() < end) await sleep(10);
   return h.poll(job);
 };
@@ -492,7 +492,7 @@ _MAIN_HANG = r"""
   out.long_wait = h.poll(st.job).state;            // ответа нет - задание идёт, срока нет
   out.second = h.startCall(spec());                 // одновременно - только одно задание
   out.abort = h.abort(st.job);
-  const end = await settled(st.job);
+  const end = await settled(st.job, 1000);                // abort рвёт отправку сразу, а не когда-нибудь
   out.after_abort = { state: end.state, error: end.result && end.result.error };
   process.stdout.write(JSON.stringify(out));
 })();
