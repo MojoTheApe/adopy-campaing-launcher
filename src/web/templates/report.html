@@ -8216,6 +8216,7 @@ window.cbKeep = (function () {
     writeSlot: writeSlot,
     withViewChange: withViewChange,
     reference: reference,
+    stateOf: function (ref) { return !recordOf(ref) ? null : isArchived(ref.key, ref.id) ? 'archived' : 'active'; },
     resolve: function (ref) {
       if (!ref) return null;
       var form = forms().find(function (f) { return stamp(f) === ref.key; });
@@ -11604,9 +11605,25 @@ window.cbTree = (function () {
   }
 
   var archivePending = false;
-  function archiveMessage(text) {
+  /* ACL-3613: the message is state, not DOM text: a repaint replaces the foot. It is kept
+     with the buyer, the campaigns of the attempt and the state it implies for them
+     ('active' or 'archived'), and dropped once that is no longer so. */
+  var archiveNote = null;
+  function archiveMessage(text, refs, state) {
+    var left = refs.filter(function (ref) { return window.cbKeep.stateOf(ref); });   // removed meanwhile
+    archiveNote = left.length ? { text: text, refs: left, state: state, buyer: (window.ACL_BUILDER_BUYER || {}).name || '' } : null;
+    showArchiveMessage();
+  }
+  function showArchiveMessage() {
     var el = foot.querySelector('.cbd-archive-message');
-    if (el) el.textContent = text;
+    if (!el) return;
+    if (archiveNote) {
+      var holds = archiveNote.buyer === ((window.ACL_BUILDER_BUYER || {}).name || '')
+        && archiveNote.refs.every(function (ref) { return window.cbKeep.stateOf(ref) === archiveNote.state; });
+      if (!holds) archiveNote = null;
+    }
+    var text = archiveNote ? archiveNote.text : '';
+    if (el.textContent !== text) el.textContent = text;
   }
   function paintFoot() {
     if (footBusy()) { footPending = true; refreshTicks(); return; }
@@ -11698,6 +11715,7 @@ window.cbTree = (function () {
     /* Аккаунт только что подключили: он выбран внутри «+ Add», поэтому выбор открыт. */
     if (landedMsg || (afterConnect && afterConnect.account)) footAdd = true;
     showFootAdd();
+    showArchiveMessage();
     var landed = landedMsg && foot.querySelector('.cbd-new-msg');
     if (landed && !landed.textContent) { landed.className = 'cbd-new-msg'; landed.textContent = landedMsg; }
     if (window.CB_QUEUE && window.CB_QUEUE.progress) showQueue(window.CB_QUEUE.progress);
@@ -13001,11 +13019,13 @@ window.cbTree = (function () {
       if (!refs.length || archivePending) return;
       archivePending = true;
       hit.disabled = true;
-      archiveMessage('Saving…');
-      window.cbKeep.transition(refs, act === 'archive-selected' ? 'archived' : 'active')
-        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.'); },
-          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.'); })
-        .finally(function () { archivePending = false; hit.disabled = false; });
+      var before = act === 'archive-selected' ? 'active' : 'archived';
+      var after = act === 'archive-selected' ? 'archived' : 'active';
+      archiveMessage('Saving…', refs, before);
+      window.cbKeep.transition(refs, after)
+        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.', refs, after); },
+          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.', refs, before); })
+        .finally(function () { archivePending = false; hit.disabled = false; refreshTicks(); });
     } else if (act === 'remove-selected') {
       removeSelected();
     } else if (act === 'hidden-show') {
