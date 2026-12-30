@@ -161,6 +161,8 @@
 
     {% include "_account_map_available.html" %}
     {% endif %}
+    {#- ACL-3603: accounts left on this computer (user_assign_local.js). Outside the closed cards, or nobody would see it. -#}
+    {% if user_assign_enabled is defined and not user_assign_enabled() %}<div id="ual-offer" role="status"></div>{% endif %}
     <div class="amap-account-cards">
     {#- ACL-3251: a team lead's (or admin's) accounts for other people; the script hides it for a buyer. -#}
     {% if not compare %}{% include "_lead_assign.html" %}{% endif %}
