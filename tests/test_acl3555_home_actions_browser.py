@@ -239,7 +239,7 @@ def test_the_creative_field_names_the_original_opens_the_whole_list_and_blocks_p
     duplicate_their_mexico_launch(page).get_by_role("button", name="Open in Builder").click()
     box = page.locator(".cb-slot .cb-creative-search").first
     expect(box).to_have_attribute("placeholder", ORIGINAL + " \u2014 choose a file")
-    expect(box).to_have_value("")
+    expect(box).to_have_value(ORIGINAL)
     assert box.get_attribute("data-bb-gap") is not None
     hidden = page.locator('.cb-slot input[type="hidden"][name$="_ad_0_creative_file"]')
     assert hidden.input_value() == ""
@@ -325,6 +325,7 @@ def test_the_original_file_name_stays_with_its_ad(home):
     page.evaluate("() => { __s.querySelectorAll('[data-bb-gap]').forEach(n => n._bbWas = null); cbMarkRestored(__s); }")
     assert page.evaluate("[...__s.querySelectorAll('.cb-ad-row .cb-creative-search')].map(x => x.placeholder)") == [
         "second.png \u2014 choose a file"]
+    assert page.evaluate("[...__s.querySelectorAll('.cb-ad-row .cb-creative-search')].map(x => x.value)") == ["second.png"]
 
 
 def test_a_saved_composition_that_did_not_load_can_be_tried_again(home):
@@ -372,3 +373,90 @@ def test_the_focused_action_button_keeps_the_focus_when_the_data_is_read_again(h
         assert page.evaluate(f"""() => document.activeElement.dataset.ha === 'stop'
             && !!document.activeElement.closest('{part}')"""), part
 
+
+
+# -- owner, 29.12: the original name is editable text --------------------------
+
+def original_box(home):
+    """A duplicate whose original stayed unresolved although the library has a file of that name."""
+    page = home()
+    page.served.files = page.served.files + [{"filename": ORIGINAL, "rel_path": ORIGINAL, "folder": "", "type": "Image",
+                                              "size_bytes": 1}]
+    page.evaluate("window.cbRefreshCreatives(0)")
+    duplicate_their_mexico_launch(page).get_by_role("button", name="Open in Builder").click()
+    box = page.locator(".cb-slot .cb-creative-search").first
+    expect(box).to_have_value(ORIGINAL)
+    page.locator('#cbd-root [data-act="level"][data-level="ad"]').click()
+    return page, box, page.locator('.cb-slot input[type="hidden"][name$="_ad_0_creative_file"]').first
+
+
+def test_the_original_name_is_shown_as_text_and_selects_nothing_by_itself(home):
+    page, box, hidden = original_box(home)
+    box.click()
+    options = page.locator(".cb-slot .cb-creative-sel-wrap .cb-sel-dropdown:not([hidden]) .cb-sel-opt[data-val]")
+    expect(options).to_have_count(3)                                      # the whole list, not a search for the name
+    box.select_text()
+    assert box.evaluate("b => b.value.slice(b.selectionStart, b.selectionEnd)") == ORIGINAL
+    box.blur()
+    box.focus()
+    box.blur()
+    expect(box).to_have_value(ORIGINAL)
+    expect(hidden).to_have_value("")
+    assert box.get_attribute("data-bb-gap") is not None
+    expect(page.locator(".cbd-publish-all")).to_be_disabled()
+    expect(page.locator("#cbd-root")).to_contain_text("Choose a file")
+    assert page.locator(".cb-slot [data-preview-col] .cbp-media").count() == 0
+    assert not page.errors, page.errors
+
+
+def test_an_edited_name_stays_after_leaving_and_reloading_and_an_exact_one_selects_the_file(home):
+    page, box, hidden = original_box(home)
+    box.fill("my new video.mp4")
+    box.blur()
+    expect(box).to_have_value("my new video.mp4")
+    expect(hidden).to_have_value("")
+    assert box.get_attribute("data-bb-gap") is not None
+    page.evaluate("cbKeep.save()")
+    page.reload()
+    box = page.locator(".cb-slot .cb-creative-search").first
+    hidden = page.locator('.cb-slot input[type="hidden"][name$="_ad_0_creative_file"]').first
+    expect(box).to_have_value("my new video.mp4")
+    expect(hidden).to_have_value("")
+    expect(box).to_have_attribute("data-bb-gap", "")
+    expect(page.locator(".cbd-publish-all")).to_be_disabled()
+    page.evaluate("cbDrawer.open(); cbTree.open(document.querySelector('.cb-slot').dataset.cbdId)")
+    page.locator('#cbd-root [data-act="level"][data-level="ad"]').click()
+    box.fill("alpha.png")                                               # as a paste over the whole text
+    expect(hidden).to_have_value("alpha.png")
+    expect(box).not_to_have_attribute("data-bb-gap", "")
+    box.blur()
+    expect(box).to_have_value("alpha.png")
+    expect(page.locator(".cb-origin")).not_to_contain_text("creative file")
+    assert not page.errors, page.errors
+
+
+def test_pasting_the_original_name_again_is_the_persons_own_choice(home):
+    page, box, hidden = original_box(home)
+    box.fill(ORIGINAL)
+    expect(hidden).to_have_value(ORIGINAL)
+
+
+def test_an_unmatched_stories_file_name_blocks_publish_until_a_file_is_chosen(home):
+    page = home()
+    page.evaluate("""async () => {
+      const c = await (await fetch('/api/company-traffic/duplicate')).json();
+      c.form.fields.ad_0_creative_file_vertical = '';
+      c.missing.push('ad_0_creative_file_vertical');
+      c.names = {ad_0_creative_file_vertical: 'story.png'};
+      const b = [...document.querySelectorAll('.aov-block')].find(x => x.innerHTML.includes('Demo_AM07'));
+      window.__s = await aclAddBuild(b.getAttribute('data-aov-slug'), 'Demo_AM07', c);
+    }""")
+    box = page.locator(".cb-slot .cb-vertical-search").first
+    expect(box).to_have_value("story.png")
+    expect(page.locator("#cbd-root")).to_contain_text("Choose the Stories / Reels file")
+    expect(page.locator(".cbd-publish-all")).to_be_disabled()
+    page.locator('#cbd-root [data-act="level"][data-level="ad"]').click()
+    box.fill("alpha.png")
+    expect(page.locator('.cb-slot input[type="hidden"][name$="_ad_0_creative_file_vertical"]').first).to_have_value("alpha.png")
+    expect(page.locator("#cbd-root")).not_to_contain_text("Choose the Stories / Reels file")
+    assert not page.errors, page.errors
