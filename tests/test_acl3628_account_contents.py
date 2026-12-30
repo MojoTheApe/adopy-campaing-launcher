@@ -280,7 +280,35 @@ def test_two_campaigns_of_one_name_stay_two(world):  # noqa: F811
         build["campaign"]["name"] = "Same name"
     data = ok("AccB", "Bob", "Kuwait")
     assert [(c["name"], c["spend"]) for c in data["campaigns"]] == [("Same name", 40.0), ("Same name", 5.0)]
-    assert "900" not in json.dumps(data) and "901" not in json.dumps(data)
+    assert "900" not in json.dumps(data["campaigns"]) and "901" not in json.dumps(data["campaigns"])
+    assert_sums(data)
+
+    def key_of(adset, answer):
+        return next(a["parent"] for a in answer["adsets"] if a["name"] == adset)
+
+    keys = {name: key_of(name, data) for name in ("set-2", "set-9")}
+    assert len(set(keys.values())) == 2
+    rows(world, _raw("2026-03-05", "2", "AccB", "set-9", "Kuwait", 500.0, 0, 0))        # now the other one spends more
+    turned = ok("AccB", "Bob", "Kuwait")
+    assert [c["spend"] for c in turned["campaigns"]] == [500.0, 40.0]
+    assert {name: key_of(name, turned) for name in keys} == keys
+    only = ok("AccB", "Bob", "Kuwait", date_from="2026-03-05")
+    assert [c["key"] for c in only["campaigns"]] == [keys["set-9"]]
+
+
+@pytest.mark.parametrize("own_pe_list", [False, True])
+def test_traffic_under_another_name_of_the_account_is_not_shown_as_zero(world, own_pe_list):  # noqa: F811
+    """"AccA MX" and "AccA PE" with one saved list: the list can be of both."""
+    rows(world, _raw("2026-03-03", "1", "AccA MX", "set-1", "Mexico", 20.0, 1, 0),
+         _raw("2026-03-03", "1", "AccA PE", "south", "Mexico", 77.0, 1, 0), base=())
+    own_list(world, adset(), adset("12", "2", "south"), campaigns=[campaign(), campaign("2", "Camp two")],
+             account="AccA MX" if own_pe_list else "AccA")
+    if own_pe_list:
+        own_list(world, adset("55", "5", "south"), campaigns=[campaign("5", "Camp PE")], account="AccA PE")
+    data = ok("AccA MX", "Ann")
+    south = by_name(data["adsets"])["south"]
+    assert data["totals"]["spend"] == 20.0 and by_name(data["adsets"])["set-1"]["spend"] == 20.0
+    assert (south["spend"], south["unsure"]) == ((0, False) if own_pe_list else (None, True))
     assert_sums(data)
 
 
