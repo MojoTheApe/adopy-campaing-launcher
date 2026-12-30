@@ -251,7 +251,7 @@
       return !a.rows.length - !b.rows.length || b.spend - a.spend || a.country.localeCompare(b.country);
     });
   }
-  var STOPPED = ' <span class="ct-stopped" title="No spend and no FTDs in this period, but late leads or deposits">stopped</span>';
+  var STOPPED = ' <span class="ct-stopped" title="No spend and no FTDs in this period, but late leads, deposits or withdrawals">stopped</span>';
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
   /* One group per account and buyer of a country: own ones first, then by spend (ACL-3596). */
@@ -327,12 +327,11 @@
         '<td>' + budget(rows) + '<td></tr>';
     })];
     groups.forEach(function (g) {
-      var country = g.country, own = g.rows, runs = own.length > 0, open = runs && (!!S.advice || S.open.has(country));
+      var country = g.country, own = g.rows, open = !!S.advice || S.open.has(country);
       lines.push(line('country:' + country, function () {
         var people = new Set(own.concat(g.late).map(function (r) { return r.buyer; })).size;
-        var name = flag(country) + esc(country);
-        return '<tr class="ct-group"><td class="ct-l">' + (runs ? '<button type="button" class="ct-x" data-ct-country="' + esc(country) + '" data-f="country:' + esc(country) +
-          '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + name + '</button>' : '<span class="ct-still">' + name + STOPPED + '</span>') +
+        return '<tr class="ct-group"><td class="ct-l"><button type="button" class="ct-x" data-ct-country="' + esc(country) + '" data-f="country:' + esc(country) +
+          '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' + (own.length ? '' : STOPPED) +
           phoneLine(plural(people, 'buyer'), own, g.late) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own, g.late) + '<td>' + budget(own) + '<td></tr>';
       }));
       if (open) lines = lines.concat(countryRows(country, own, g.late));     // closed countries are not drawn at all

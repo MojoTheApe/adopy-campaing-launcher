@@ -205,14 +205,16 @@ def test_stopped_campaigns_are_in_the_sums_and_have_a_row_only_where_nothing_run
         "Demo_BO11 stopped": ["Ben Ortega", "$0", "0", "0", "—", "—", "—", "-$80", "—"]}
     expect(page.locator("#ct-body tr.ct-row")).to_have_count(2)                    # the stopped ones are not listed
     expect(page.locator("#ct-body tr:has(.ct-stopped)")).to_have_count(2)
-    expect(page.locator("#ct-body tr:has(.ct-stopped) button")).to_have_count(0)   # nothing to open
+    expect(page.locator("#ct-body tr.ct-acct:has(.ct-stopped) button")).to_have_count(0)   # nothing to open
+    page.locator('[data-ct-country="Kuwait"]').click()                             # a country opens to its stopped accounts
+    assert sums(page, "ct-acct")["Demo_IL32 stopped"] == ["Ivy Lund", "$0", "7", "0", "—", "—", "0.0%", "$5,000", "—"]
     expect(page.locator('[data-ct-advice=""]')).to_have_text("All campaigns 2")
     assert not page.errors, page.errors
 
 
 def test_accounts_add_up_to_their_country_and_countries_to_the_total(home):
     page = home(traffic=late_money(nora=-641.0, more=[(2, "Peru", "Demo_MS11", 7, 820, 131, 13), (4, "Mexico", "Demo_IL33", 8, 130, 15, 1)]))
-    for country in ("Peru", "Mexico"):
+    for country in ("Peru", "Mexico", "Kuwait"):
         button = page.locator(f'[data-ct-country="{country}"]')
         if button.get_attribute("aria-expanded") == "false":
             button.click()
@@ -227,8 +229,8 @@ def test_accounts_add_up_to_their_country_and_countries_to_the_total(home):
         elif r[0].startswith("ct-acct"):
             groups[-1][1].append(r[1:])
     assert len(groups) == 3 and added([g for g, _ in groups]) == added([total])
-    assert [len(accounts) for _, accounts in groups] == [4, 1, 0]
-    for group, accounts in groups[:2]:
+    assert [len(accounts) for _, accounts in groups] == [4, 1, 1]                 # Kuwait has only a stopped one
+    for group, accounts in groups:
         assert added(accounts) == added([group])
 
 
