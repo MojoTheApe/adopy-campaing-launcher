@@ -629,6 +629,12 @@ def get_snapshot(account: str) -> Snapshot | None:
     return _snapshot_from(snap) if isinstance(snap, dict) else None
 
 
+def saved_accounts() -> list[str]:
+    """Имена аккаунтов, по которым на этой машине что-то сохранено."""
+    with _LOCK:
+        return list(_load_all())
+
+
 def get_attempt(account: str) -> dict | None:
     """Последняя неудачная попытка, если она новее снимка: `{state, at, error, code}`."""
     with _LOCK:

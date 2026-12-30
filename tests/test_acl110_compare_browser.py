@@ -118,7 +118,9 @@ def test_comparison_everywhere_is_readonly_and_both_modes_keep_primary_dates(bro
     p.route('**/*', route)
     try:
         p.goto('http://acl.test/?date_from=2026-10-08&date_to=2026-10-14&compare=prev#home')
-        expect(p.locator('#home-kpis .cmp-prev').first).to_be_visible()
+        # ACL-3554: the earlier-period numbers were on the My Goals tiles, which left Home.
+        expect(p.locator('#view-home #amap-slot')).to_be_visible()
+        expect(p.locator('#home-kpis')).to_have_count(0)
         assert p.evaluate("""() => { const period = document.querySelector('.period-pick').getBoundingClientRect(); const chip = document.querySelector('.cmp-chip').getBoundingClientRect(); const button = document.querySelector('.period-btn').getBoundingClientRect(); return chip.left >= period.left - 1 && chip.right <= period.right + 1 && chip.top >= button.bottom - 1; }""")
         ghost = p.locator('#view-home .cmp-only-country').filter(has_text='Mexico').first
         ghost.locator('summary').click()
