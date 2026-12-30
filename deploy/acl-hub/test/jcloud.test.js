@@ -1,91 +1,358 @@
+// ACL-3623: landing search over the direct JCloudFront API. The upstream is fake; expected answers come from the MCP reference.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import worker from "../src/index.js";
+import { JCloudApi, apiConfig } from "../src/jcloud_api.js";
+import { pruneJCloud, searchLandings, findStocks } from "../src/jcloud_search.js";
+import { parseJson } from "../src/jcloud_records.js";
 import { makeUserKey } from "../src/users.js";
+import { FakeD1 } from "./fake-d1.js";
 
-const env = { USER_KEY_SECRET: "fixture", JCLOUD_MCP_ENABLED: "1", JCLOUD_MCP_URL: "https://catalog.example/mcp",
-  JCLOUD_MCP_TOKEN: "server-only-test", DB: { prepare: () => ({ bind: email => ({
-    first: async () => ({ email, disabled: email.startsWith("disabled") }) }) }) } };
+const REFERENCE = JSON.parse(readFileSync(new URL("./jcloud-mcp-reference.json", import.meta.url), "utf8"));
+const MIGRATIONS = new URL("../migrations/", import.meta.url);
+const GROUPED = { page: 1, page_size: 20, group_by: "configuration" };
+const body = { tool: "search_landing_catalog", args: { query: "i_1_sa", kind: "variant", ...GROUPED } };
+let run = 0;
 
-async function search(body, email = "employee@example.org", config = env) {
-  const { key } = await makeUserKey(env, email, Math.floor(Date.now()/1000));
-  return worker.fetch(new Request("https://hub.example/v1/jcloud/search", { method: "POST",
-    headers: { authorization: "Bearer " + key }, body: JSON.stringify(body) }), config);
+/** A Hub with an empty database and its own service login, so that tests do not share a cached token. */
+function hub(extra = {}) {
+  const db = new FakeD1().applyMigrations(MIGRATIONS);
+  db.raw.prepare("INSERT INTO users (email, created_at, disabled) VALUES (?, 't', 0), (?, 't', 1)")
+    .run("employee@example.org", "disabled@example.org");
+  return { USER_KEY_SECRET: "fixture", JCLOUD_API_ENABLED: "1", JCLOUD_API_LOGIN: `service-login-${++run}`,
+    JCLOUD_API_PASSWORD: "server-only-password", DB: db, ...extra };
 }
-const body = { tool: "search_landing_catalog", args: { query: "i_1_sa", kind: "variant",
-  page: 1, page_size: 20, group_by: "configuration" } };
 
-test("reject disabled employees, arbitrary tools, oversized pages and unknown arguments", async () => {
-  assert.equal((await search(body, "disabled@example.org")).status, 401);
-  assert.equal((await search({ ...body, tool: "write" })).status, 400);
+async function search(env, payload, email = "employee@example.org") {
+  const { key } = await makeUserKey(env, email, Math.floor(Date.now() / 1000));
+  return worker.fetch(new Request("https://hub.example/v1/jcloud/search", { method: "POST",
+    headers: { authorization: "Bearer " + key }, body: JSON.stringify(payload) }), env);
+}
+
+const rowId = (text) => Number(/^\{"id":(\d+)/.exec(text)[1]);
+const landing = (id, path, extra = {}) => JSON.stringify({ id, title: `t${id}`, funnel_url: `https://a.example/${path}`,
+  funnel_template: "Layout", language: { iso1: "en" }, funnel_atts: ["form"], content: { private: "private override" },
+  stock_id_list: [1], funnels_status: { name: "Active" }, ...extra });
+
+/** A fake JCloudFront. `rows` are JSON texts; `hook(url, init)` may answer instead of it. */
+function upstream(t, { rows = [], moved = {}, gone = [], stocks = "[]", domains = [], loose = false, hook = () => null }) {
+  const state = { rows, urls: [], logins: 0, running: 0, peak: 0, token: "server-only-token-1" };
+  const text = (s, status = 200, headers = {}) => new Response(s, { status, headers });
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = new URL(input);
+    assert.equal(url.origin, "https://api.jcloudfront.com");
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.headers["user-agent"], "acl-hub");
+    assert.ok(init.signal instanceof AbortSignal);
+    state.urls.push(url.pathname + url.search);
+    state.peak = Math.max(state.peak, ++state.running);
+    try {
+      await new Promise((r) => setImmediate(r));
+      const special = await hook(url, init);
+      if (special) return special;
+      if (url.pathname === "/oauth/v2/token") {
+        state.logins++;
+        assert.equal(init.method, "POST");
+        assert.equal(JSON.parse(init.body).grant_type, "password");
+        return text(JSON.stringify({ access_token: state.token }));
+      }
+      assert.equal(init.method, undefined);
+      if (init.headers.authorization !== "Bearer " + state.token) return text("{}", 401);
+      const resource = url.pathname.replace("/api/v1/funnels/", ""), q = url.searchParams;
+      if (resource === "stocks") return text(`{"data":${stocks}}`);
+      if (resource === "domains") return text(JSON.stringify({ data: domains }));
+      if (resource !== "funnels") {
+        const id = Number(resource.split("/")[1]);
+        if (gone.includes(id)) return text("{}", 404);
+        const row = moved[id] ?? state.rows.find((r) => rowId(r) === id);
+        return text(`{"data":[${row ?? ""}]}`);
+      }
+      const like = (value, part) => value.toLowerCase().includes(part.toLowerCase());
+      const list = state.rows.map((raw) => ({ raw, row: JSON.parse(raw) })).filter(({ row }) =>
+        (!q.has("funnel_uri") || like(row.funnel_url, q.get("funnel_uri")))
+        && (!q.has("funnel_template") || row.funnel_template.slice(0, 2).toLowerCase() === q.get("funnel_template").slice(0, 2).toLowerCase())
+        && (loose || !q.has("stock_ids[]") || row.stock_id_list.some((s) => String(s) === q.get("stock_ids[]")))
+        && (!q.has("domain_ids[]") || row.funnel_url.includes("host-only"))).sort((a, b) => b.row.id - a.row.id);
+      assert.equal(q.get("size"), "50");
+      const from = (Number(q.get("page")) - 1) * 50;
+      return text(`{"data":[${list.slice(from, from + 50).map((r) => r.raw)}],"pagination":{"total":${list.length}}}`);
+    } finally { state.running--; }
+  });
+  return state;
+}
+
+/** Repeats a search until it is no longer pending, as the ACM client does. */
+async function finish(env, args, onStep = () => {}) {
+  for (let i = 0; i < 100; i++) {
+    const out = await searchLandings(env.DB, new JCloudApi(apiConfig(env)), args);
+    onStep(out);
+    if (out.state !== "pending") return out;
+  }
+  assert.fail("the search did not finish");
+}
+const code = (out) => [out.ok, out.error?.code, out.error?.retry_after_seconds];
+
+// ── parity with the MCP reference ──
+
+test("searches match the MCP reference, with an empty and with a warm cache", async (t) => {
+  upstream(t, REFERENCE);
+  const warm = hub();
+  for (const [args, expected] of REFERENCE.searches) {
+    for (const env of [hub(), warm]) {
+      const { snapshot_id: id, catalog_as_of: asOf, ...actual } = await finish(env, args);
+      assert.deepEqual(actual, expected, JSON.stringify(args));
+      if (actual.ok) { assert.match(id, /^[a-f0-9]{32}$/); assert.ok(Date.parse(asOf)); }
+    }
+  }
+});
+
+test("stock searches match the MCP reference", async (t) => {
+  upstream(t, REFERENCE);
+  for (const [query, expected] of REFERENCE.stockSearches) {
+    assert.deepEqual(await findStocks(new JCloudApi(apiConfig(hub())), query), expected, query);
+  }
+});
+
+// ── Hub contract ──
+
+test("reject disabled employees, arbitrary tools, oversized pages and unknown arguments", async (t) => {
+  const state = upstream(t, {});
+  const env = hub();
+  assert.equal((await search(env, body, "disabled@example.org")).status, 401);
+  assert.equal((await search(env, { ...body, tool: "write" })).status, 400);
   for (const extra of [{ page_size: 90 }, { url: "evil" }, { stock_ids: [-1] }])
-    assert.equal((await search({ ...body, args: { ...body.args, ...extra } })).status, 400);
-  assert.equal((await search(body, undefined, { ...env, JCLOUD_MCP_TOKEN: "" })).status, 503);
+    assert.equal((await search(env, { ...body, args: { ...body.args, ...extra } })).status, 400);
+  assert.equal((await worker.fetch(new Request("https://hub.example/v1/jcloud/search", { method: "POST" }), env)).status, 401);
+  assert.equal((await search(env, { padding: "a".repeat(8193) })).status, 413);
+  assert.equal(state.urls.length, 0);
 });
 
-test("initialize, SSE, safe projection, close", async t => {
-  const calls = [];
-  t.mock.method(globalThis, "fetch", async (url, opts) => {
-    assert.equal(url, env.JCLOUD_MCP_URL);
-    assert.equal(opts.headers.get("authorization"), "Bearer " + env.JCLOUD_MCP_TOKEN);
-    assert.equal(opts.redirect, "error");
-    if (opts.method === "DELETE") { calls.push("close"); return new Response(null); }
-    const msg = JSON.parse(opts.body);
-    calls.push(msg.method);
-    if (msg.id === 1) return Response.json({ id: 1, result: { protocolVersion: "2025-06-18" } },
-      { headers: { "mcp-session-id": "sid" } });
-    assert.equal(opts.headers.get("mcp-session-id"), "sid");
-    if (!msg.id) return new Response(null, { status: 202 });
-    assert.deepEqual(msg.params.arguments, body.args);
-    const result = { structuredContent: { items: [{ id: 42, private: env.JCLOUD_MCP_TOKEN }] } };
-    return new Response("data: " + JSON.stringify({ id: 2, result }) + "\r\n\r\n",
-      { headers: { "content-type": "text/event-stream" } });
-  });
-  const response = await search(body);
-  assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).items, [{ representative: { id: 42 }, configuration: {} }]);
-  assert.deepEqual(calls, ["initialize", "notifications/initialized", "tools/call", "close"]);
-});
-
-test("reject missing session and oversized request", async () => {
-  const anonymous = new Request("https://hub.example/v1/jcloud/search", { method: "POST" });
-  assert.equal((await worker.fetch(anonymous, env)).status, 401);
-  assert.equal((await search({ padding: "a".repeat(8193) })).status, 413);
-});
-
-test("stocks only expose names and IDs, upstream errors are private", async t => {
-  const query = { tool: "find_stocks", args: { query: "abc" } };
-  const mock = t.mock.method(globalThis, "fetch", async (_, opts) => {
-    const { id } = JSON.parse(opts.body);
-    if (id === 1) return Response.json({ id, result: { protocolVersion: "2025-06-18" } });
-    if (!id) return new Response(null, { status: 202 });
-    return Response.json({ id, result: { structuredContent: { stocks: [
-      { name: "abc", id: 7, extra: env.JCLOUD_MCP_TOKEN }] } } });
-  });
-  assert.deepEqual((await (await search(query)).json()).stocks, [{ name: "abc", id: 7 }]);
-  mock.mock.mockImplementation(async () => new Response(env.JCLOUD_MCP_TOKEN, { status: 401 }));
-  const failed = await search(query);
-  assert.equal(failed.status, 502);
-  assert.deepEqual(await failed.json(), { error: "upstream" });
-});
-
-test("inactive or unsafe configuration makes no upstream request", async t => {
-  const fetchMock = t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected network"));
-  for (const config of [{ JCLOUD_MCP_ENABLED: "0" }, { JCLOUD_MCP_TOKEN: " " },
-    { JCLOUD_MCP_URL: "http://catalog.example/mcp" }, { JCLOUD_MCP_URL: "https://catalog.example/mcp?key=abc" }]) {
-    const response = await search(body, undefined, { ...env, ...config });
+test("inactive or unsafe configuration makes no upstream request; MCP settings are ignored", async (t) => {
+  const state = upstream(t, {});
+  for (const config of [{ JCLOUD_API_ENABLED: "0" }, { JCLOUD_API_PASSWORD: " " }, { JCLOUD_API_LOGIN: "" },
+    { JCLOUD_API_ORIGIN: "http://api.example" }, { JCLOUD_API_ORIGIN: "https://api.example/?key=abc" },
+    { JCLOUD_API_ENABLED: "", JCLOUD_MCP_ENABLED: "1", JCLOUD_MCP_URL: "https://catalog.example/mcp", JCLOUD_MCP_TOKEN: "x" }]) {
+    const response = await search(hub(config), body);
     assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "unconfigured" });
     assert.equal(response.headers.get("cache-control"), "no-store");
   }
-  assert.equal(fetchMock.mock.callCount(), 0);
+  assert.equal(state.urls.length, 0);
 });
 
-test("upstream timeout returns a fixed error", async t => {
-  t.mock.method(globalThis, "fetch", async (_, opts) => {
-    assert.ok(opts.signal instanceof AbortSignal);
-    throw new DOMException("private upstream detail", "TimeoutError");
-  });
-  const response = await search(body);
+test("the route projects groups and stocks; content and credentials stay in the Hub", async (t) => {
+  const env = hub();
+  upstream(t, { rows: [landing(7, "x_i_1_sa"), landing(6, "i_1_sa_y")], stocks: '[{"id":7,"name":"abc","extra":"private"}]' });
+  const response = await search(env, body);
+  assert.equal(response.status, 200);
+  const out = await response.json();
+  assert.deepEqual([out.state, out.total, out.matching_landings, out.has_more, out.complete], ["ready", 1, 2, false, true]);
+  const [{ representative, count, configuration }] = out.items;
+  assert.deepEqual([representative.id, representative.url, count, Object.keys(configuration)],
+    [7, "https://a.example/x_i_1_sa", 2, ["id"]]);
+  assert.equal("stock_ids" in representative, false);
+  assert.deepEqual(await (await search(env, { tool: "find_stocks", args: { query: "abc" } })).json(),
+    { ok: true, matches: 1, stocks: [{ id: 7, name: "abc" }] });
+  const stored = ["jcloud_catalogs", "jcloud_catalog_pages", "jcloud_cards"]
+    .map((table) => JSON.stringify(env.DB.raw.prepare(`SELECT * FROM ${table}`).all())).join();
+  assert.match(stored, /x_i_1_sa/);
+  for (const secret of ["private override", "server-only", env.JCLOUD_API_LOGIN]) {
+    assert.ok(!stored.includes(secret) && !JSON.stringify(out).includes(secret));
+  }
+});
+
+test("an answer that would contain a credential is refused", async (t) => {
+  for (const title of ["server-only-password", "server-only-token-1"]) {
+    upstream(t, { rows: [landing(7, "i_1_sa", { title })] });
+    const response = await search(hub(), body);
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: "upstream" });
+  }
+});
+
+// ── upstream access ──
+
+test("an expired token is renewed once; a rejected login is reported without details", async (t) => {
+  const env = hub(), logged = [];
+  t.mock.method(console, "error", (...a) => logged.push(a.join(" ")));
+  const state = upstream(t, { rows: [landing(7, "i_1_sa")] });
+  assert.equal((await finish(env, body.args)).total, 1);
+  state.token = "server-only-token-2";
+  assert.equal((await finish(env, { ...body.args, query: "i_1_s" })).state, "ready");
+  assert.equal(state.logins, 2);
+  upstream(t, { hook: () => new Response('{"error":"invalid_grant server-only-password"}', { status: 400 }) });
+  assert.deepEqual(code(await finish(hub(), body.args)), [false, "upstream_error", 30]);
+  assert.deepEqual(logged, ["jcloud: service login failed (HTTP 400)"]);
+  const env2 = hub();
+  const refused = upstream(t, { hook: () => new Response("{}", { status: 401 }) });
+  for (let i = 0; i < 3; i++) assert.deepEqual(await findStocks(new JCloudApi(apiConfig(env2)), "abc"), { ok: false, error: {} });
+  assert.equal(refused.urls.length, 1);   // a wrong password is not sent again at once
+});
+
+test("a token that is always rejected does not loop", async (t) => {
+  const state = upstream(t, { hook: (url) => (url.pathname.startsWith("/oauth") ? null : new Response("{}", { status: 401 })) });
+  assert.deepEqual(code(await finish(hub(), body.args)), [false, "upstream_error", 30]);
+  assert.equal(state.urls.length, 4);
+});
+
+test("429, redirects, timeouts and malformed answers are errors with a pause, cached for that pause", async (t) => {
+  const answers = [[() => new Response("", { status: 429, headers: { "retry-after": "90" } }), 90],
+    [() => new Response("", { status: 429 }), 30],
+    [() => new Response(null, { status: 302, headers: { location: "https://evil.example" } }), 30],
+    [() => { throw new DOMException("private detail", "TimeoutError"); }, 30], [() => new Response("<html>"), 30],
+    [() => new Response("[]"), 30], [() => new Response(`"${"a".repeat(1048577)}"`), 30]];
+  for (const [answer, pause] of answers) {
+    const env = hub();
+    const state = upstream(t, { hook: (url) => (url.pathname.startsWith("/oauth") ? null : answer()) });
+    assert.deepEqual(code(await finish(env, body.args)), [false, "upstream_error", pause]);
+    const calls = state.urls.length;
+    assert.deepEqual(code(await finish(env, body.args)), [false, "upstream_error", pause]);
+    assert.equal(state.urls.length, calls);
+  }
+});
+
+test("a request that runs out of time answers 504", async (t) => {
+  let now = Date.now();
+  const start = now;
+  t.mock.method(Date, "now", () => now);
+  const env = hub();
+  upstream(t, { hook: (url) => { if (url.pathname.startsWith("/oauth")) now = start + 22001; return null; } });
+  const response = await search(env, body);
   assert.equal(response.status, 504);
   assert.deepEqual(await response.json(), { error: "timeout" });
+});
+
+// ── large and changing catalogs ──
+
+test("a large search continues over several requests within its limits", async (t) => {
+  const env = hub();
+  const rows = Array.from({ length: 2130 }, (_, i) => landing(i + 1, `p${i}_i_1_sa`, { content: { v: i % 23 },
+    funnel_template: i < 130 ? "Layout" : "Bulk" }));
+  const state = upstream(t, { rows });
+  const args = { stock_ids: [1], ...GROUPED };
+  let seen = 0;
+  const stages = [];
+  const out = await finish(env, args, (step) => {
+    assert.ok(state.urls.length - seen <= 40, `${state.urls.length - seen} calls in one request`);
+    seen = state.urls.length;
+    stages.push(step.stage ?? step.state);
+    if (step.state === "pending") assert.deepEqual([step.retry_after_seconds, "items" in step], [3, false]);
+  });
+  assert.deepEqual([out.total, out.matching_landings, out.complete, out.has_more], [46, 2130, true, true]);
+  assert.deepEqual([...new Set(stages)], ["catalog", "configurations", "ready"]);
+  assert.equal(new Set(state.urls).size, state.urls.length);   // nothing is read twice
+  assert.ok(state.peak <= 4);
+  const second = await finish(env, { ...args, page: 3, snapshot_id: out.snapshot_id });
+  assert.deepEqual([second.items.length, second.snapshot_id, state.urls.length], [6, out.snapshot_id, seen]);
+});
+
+test("no new upstream work starts after the time budget", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const env = hub();
+  const state = upstream(t, { rows: Array.from({ length: 90 }, (_, i) => landing(i + 1, `p${i}_i_1_sa`)),
+    hook: (url) => { if (url.pathname.includes("funnels/funnels/")) now += 2000; return null; } });
+  assert.equal((await searchLandings(env.DB, new JCloudApi(apiConfig(env)), body.args)).state, "pending");
+  assert.ok(state.urls.length < 12);
+  assert.equal((await finish(env, body.args)).matching_landings, 90);
+});
+
+test("two requests for one search do not repeat the work", async (t) => {
+  const env = hub();
+  const state = upstream(t, { rows: Array.from({ length: 80 }, (_, i) => landing(i + 1, `p${i}_i_1_sa`)) });
+  const once = () => searchLandings(env.DB, new JCloudApi(apiConfig(env)), body.args);
+  const both = await Promise.all([once(), once()]);
+  assert.ok(both.every((o) => o.state === "pending"));
+  await finish(env, body.args);
+  const reads = state.urls.filter((u) => !u.startsWith("/oauth"));
+  assert.equal(new Set(reads).size, reads.length);
+});
+
+test("a changed configuration invalidates the snapshot", async (t) => {
+  const env = hub();
+  const state = upstream(t, { rows: [landing(2, "b_i_1_sa"), landing(1, "a_i_1_sa")] });
+  const first = await finish(env, body.args);
+  assert.equal(first.total, 1);
+  assert.equal((await finish(env, { ...body.args, snapshot_id: first.snapshot_id })).ok, true);
+  state.rows = [landing(2, "b_i_1_sa", { autoplay_video: true }), landing(1, "a_i_1_sa")];
+  // The card expires while its catalog is still valid: only the grouping changes.
+  env.DB.raw.prepare("UPDATE jcloud_cards SET expires_at = 0").run();
+  assert.deepEqual(code(await finish(env, { ...body.args, page: 2, snapshot_id: first.snapshot_id })), [false, "snapshot_changed", null]);
+  assert.equal((await finish(env, body.args)).total, 2);
+});
+
+test("an incomplete or changing list is never shown as a result", async (t) => {
+  const page = (rows, total) => new Response(`{"data":[${rows}],"pagination":{"total":${total}}}`);
+  const many = Array.from({ length: 50 }, (_, i) => landing(i + 1, "i_1_sa"));
+  const cases = [["upstream_incomplete", () => page([landing(1, "i_1_sa")], '"1"')], ["upstream_incomplete", () => page([], 3)],
+    ["upstream_incomplete", () => page([landing(1, "i_1_sa"), landing(1, "i_1_sa")], 2)],
+    ["upstream_incomplete", () => page([landing(1, "i_1_sa"), '{"id":"2"}'], 2)],
+    ["upstream_incomplete", () => page(many, 100)],
+    ["catalog_changed", (n) => page(n === "1" ? many : many.slice(1), n === "1" ? 99 : 98)],
+    ["catalog_changed", (n) => page(n === "1" ? many : [], 99)], ["query_too_broad", () => page(many, 20001)]];
+  for (const [expected, answer] of cases) {
+    upstream(t, { hook: (url) => (url.pathname.endsWith("/funnels") ? answer(url.searchParams.get("page")) : null) });
+    assert.deepEqual(code(await finish(hub(), body.args)), [false, expected, expected === "query_too_broad" ? null : 30]);
+  }
+});
+
+test("an ID repeated across pages is counted once", async (t) => {
+  const rows = Array.from({ length: 60 }, (_, i) => landing(60 - i, `p${i}_i_1_sa`));
+  upstream(t, { rows, hook: (url) => (!url.pathname.endsWith("/funnels") ? null : new Response(`{"data":[${
+    url.searchParams.get("page") === "1" ? rows.slice(0, 50) : rows.slice(49)}],"pagination":{"total":60}}`)) });
+  const out = await finish(hub(), body.args);
+  assert.deepEqual([out.matching_landings, out.complete], [60, true]);
+});
+
+test("a slow list is not started again while it makes progress", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const state = upstream(t, { rows: [landing(4001, "p"), ...Array.from({ length: 4000 }, (_, i) => landing(i + 1, `p${i}`))],
+    hook: (url) => { if (url.pathname.endsWith("/funnels")) now += 6000; return null; } });
+  const out = await finish(hub(), { query: "https://a.example/p", kind: "url", page: 1, page_size: 1 });
+  assert.equal(out.total, 1);
+  const lists = state.urls.filter((u) => u.includes("/funnels?"));
+  assert.equal(new Set(lists).size, lists.length);
+});
+
+test("the asset is checked again on the returned records", async (t) => {
+  upstream(t, { loose: true, rows: [landing(2, "b_i_1_sa", { stock_id_list: [9] }), landing(1, "a_i_1_sa")] });
+  assert.deepEqual((await finish(hub(), { ...body.args, stock_ids: [1] })).items.map((g) => g.representative.id), [1]);
+});
+
+test("more than 2500 configurations are refused before any card is read", async (t) => {
+  const state = upstream(t, { rows: Array.from({ length: 2501 }, (_, i) => landing(i + 1, `p${i}_i_1_sa`)) });
+  assert.deepEqual(code(await finish(hub(), body.args)), [false, "query_too_broad", null]);
+  assert.ok(!state.urls.some((u) => u.includes("/funnels/funnels/")));
+});
+
+test("one unreadable card fails the search, a removed card is counted", async (t) => {
+  const rows = [landing(3, "c_i_1_sa"), landing(2, "b_i_1_sa"), landing(1, "a_i_1_sa")];
+  upstream(t, { rows, hook: (url) => (url.pathname.endsWith("/2") ? new Response("", { status: 500 }) : null) });
+  assert.deepEqual(code(await finish(hub(), body.args)), [false, "upstream_error", 30]);
+  upstream(t, { rows, gone: [2] });
+  const out = await finish(hub(), body.args);
+  assert.deepEqual([out.complete, out.unclassified_count, out.matching_landings], [false, 1, 2]);
+});
+
+test("the schedule removes expired results only", async (t) => {
+  const env = hub();
+  upstream(t, { rows: [landing(1, "i_1_sa")] });
+  await finish(env, body.args);
+  const count = () => ["jcloud_catalogs", "jcloud_catalog_pages", "jcloud_cards"]
+    .map((table) => env.DB.raw.prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
+  await pruneJCloud(env, Date.now());
+  assert.deepEqual(count(), [1, 1, 1]);
+  await pruneJCloud(env, Date.now() + 1_800_001);
+  assert.deepEqual(count(), [0, 0, 0]);
+  env.DB.raw.prepare("INSERT INTO jcloud_catalogs (scope, snapshot_id, expires_at, lease_until) VALUES ('s', '', 0, ?)").run(Date.now() + 30_000);
+  await pruneJCloud(env, Date.now());
+  assert.deepEqual(count(), [1, 0, 0]);   // a running read keeps its lease
+});
+
+test("only integer literals become JS numbers", () => {
+  assert.deepEqual(parseJson("[1,-0,2]"), [1, 0, 2]);
+  assert.equal(typeof parseJson("1.0"), "object");
+  assert.equal(typeof parseJson("9007199254740993"), "object");
 });
