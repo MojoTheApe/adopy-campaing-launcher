@@ -36,7 +36,7 @@ TOKEN = "slot-token-for-tests"
 LEAD, BUYER, MATE, OTHER_LEAD, ADMIN = (f"{n}@example.test" for n in ("lead", "buyer", "mate", "otherlead", "admin"))
 ROLES = {LEAD: "team_lead", BUYER: "buyer", MATE: "buyer", OTHER_LEAD: "team_lead", ADMIN: "admin"}
 KEYS = {email: f"key-{i}-secretvalue" for i, email in enumerate(ROLES)}
-PROFILE = "11111111-2222-3333-4444-555555555555"
+PROFILE = "550e8400-e29b-41d4-a716-446655440000"
 ACT = "1234567890"
 SECRET_PATH = r"C:\secret\machine\folder"
 
@@ -51,7 +51,7 @@ def row(owner: str, name: str, *, act: str = ACT, profile: str = PROFILE) -> dic
 
 
 BUYER_ROW = row(BUYER, "Demo One")
-MATE_ROW = row(MATE, "Demo Two", act="222", profile="22222222-2222-3333-4444-555555555555")
+MATE_ROW = row(MATE, "Demo Two", act="222", profile="6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 LEAD_ROW = row(LEAD, "Demo Lead", act="333")
 
 
