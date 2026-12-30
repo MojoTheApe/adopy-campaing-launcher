@@ -264,6 +264,29 @@ test("after a 429 on any call nobody calls JCloudFront until the pause ends; cac
   }
 });
 
+test("calls already admitted do not leave after a parallel call got a 429", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const env = hub();
+  const state = upstream(t, { hook: (url) => (url.pathname.includes("/funnels/funnels/") ? new Response("", { status: 429 }) : null) });
+  const client = api(env);
+  await client.get("stocks");   // signs in
+  // D1 admits all four parallel calls, but only the first one hears back before the 429.
+  const prepare = env.DB.prepare.bind(env.DB);
+  let admitted = 0;
+  env.DB.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (!/SELECT \?1, 1/.test(sql)) return statement;
+    return { bind: (...args) => ({ run: async () => {
+      const result = await statement.bind(...args).run();
+      if (++admitted > 1) while (!client.refusal) await new Promise((r) => setImmediate(r));
+      return result;
+    } }) };
+  };
+  const before = state.urls.length;
+  await client.each([1, 2, 3, 4], (id) => client.get(`funnels/${id}`));
+  assert.deepEqual([admitted, state.urls.length - before], [4, 1]);
+});
+
 test("a pause in the middle of a large search keeps what was read", async (t) => {
   t.mock.method(console, "error", () => {});
   let now = Date.now(), limited = "";
