@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -40,10 +41,17 @@ def _file(path: str | Path | None) -> Path:
 
 
 @contextmanager
-def _transaction(path: str | Path | None = None):
-    with _lock:
-        with machine_file_lock(_file(path).with_suffix(".lock")):
+def _transaction(path: str | Path | None = None, wait_s: float | None = None):
+    """wait_s — сколько всего ждать замка (TimeoutError); по умолчанию — предел `machine_file_lock`."""
+    started = time.monotonic()
+    if not _lock.acquire(timeout=-1 if wait_s is None else wait_s):
+        raise TimeoutError("The notes file is busy")
+    try:
+        left = None if wait_s is None else max(0.0, wait_s - (time.monotonic() - started))
+        with machine_file_lock(_file(path).with_suffix(".lock"), left):
             yield
+    finally:
+        _lock.release()
 
 
 class NoteChanged(Exception):
@@ -64,12 +72,24 @@ def _lines(text: str) -> str:
     return text if text.strip() else ""
 
 
-def key_for(items: dict[str, str], label: str, same) -> str:
-    """Под каким ключом уже лежит заметка аккаунта: своя подпись, иначе другое имя того же аккаунта."""
-    if label in items:
-        return label
-    wanted = same(label)
-    return next((k for k in sorted(items) if same(k) == wanted), label)
+def _joined(texts) -> str:
+    return "\n".join(dict.fromkeys(texts))
+
+
+class ByAccount(dict):
+    """ACL-3634: заметки, где `get(подпись)` находит и записанное под другим именем того же аккаунта
+    (`same` — `operational_auth.note_identity`). Две такие заметки показываются вместе, а не прячутся."""
+
+    def __init__(self, items: dict[str, str], same):
+        super().__init__(items)
+        self._same = same
+        found: dict[object, list[str]] = {}
+        for key in sorted(items):
+            found.setdefault(same(key), []).append(items[key])
+        self._found = {key: _joined(texts) for key, texts in found.items()}
+
+    def get(self, label, default=None):
+        return self._found.get(self._same(label), default)
 
 
 def country_key(name: str) -> str:
@@ -191,7 +211,7 @@ def get(account: str) -> str:
 
 def set_note(account: str, text: str, kind: str = "account", if_empty: bool = False,
              report: dict | None = None, *, was: str | None = None, path: str | Path | None = None,
-             same=None) -> dict[str, str]:
+             same=None, wait_s: float | None = None) -> dict[str, str]:
     """Сохранить заметку; пустой текст удаляет её. Отдаёт заметки того же вида.
 
     kind: "account" или "country" (страна — по каноническому ключу). Подпись —
@@ -202,8 +222,9 @@ def set_note(account: str, text: str, kind: str = "account", if_empty: bool = Fa
     длиннее потолка или неизвестный вид. report — см. _load_strict: если
     испорченный файл отложен, в нём окажется `set_aside` (путь копии).
     ACL-3634: was — текст, который видел пишущий; записано другое — NoteOutdated
-    и ничего не меняется. path — чужой файл вместо своего. same — ключ «тот же
-    аккаунт»: имеющаяся заметка под другим именем того же аккаунта правится на месте.
+    и ничего не меняется. path — чужой файл вместо своего. same — чья это заметка
+    (см. ByAccount): заметки под другими именами того же аккаунта — она же, и запись с
+    `was` оставляет одну; без `was` пишущий их не видел, они остаются. wait_s — см. _transaction.
     """
     if kind not in ("account", "country"):
         raise ValueError("unknown note kind")
@@ -213,15 +234,17 @@ def set_note(account: str, text: str, kind: str = "account", if_empty: bool = Fa
     if len(text) > MAX_NOTE_LEN:
         raise ValueError(f"note is longer than {MAX_NOTE_LEN} characters")
     key = country_key(label) if kind == "country" else label
-    with _transaction(path):
+    with _transaction(path, wait_s):
         notes, countries = _load_strict(report, path)
         target = notes if kind == "account" else countries
-        if same is not None:
-            key = key_for(target, key, same)
-        if was is not None and _lines(target.get(key, "")) != _lines(was):
-            raise NoteOutdated(key, target.get(key, ""))
-        if if_empty and target.get(key, "").strip():
+        now = target.get(key, "") if same is None else ByAccount(target, same).get(key, "")
+        if was is not None and _lines(now) != _lines(was):
+            raise NoteOutdated(key, now)
+        if if_empty and now.strip():
             raise NoteChanged(key)
+        if same is not None and was is not None:
+            for other in [k for k in target if k != key and same(k) == same(key)]:
+                del target[other]
         if text.strip():
             target[key] = text
         else:

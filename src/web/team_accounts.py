@@ -14,7 +14,8 @@ log = logging.getLogger(__name__)
 DESKTOP_MESSAGE = "Team data is available on the website."
 UNAVAILABLE_MESSAGE = "Team accounts could not be loaded. Try again."
 KEY_HEADER = "x-acl-user-key"
-#: Шлюз сам ждёт Hub до 10 секунд.
+NOTE_UNKNOWN_MESSAGE = "It is not known whether the note was saved. Refresh the page before you write it again."
+#: Шлюз сам ждёт Hub до 10 секунд и файл заметок до 5.
 TIMEOUT_S = 20.0
 
 
@@ -38,7 +39,7 @@ def call(path: str, body: dict) -> tuple[int, dict]:
                                          timeout=TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 - шлюз недоступен или клиента нет
         log.warning("Team data: the gateway did not answer (%s)", type(exc).__name__)
-        return 503, {"ok": False, "error": UNAVAILABLE_MESSAGE}
+        return 503, {"ok": False, "error": NOTE_UNKNOWN_MESSAGE if path == "/team/note" else UNAVAILABLE_MESSAGE}
     # Ответ самих маршрутов несёт `ok`; отказ охраны входа (старый токен) — нет.
     if not isinstance(data, dict) or "ok" not in data:
         return 503, {"ok": False, "error": UNAVAILABLE_MESSAGE}

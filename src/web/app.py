@@ -1115,7 +1115,7 @@ def _build_account_map_view(
         "splits": splits,
         # ACL-1620: заметки менеджера по подписи аккаунта; читаются при каждой
         # сборке карты, поэтому переживают обновление отчёта и htmx-перерисовку.
-        "notes": _account_notes.load(),
+        "notes": _own_notes(allowed),
         "country_notes": _account_notes.load_countries(),
         "fallback": fallback,
         "date_from": date_from,
@@ -7175,6 +7175,16 @@ async def web_operational_assignment(request: Request) -> JSONResponse:
     return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def _own_notes(allowed) -> dict[str, str]:
+    """Заметки для строк Home: и записанные тимлидом под именем аккаунта в Hub (ACL-3634). Desktop — ровно по подписи."""
+    notes = _account_notes.load()
+    own = getattr(allowed, "own", None)
+    if own is None:
+        return notes
+    mine = _opauth.Names({k: v for k, v in allowed.items() if k in own}, own)
+    return _account_notes.ByAccount(notes, _opauth.note_identity(mine))
+
+
 @app.get("/api/account-notes")
 def api_account_notes_get() -> JSONResponse:
     """Все заметки менеджера: аккаунты и страны (ACL-1620, ACL-1633)."""
@@ -7212,12 +7222,15 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
     was = body.get("was")
     if was is not None and not isinstance(was, str):
         return JSONResponse({"ok": False, "error": "was must be a string"}, status_code=400)
+    same = None
     if kind == "account":
-        await _opauth.require_visible(label)
+        scope = await _opauth.require_visible(label)
+        if scope is not None:
+            same = _opauth.note_identity(_opauth.own_accounts(scope["accounts"], scope["actor"]["email"]))
     aside: dict = {}
     try:
         notes = _account_notes.set_note(label, text, kind, if_empty=body.get("if_empty") is True, report=aside,
-                                        was=was)
+                                        was=was, same=same)
     except _account_notes.NoteOutdated as exc:
         return JSONResponse({"ok": False, "error": "The note changed meanwhile", "text": exc.current},
                             status_code=409)

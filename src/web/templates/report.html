@@ -18154,12 +18154,17 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     c.original = now;
     if (cur !== c) return;
     c.conflict = true;
-    state('This note was changed. Enter saves yours, Esc keeps this: ' + (now ? (now.length > 80 ? now.slice(0, 80) + '\u2026' : now) : '(empty)'), true);
+    conflict('This note was changed.');
+  }
+  function conflict(first) {
+    var now = cur.original;
+    state(first + ' Enter saves yours, Esc keeps this: ' + (now ? (now.length > 80 ? now.slice(0, 80) + '\u2026' : now) : '(empty)'), true);
     pop.querySelector('.amap-note-state').title = now;
   }
 
   function open(el) {
-    if (saving || (cur && cur.conflict)) return; // пока сохранение в пути, открывать нельзя: покажет старый текст
+    if (saving) return; // пока сохранение в пути, открывать нельзя: покажет старый текст
+    if (cur && cur.conflict) { conflict('Finish this note first.'); pop.querySelector('textarea').focus(); return; }
     if (!pop) build();
     if (cur) close();
     clearTimeout(hideTimer);

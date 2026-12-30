@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 from src.analysis_agent import campaign_inventory as inventory
 from src.analysis_agent.account_refresh_machine import binding_values
 from src.web import account_notes
-from src.web.operational_auth import account_key
+from src.web.operational_auth import note_identity, own_accounts
 from src.web.team_accounts import KEY_HEADER
 from src.web_gateway.children import multi_node, user_dir
 from src.web_gateway.config import GatewayConfig
@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 INVENTORY_FILE = "campaign_inventory.json"
 NOTES_FILE = "account_notes.json"
 HUB_TIMEOUT_S = 10.0
+NOTE_WAIT_S = 5.0         # вместе с Hub меньше, чем ждёт ребёнок: отказ не должен означать запись позже
 ROLES = frozenset({"admin", "team_lead", "buyer"})
 
 SIGN_IN = "Sign in to your authorized Web workspace."
@@ -117,8 +118,10 @@ def _row(allowed: list[tuple[dict, bool]], ref: Any) -> tuple[dict, bool]:
 class _Owners:
     """Файлы владельцев на один запрос: каждый разбирается один раз. Чтение ничего не создаёт."""
 
-    def __init__(self, cfg: GatewayConfig):
+    def __init__(self, cfg: GatewayConfig, allowed: list[tuple[dict, bool]]):
         self.cfg = cfg
+        self._rows = [row for row, _ in allowed]
+        self._same: dict[str, Callable] = {}
         self._records: dict[str, dict] = {}
         self._notes: dict[str, dict] = {}
 
@@ -127,11 +130,17 @@ class _Owners:
             self._records[email] = inventory.read_records(user_dir(self.cfg, email) / INVENTORY_FILE)
         return self._records[email]
 
+    def same(self, email: str) -> Callable:
+        """Какой это аккаунт владельца: то же правило, что у его собственной страницы."""
+        if email not in self._same:
+            self._same[email] = note_identity(own_accounts(self._rows, email))
+        return self._same[email]
+
     def note(self, email: str, account: str) -> str:
         if email not in self._notes:
-            self._notes[email] = account_notes.load(user_dir(self.cfg, email) / NOTES_FILE)
-        items = self._notes[email]
-        return items.get(account_notes.key_for(items, account, account_key), "")
+            self._notes[email] = account_notes.ByAccount(
+                account_notes.load(user_dir(self.cfg, email) / NOTES_FILE), self.same(email))
+        return self._notes[email].get(account, "")
 
 
 def _binding(row: dict) -> str:
@@ -143,13 +152,13 @@ def _binding(row: dict) -> str:
         return ""
 
 
-def _saved(records: dict, row: dict) -> tuple[inventory.Snapshot | None, dict | None]:
+def _saved(owners: _Owners, row: dict) -> tuple[inventory.Snapshot | None, dict | None]:
     """Снимок и последняя неудачная попытка этой привязки. Другая привязка — «не читали»."""
-    name = _text(row["account_name"])
-    key, current = account_key(name), _binding(row)
+    name, records, same = _text(row["account_name"]), owners.records(row["user_email"]), owners.same(row["user_email"])
+    current = _binding(row)
     for label in sorted(records, key=lambda k: (k != name, k)):
         rec = records[label]
-        if not isinstance(rec, dict) or (label != name and account_key(label) != key):
+        if not isinstance(rec, dict) or (label != name and same(label) != same(name)):
             continue
         expected = rec.get("machine_binding")
         if expected is not None and expected != current:
@@ -176,7 +185,7 @@ def _saved_at(snap: inventory.Snapshot | None) -> str | None:
 
 
 def _summary(row: dict, own: bool, owners: _Owners) -> dict:
-    snap, attempt = _saved(owners.records(row["user_email"]), row)
+    snap, attempt = _saved(owners, row)
     saved_at = _saved_at(snap)
     failed = None
     if attempt and (not saved_at or str(attempt.get("at_utc") or "") > saved_at):
@@ -191,14 +200,14 @@ def _summary(row: dict, own: bool, owners: _Owners) -> dict:
 
 
 def accounts(cfg: GatewayConfig, allowed: list, body: dict) -> dict:
-    owners = _Owners(cfg)
+    owners = _Owners(cfg, allowed)
     return {"ok": True, "accounts": [_summary(row, own, owners) for row, own in allowed
                                      if _text(row["account_name"])]}
 
 
 def one_inventory(cfg: GatewayConfig, allowed: list, body: dict) -> dict:
     row, own = _row(allowed, body.get("assignment_ref"))
-    snap, _ = _saved(_Owners(cfg).records(row["user_email"]), row)
+    snap, _ = _saved(_Owners(cfg, allowed), row)
     data = None
     if snap is not None:
         data = snap.to_dict()
@@ -212,7 +221,7 @@ def save_note(cfg: GatewayConfig, allowed: list, body: dict) -> dict:
     text, was = body.get("text"), body.get("was")
     if not isinstance(text, str) or not isinstance(was, str):
         raise Refused(400, "text and was must be strings")
-    name = _text(row["account_name"])
+    name, same = _text(row["account_name"]), _Owners(cfg, allowed).same(row["user_email"])
     path = user_dir(cfg, row["user_email"]) / NOTES_FILE
     saved = {"ok": True, "assignment_ref": row["assignment_ref"], "note": ""}
     if not text.strip() and not was.strip() and not path.exists():
@@ -221,7 +230,8 @@ def save_note(cfg: GatewayConfig, allowed: list, body: dict) -> dict:
     try:
         if was.strip() and not path.exists():
             raise account_notes.NoteOutdated(name, "")
-        items = account_notes.set_note(name, text, was=was, path=path, same=account_key, report=report)
+        items = account_notes.set_note(name, text, was=was, path=path, same=same, report=report,
+                                       wait_s=NOTE_WAIT_S)
     except account_notes.NoteOutdated as exc:
         return {"ok": False, "error": "The note changed meanwhile", "note": exc.current}
     except ValueError as exc:
@@ -229,7 +239,7 @@ def save_note(cfg: GatewayConfig, allowed: list, body: dict) -> dict:
     except OSError as exc:
         log.warning("Team data: a note was not saved (%s)", type(exc).__name__)
         raise Refused(500, NOT_SAVED) from None
-    saved["note"] = items.get(account_notes.key_for(items, name, account_key), "")
+    saved["note"] = items.get(name, "")
     if report.get("set_aside"):
         saved["warning"] = "The notes file was damaged; a copy was kept."
     return saved

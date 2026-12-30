@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import socket
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -372,7 +373,98 @@ def test_the_team_note_edits_the_existing_note_of_the_same_account(cfg, client):
     folder = seed(cfg, BUYER, "demo one", note="old")
     code, _ = call(client, "/team/note", LEAD,
                    {"assignment_ref": BUYER_ROW["assignment_ref"], "text": "new", "was": "old"})
-    assert code == 200 and notes.load(folder / "account_notes.json") == {"demo one": "new"}
+    assert code == 200 and notes.load(folder / "account_notes.json") == {"Demo One": "new"}
+
+
+# The Hub and the buyer's Home may write one account differently.
+PAIRS = [("Elf191", "Elf191 CO"), ("Elf191 CO", "Elf191"), ("FacebookMKTOBFM034", "KLD_BFM_034"),
+         ("KLD_BFM_034", "FacebookMKTOBFM034"), ("Demo One", "demo one")]
+OTHER_PROFILE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+
+
+@pytest.fixture
+def buyer_page(cfg, hub, monkeypatch):
+    """The buyer's own process with the scope the Hub gives: (note shown on a Home row, save from it)."""
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(user_dir(cfg, BUYER)))
+    monkeypatch.setattr(operational_auth.web_child, "is_web_child", lambda: True)
+    monkeypatch.setattr(operational_auth, "scope", lambda: hub("", KEYS[BUYER])[1])
+
+    def shown(label):
+        return web._own_notes(operational_auth.visible_grants()).get(label, "")
+
+    def save(label, text, was):
+        return _own_post({"account": label, "text": text, "was": was})
+
+    return shown, save
+
+
+@pytest.mark.parametrize("in_hub,at_home", PAIRS)
+def test_one_note_when_the_hub_and_home_write_the_name_differently(cfg, client, hub, buyer_page, in_hub, at_home):
+    shown, save = buyer_page
+    hub.rows = [row(BUYER, in_hub), row(BUYER, "Elf192 CO", act="222", profile=OTHER_PROFILE)]
+    ours = {"assignment_ref": ref(BUYER + in_hub)}
+
+    def lead_sees():
+        return by_ref(call(client, "/team/accounts", LEAD)[1])[ours["assignment_ref"]]["note"]
+
+    assert call(client, "/team/note", LEAD, {**ours, "text": "from the lead", "was": ""})[0] == 200
+    assert shown(at_home) == "from the lead" and shown("Elf192 CO") == ""
+    code, data = save(at_home, "mine", "")
+    assert (code, data["text"]) == (409, "from the lead")
+    assert save(at_home, "from the buyer", "from the lead")[0] == 200
+    assert lead_sees() == shown(at_home) == "from the buyer"
+    assert len(notes.load(user_dir(cfg, BUYER) / "account_notes.json")) == 1
+    assert call(client, "/team/note", LEAD, {**ours, "text": "", "was": "from the buyer"})[0] == 200
+    assert shown(at_home) == lead_sees() == ""
+
+
+def test_an_old_note_under_the_other_name_is_seen_and_two_become_one(cfg, client, hub, buyer_page):
+    shown, save = buyer_page
+    hub.rows = [row(BUYER, "Elf191")]
+    folder = seed(cfg, BUYER, "Elf191 CO", note="old")
+    ours = {"assignment_ref": ref(BUYER + "Elf191")}
+    assert call(client, "/team/accounts", LEAD)[1]["accounts"][0]["note"] == "old"
+    assert call(client, "/team/accounts", LEAD)[1]["accounts"][0]["counts"]["ads"] == 2, "its campaign list as well"
+    notes.set_note("Elf191", "second", path=folder / "account_notes.json")
+    both = "second\nold"
+    assert shown("Elf191") == shown("Elf191 CO") == both == call(client, "/team/accounts", LEAD)[1]["accounts"][0]["note"]
+    # A tab opened before the update saw only its own text: the other one is not erased.
+    assert _own_post({"account": "Elf191", "text": "third"})[0] == 200
+    assert notes.load() == {"Elf191": "third", "Elf191 CO": "old"}
+    assert call(client, "/team/note", LEAD, {**ours, "text": "one", "was": "third\nold"})[0] == 200
+    assert notes.load() == {"Elf191": "one"}
+
+
+def test_two_accounts_of_one_number_keep_their_own_notes(cfg, client, hub, buyer_page):
+    shown, save = buyer_page
+    hub.rows = [row(BUYER, "Elf191 SA"), row(BUYER, "Elf191 PE", act="222", profile=OTHER_PROFILE)]
+    seed(cfg, BUYER, "Elf191", note="whose is not known")
+    assert call(client, "/team/note", LEAD, {"assignment_ref": ref(BUYER + "Elf191 SA"), "text": "SA", "was": ""})[0] == 200
+    assert save("Elf191 PE", "PE", "")[0] == 200
+    assert (shown("Elf191 SA"), shown("Elf191 PE"), shown("Elf191")) == ("SA", "PE", "whose is not known")
+    got = by_ref(call(client, "/team/accounts", LEAD)[1])
+    assert [got[ref(BUYER + n)]["note"] for n in ("Elf191 SA", "Elf191 PE")] == ["SA", "PE"]
+
+
+def test_a_save_that_waits_for_another_process_is_refused_and_never_written_later(cfg, client, monkeypatch):
+    monkeypatch.setattr(team_data, "NOTE_WAIT_S", 0.3)
+    folder = seed(cfg, BUYER, "Demo One", note="old")
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import sys; from config.paths import machine_file_lock\n"
+         "with machine_file_lock(sys.argv[1]):\n    print('held', flush=True); sys.stdin.read()",
+         str(folder / "account_notes.lock")], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    body = {"assignment_ref": BUYER_ROW["assignment_ref"], "text": "new", "was": "old"}
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        assert call(client, "/team/note", LEAD, body) == (500, {"ok": False, "error": team_data.NOT_SAVED})
+    finally:
+        holder.communicate("", timeout=30)
+    assert notes.load(folder / "account_notes.json") == {"Demo One": "old"}
+    assert call(client, "/team/note", LEAD, body)[0] == 200
+
+
+def test_the_child_waits_longer_than_the_gateway():
+    assert team_data.HUB_TIMEOUT_S + team_data.NOTE_WAIT_S < team_accounts.TIMEOUT_S
 
 
 def test_simultaneous_saves_with_the_same_was_have_one_winner(cfg, client):
@@ -460,6 +552,10 @@ def test_an_unreachable_gateway_is_503(monkeypatch, remote):
     _routes(LEAD, monkeypatch, None if remote is None else Down())
     code, data = _run(web.api_team_accounts())
     assert (code, data) == (503, {"ok": False, "error": "Team accounts could not be loaded. Try again."})
+    code, data = _run(web.api_team_accounts_note(_Req({"assignment_ref": "a", "text": "t", "was": ""})))
+    # A refusal at the gateway's door wrote nothing; without an answer nobody knows.
+    assert (code, data["error"]) == (503, team_accounts.UNAVAILABLE_MESSAGE if remote == "refused"
+                                     else team_accounts.NOTE_UNKNOWN_MESSAGE)
 
 
 def test_signed_out_child_is_refused_before_the_gateway(monkeypatch):

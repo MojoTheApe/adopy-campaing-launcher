@@ -576,6 +576,9 @@ def test_an_outdated_note_keeps_the_typed_text_and_saves_against_the_current_one
     page.mouse.click(2, 2)          # a click beside the window decides nothing
     page.wait_for_timeout(150)
     assert ta.is_visible() and notes.load() == {"Demo": current}
+    _acct(page).evaluate("cell => cell.click()")     # as from any other note: the window under it stays
+    assert state.inner_text().startswith("Finish this note first. Enter saves yours, Esc keeps this: written")
+    assert ta.input_value() == "typed by me" and notes.load() == {"Demo": current}
     ta.focus()
     page.keyboard.press("Enter")
     _gone(page)

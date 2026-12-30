@@ -8,9 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar
+import functools
 import re
 import hashlib
 import json
+from typing import Callable, Iterable
 from uuid import UUID
 
 from src.analysis_agent import account_names
@@ -249,6 +251,24 @@ class Identities(dict):
     def __missing__(self, label):
         self[label] = found = identity(self.accounts, label)
         return found
+
+
+def own_accounts(rows: Iterable[dict], owner: str) -> Names:
+    """One person's own assignments of a scope, for `note_identity`."""
+    own = [row for row in rows if isinstance(row, dict) and _text(row.get("user_email")).lower() == owner.strip().lower()]
+    return Names({account_key(row.get("account_name")): row for row in own}, _keys(own))
+
+
+def note_identity(accounts: Names) -> Callable[[str], object]:
+    """ACL-3634: whose note it is, one rule for the owner's page and for the team lead. ``accounts`` are the owner's own.
+    Home may call the Hub's "Elf191" by "Elf191 CO": both are its ad account and profile, or, unfinished, its Hub name.
+    A name that is not certainly one of them stays itself."""
+    @functools.cache
+    def key(label: str) -> object:
+        found = accounts._find(account_key(label))
+        binding = _binding(None if found is None else dict.__getitem__(accounts, found))
+        return binding if all(binding) else found or account_key(label)
+    return key
 
 
 def _named(rows: list[dict], label: str) -> list[dict]:
@@ -607,20 +627,23 @@ async def require_accounts(labels: list[str]) -> None:
         raise HTTPException(exc.status, str(exc)) from exc
 
 
-async def require_visible(*labels: str) -> None:
-    """For list settings of this workspace only (country, note, hide, remove): the account may still be unfinished."""
+async def require_visible(*labels: str) -> dict | None:
+    """For list settings of this workspace only (country, note, hide, remove): the account may still be unfinished.
+    Returns the scope that was checked (Web)."""
     if not web_child.is_web_child():
-        return
+        return None
     import asyncio
     from fastapi import HTTPException
 
     try:
-        rows = _rows(await asyncio.to_thread(scope))
+        data = await asyncio.to_thread(scope)
+        rows = _rows(data)
     except Denied as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     known = Names({account_key(row.get("account_name")): row for row in rows})
     if any(not _text(label) or account_key(label) not in known for label in labels):
         raise HTTPException(403, "This account is outside your current operational scope.")
+    return data
 
 
 async def require_removable(*labels: str) -> set[str]:
