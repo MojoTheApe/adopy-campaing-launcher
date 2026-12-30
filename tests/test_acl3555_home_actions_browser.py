@@ -435,28 +435,98 @@ def test_an_edited_name_stays_after_leaving_and_reloading_and_an_exact_one_selec
     assert not page.errors, page.errors
 
 
-def test_pasting_the_original_name_again_is_the_persons_own_choice(home):
-    page, box, hidden = original_box(home)
-    box.fill(ORIGINAL)
-    expect(hidden).to_have_value(ORIGINAL)
+def paste(box, text):
+    """A real paste over the whole text, from the clipboard."""
+    page = box.page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin="https://acl.test")
+    page.evaluate("t => navigator.clipboard.writeText(t)", text)
+    box.click()
+    box.press("Control+a")
+    box.press("Control+v")
 
 
-def test_an_unmatched_stories_file_name_blocks_publish_until_a_file_is_chosen(home):
+def stories_box(home, name="story.png"):
+    """A duplicate whose Stories / Reels original stayed unresolved; the library has a file of that name."""
     page = home()
-    page.evaluate("""async () => {
+    page.served.files = page.served.files + [{"filename": name, "rel_path": name, "folder": "", "type": "Image",
+                                              "size_bytes": 1}]
+    page.evaluate("window.cbRefreshCreatives(0)")
+    page.evaluate("""async name => {
       const c = await (await fetch('/api/company-traffic/duplicate')).json();
       c.form.fields.ad_0_creative_file_vertical = '';
       c.missing.push('ad_0_creative_file_vertical');
-      c.names = {ad_0_creative_file_vertical: 'story.png'};
+      c.names = {ad_0_creative_file_vertical: name};
       const b = [...document.querySelectorAll('.aov-block')].find(x => x.innerHTML.includes('Demo_AM07'));
       window.__s = await aclAddBuild(b.getAttribute('data-aov-slug'), 'Demo_AM07', c);
-    }""")
+    }""", name)
     box = page.locator(".cb-slot .cb-vertical-search").first
-    expect(box).to_have_value("story.png")
-    expect(page.locator("#cbd-root")).to_contain_text("Choose the Stories / Reels file")
-    expect(page.locator(".cbd-publish-all")).to_be_disabled()
+    expect(box).to_have_value(name)
     page.locator('#cbd-root [data-act="level"][data-level="ad"]').click()
+    return page, box, page.locator('.cb-slot input[type="hidden"][name$="_ad_0_creative_file_vertical"]').first
+
+
+BOXES_OF_ORIGINAL = [pytest.param(original_box, ORIGINAL, id="main"), pytest.param(stories_box, "story.png", id="stories")]
+
+
+@pytest.mark.parametrize("make, name", BOXES_OF_ORIGINAL)
+def test_undo_and_backspace_back_to_the_original_name_select_nothing(home, make, name):
+    page, box, hidden = make(home)
+    box.click()
+    for back in ("Control+z", "Backspace"):
+        box.press("End")
+        box.press("x")
+        box.press(back)
+        expect(box).to_have_value(name)
+        expect(hidden).to_have_value("")
+        expect(box).to_have_attribute("data-bb-gap", "")
+    box.press("Backspace")                                               # and typing its last letter again
+    box.press(name[-1])
+    expect(box).to_have_value(name)
+    expect(hidden).to_have_value("")
+    assert not page.errors, page.errors
+
+
+@pytest.mark.parametrize("make, name", BOXES_OF_ORIGINAL)
+def test_pasting_the_original_name_is_the_persons_own_choice_and_undo_returns_to_it(home, make, name):
+    page, box, hidden = make(home)
+    paste(box, name)
+    expect(hidden).to_have_value(name)
+    box.press("End")
+    box.press("x")
+    expect(hidden).to_have_value("")
+    box.press("Control+z")
+    expect(box).to_have_value(name)
+    expect(hidden).to_have_value(name)
+    assert not page.errors, page.errors
+
+
+@pytest.mark.parametrize("make, name", BOXES_OF_ORIGINAL)
+def test_pasting_another_name_over_a_chosen_file_selects_that_file(home, make, name):
+    page, box, hidden = make(home)
+    paste(box, "alpha.png")
+    expect(hidden).to_have_value("alpha.png")
+    paste(box, "beta.png")
+    expect(box).to_have_value("beta.png")
+    expect(hidden).to_have_value("beta.png")
+    paste(box, name)
+    expect(hidden).to_have_value(name)
+    assert not page.errors, page.errors
+
+
+def test_an_unmatched_stories_file_name_blocks_publish_until_a_file_is_chosen(home):
+    page, box, hidden = stories_box(home)
+    said = page.locator("#cbd-root")
+    expect(said).to_contain_text("Choose the Stories / Reels file of ad 1")
+    expect(page.locator(".cbd-publish-all")).to_be_disabled()
+    box.fill("")
+    box.blur()
+    expect(said).not_to_contain_text("Choose the Stories / Reels file")     # an empty optional field is fine
+    box.fill("another name.png")
+    box.blur()
+    expect(said).to_contain_text("Choose the Stories / Reels file of ad 1")
+    expect(box).to_have_attribute("data-bb-gap", "")
+    expect(page.locator(".cbd-publish-all")).to_be_disabled()
     box.fill("alpha.png")
-    expect(page.locator('.cb-slot input[type="hidden"][name$="_ad_0_creative_file_vertical"]').first).to_have_value("alpha.png")
-    expect(page.locator("#cbd-root")).not_to_contain_text("Choose the Stories / Reels file")
+    expect(hidden).to_have_value("alpha.png")
+    expect(said).not_to_contain_text("Choose the Stories / Reels file")
     assert not page.errors, page.errors

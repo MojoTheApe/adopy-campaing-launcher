@@ -510,6 +510,14 @@
     var bid = field(slot, 'bid_strategy'), auto = !!bid && bid.value !== 'COST_CAP';   // Highest volume has no target
     return Object.keys(gaps).filter(function (k) { var f = field(slot, k); return k.charAt(0) !== '_' && !(auto && k === 'target_cpa') && (!f || f.value === gaps[k]); });
   }
+  /* ACL-3555: Stories / Reels of a duplicate holding a name that picks no file. The field is optional, so leaving it
+     empty closes its gap; a name written there afterwards has to count all the same. */
+  function unpicked(slot) {
+    return Object.keys(read(slot)._names || {}).filter(function (k) {
+      var f = /^ad_\d+_creative_file_vertical$/.test(k) && field(slot, k), text = f && !f.value && box(slot, k);
+      return !!text && !!text.value.trim();
+    });
+  }
   function box(slot, key) {
     var f = field(slot, key);
     if (key === 'end_time' || key === 'start_time') return slot.querySelector('[data-lt-part="' + key.slice(0, -5) + '"]');
@@ -544,7 +552,9 @@
     originLine(slot);
     var names = read(slot)._names || {};
     Object.keys(names).forEach(function (k) { var n = box(slot, k); if (n) n.dataset.bbName = names[k]; });
-    var now = gapsOf(slot).map(function (k) { return [k, box(slot, k)]; }).filter(function (x) { return x[1]; });
+    var open = gapsOf(slot);
+    unpicked(slot).forEach(function (k) { if (open.indexOf(k) === -1) open.push(k); });
+    var now = open.map(function (k) { return [k, box(slot, k)]; }).filter(function (x) { return x[1]; });
     slot.querySelectorAll('[data-bb-gap]').forEach(function (n) {
       if (now.some(function (x) { return x[1] === n; })) return;
       n.removeAttribute('data-bb-gap');
@@ -659,10 +669,7 @@
     },
     /* Line of the publish check. Without it an ad set with an unknown language would run with the language of ad set 1. */
     lines: function (slot) {
-      var files = gapsOf(slot).filter(function (k) {
-        var text = /^ad_\d+_creative_file_vertical$/.test(k) && (read(slot)._names || {})[k] && box(slot, k);
-        return text && text.value.trim();
-      }).map(function (k) {
+      var files = unpicked(slot).map(function (k) {
         var n = +/^ad_(\d+)_/.exec(k)[1] + 1;
         return { rule: 'restored_' + k, label: 'Choose the Stories / Reels file of ad ' + n, hint: 'or clear the field', status: 'error', detail: '',
           ads: [n], sets: [], field: { sel: '.cb-vertical-search', level: 'ad' }, side: 'client', severity: 'error', topic: 'creative' };
