@@ -5,7 +5,7 @@
 // Частичный успех разрешён; плохие строки — 400 без записи.
 import { json } from "./respond.js";
 import { userFromRequest, validRows } from "./users.js";
-import { logSelfAdd } from "./assignment_log.js";
+import { logRemove, logSelfAdd } from "./assignment_log.js";
 import { bindingKeys, linked, sameAccount } from "./operational_scope.js";
 
 export const SELF_ADD_MAX_ROWS = 500;
@@ -21,10 +21,10 @@ export function selfAddStatements(env, email, rows, nowIso, share = false) {
     + "multilogin_instance, folder_id, profile_id, assigned_by, assigned_at, removed_at) "
     + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL "
     + `WHERE ${free} `
-    + "ON CONFLICT (user_email, account_name) DO UPDATE SET ad_account_id = excluded.ad_account_id, "
-    + "page_id = excluded.page_id, page_name = excluded.page_name, country = excluded.country, "
-    + "multilogin_instance = excluded.multilogin_instance, folder_id = excluded.folder_id, "
-    + "profile_id = excluded.profile_id, assigned_by = excluded.assigned_by, "
+    // ACL-3601: a removed account added again by its name alone keeps the connection it had.
+    + "ON CONFLICT (user_email, account_name) DO UPDATE SET "
+    + BINDING_COLUMNS.map((c) => `${c} = CASE WHEN ${NAME_ONLY} THEN account_assignments.${c} ELSE excluded.${c} END, `).join("")
+    + "assigned_by = excluded.assigned_by, "
     + "assigned_at = excluded.assigned_at, removed_at = NULL "
     + "WHERE account_assignments.removed_at IS NOT NULL",
   ).bind(email, r.account_name, r.ad_account_id, r.page_id, r.page_name, r.country, r.multilogin_instance,
@@ -38,6 +38,8 @@ const keyOf = (name) => name.toLowerCase();
 // has there, so both people work with the same profile. Desktop does not ask and keeps the "taken" answer: two
 // computers have no common guard against opening one profile at the same time.
 const BINDING = ["ad_account_id", "page_id", "page_name", "multilogin_instance", "folder_id", "profile_id"];
+const BINDING_COLUMNS = [...BINDING, "country"];
+const NAME_ONLY = BINDING_COLUMNS.map((c) => `excluded.${c} IS NULL`).join(" AND ");
 //
 // `conflict` is the row of somebody else that a written row would contradict (the same name with another profile, a
 // profile or an ad account of a different account): such a row is never written, it would stop that person's work.
@@ -195,3 +197,43 @@ export async function handleSelfAdd(request, env) {
   return json({ ok: true, results, added: count("added"), already_mine: count("already_mine"), taken: count("taken"),
     retry: count("retry") });
 }
+
+// ACL-3601: POST /v1/my-accounts/remove {account_names} - the person removes their own accounts. Soft removal (the row
+// stays), the same checks and log as adding. Their countries and ad assets of these accounts go in the same batch.
+// Nobody else's rows are read for writing or changed; a repeat removes nothing and succeeds.
+export async function handleSelfRemove(request, env) {
+  const user = await userFromRequest(request, env);
+  if (!user) return json({ error: "unauthorized" }, 401);
+  let body = null;
+  try { body = await request.json(); } catch (_) { return json({ error: "bad json" }, 400); }
+  const names = body?.account_names;
+  if (!body || Object.keys(body).some((k) => k !== "account_names") || !Array.isArray(names) || !names.length
+      || names.some((n) => typeof n !== "string" || !n.trim() || n.length > 200)) {
+    return json({ error: "account_names required" }, 400);
+  }
+  if (names.length > SELF_ADD_MAX_ROWS) return json({ error: "too many rows" }, 400);
+  const wanted = new Set(names.map((n) => keyOf(n.trim())));
+  try {
+    const [rows, links] = await env.DB.batch([
+      env.DB.prepare("SELECT account_name FROM account_assignments WHERE user_email = ? AND removed_at IS NULL").bind(user.email),
+      env.DB.prepare("SELECT DISTINCT account_name FROM user_links WHERE user_email = ? AND removed_at IS NULL").bind(user.email),
+    ]);
+    const nowIso = new Date().toISOString();
+    const mine = rows.results.map((r) => r.account_name).filter((n) => wanted.has(keyOf(n)));
+    const linked_ = links.results.map((r) => r.account_name).filter((n) => wanted.has(keyOf(n)));
+    const statements = [
+      ...mine.flatMap((n) => [logRemove(env, nowIso, user.email, user.email, n), env.DB.prepare(
+        "UPDATE account_assignments SET removed_at = ? WHERE user_email = ? AND account_name = ? AND removed_at IS NULL")
+        .bind(nowIso, user.email, n)]),
+      ...linked_.map((n) => env.DB.prepare(
+        "UPDATE user_links SET removed_at = ?, updated_at = ? WHERE user_email = ? AND account_name = ? AND removed_at IS NULL")
+        .bind(nowIso, nowIso, user.email, n)),
+    ];
+    if (statements.length) await env.DB.batch(statements);
+    return json({ ok: true, removed: mine });
+  } catch (err) {
+    console.error(`self-remove: ${err?.message || err}`);
+    return json({ error: "unavailable" }, 503);
+  }
+}
+

@@ -1,0 +1,95 @@
+"""ACL-3601: turn old "hidden" marks into removals in the ACL Hub, once.
+
+    python scripts/acl_hidden_conversion.py                      dry run: counts per person, nothing is written
+    python scripts/acl_hidden_conversion.py --apply --copy FILE  saves the rows to FILE, then removes them (runs once)
+    python scripts/acl_hidden_conversion.py --rollback           puts back what the apply removed
+
+Needs ACL_HUB_URL and ACL_HUB_OWNER_KEY. The output and FILE name people: keep them out of the repository.
+Run it only with the owner's approval, after the new Hub is deployed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Callable
+
+Post = Callable[[str, bytes, dict], tuple]
+
+
+def _http_post(url: str, body: bytes, headers: dict) -> tuple:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 - the Hub address of the operator
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read() or b"{}")
+        except ValueError:
+            return exc.code, {}
+
+
+def main(argv: list[str] | None = None, *, post: Post | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true")
+    mode.add_argument("--rollback", action="store_true")
+    parser.add_argument("--copy", type=Path, help="new file for the rows as they are now; required with --apply")
+    args = parser.parse_args(argv)
+    if args.apply and (args.copy is None or args.copy.exists()):
+        print("--apply needs --copy with the name of a new file.")
+        return 1
+    base = (os.environ.get("ACL_HUB_URL") or "").strip().rstrip("/")
+    key = (os.environ.get("ACL_HUB_OWNER_KEY") or "").strip()
+    if not base or not key:
+        print("Set ACL_HUB_URL and ACL_HUB_OWNER_KEY (see deploy/acl-hub/README.md).")
+        return 1
+    post = post or _http_post
+
+    def call(what: str) -> "dict | None":
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "acl-operator"}
+        try:
+            status, data = post(f"{base}/api/hidden-conversion", json.dumps({"mode": what}).encode("utf-8"), headers)
+        except (urllib.error.URLError, OSError) as exc:
+            print(f"Network error: {type(exc).__name__}. Check the state with a dry run before trying again.")
+            return None
+        if status != 200:
+            print(f"Hub answered {status}: {data.get('error', '')}")
+            return None
+        return data
+
+    if args.rollback:
+        done = call("rollback")
+        if done is None:
+            return 2
+        print(f"Rolled back: {done['accounts']} account(s), {done['countries']} countr(y/ies).")
+        return 0
+
+    plan = call("dry_run")
+    if plan is None:
+        return 2
+    for person in plan["people"]:
+        print(f"{person['user_email']}: {person['marks']} mark(s), {person['accounts']} account(s) to remove, "
+              f"{person['countries']} countr(y/ies) with them")
+    total = sum(p["accounts"] for p in plan["people"])
+    print(f"Total: {len(plan['people'])} person(s), {total} account(s) to remove.")
+    if plan.get("state") and not plan["state"].get("rolled_back_at"):
+        print(f"Already applied at {plan['state']['applied_at']}.")
+        return 2 if args.apply else 0
+    if not args.apply:
+        print("Dry run: nothing was changed.")
+        return 0
+    with open(args.copy, "x", encoding="utf-8") as fh:
+        json.dump({"assignments": plan["assignments"], "links": plan["links"]}, fh, ensure_ascii=False, indent=2)
+    done = call("apply")
+    if done is None:
+        return 2
+    print(f"Applied: {done['accounts']} account(s), {done['countries']} countr(y/ies). Copy: {args.copy}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

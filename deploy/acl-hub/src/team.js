@@ -110,9 +110,7 @@ async function overviewBody(env, users, range) {
     const [accounts, links, sums, latest] = await Promise.all([
       env.DB.prepare(
         "SELECT a.user_email, a.account_name, a.ad_account_id, a.profile_id, a.folder_id, a.multilogin_instance, a.country "
-        + `FROM account_assignments a WHERE a.removed_at IS NULL AND a.user_email ${IN_LIST} `
-        + "AND NOT EXISTS (SELECT 1 FROM user_hidden h WHERE h.user_email = a.user_email "
-        + "AND h.account_name = a.account_name AND h.hidden = 1)").bind(list).all(),
+        + `FROM account_assignments a WHERE a.removed_at IS NULL AND a.user_email ${IN_LIST}`).bind(list).all(),
       env.DB.prepare(
         `SELECT user_email, account_name, value FROM user_links WHERE kind = 'country' AND removed_at IS NULL AND user_email ${IN_LIST}`)
         .bind(list).all(),
@@ -214,7 +212,7 @@ export const handleTeamAccounts = guarded("team/accounts", async (request, env, 
 });
 
 // GET /v1/team/campaigns?user_email=&days= — последний run на (аккаунт, кампания), имя аккаунта без регистра,
-// только активные и не скрытые аккаунты байера; days 1..90, по умолчанию 14.
+// только активные аккаунты байера (ACL-3601: отметки user_hidden старых версий ничего не меняют); days 1..90, по умолчанию 14.
 export const handleTeamCampaigns = guarded("team/campaigns", async (request, env, url) => {
   const { actor, res } = await leadOrAdmin(request, env);
   if (res) return res;
@@ -228,8 +226,6 @@ export const handleTeamCampaigns = guarded("team/campaigns", async (request, env
     "SELECT a.account_name AS account_name, r.campaign, r.campaign_id, r.outcome, r.finished_at, r.country, "
     + "r.daily_budget, r.n_ads, r.published_as FROM runs r JOIN account_assignments a ON a.account_name = r.account "
     + "WHERE a.user_email = ? AND a.removed_at IS NULL AND r.campaign IS NOT NULL AND r.finished_at >= ? "
-    + "AND NOT EXISTS (SELECT 1 FROM user_hidden h WHERE h.user_email = a.user_email "
-    + "AND h.account_name = a.account_name AND h.hidden = 1) "
     + "ORDER BY r.finished_at DESC, r.run_id").bind(t.user.email, since).all();
   const seen = new Set();
   const campaigns = [];
