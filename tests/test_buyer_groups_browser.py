@@ -94,6 +94,13 @@ class Page:
             init.append(f"localStorage.setItem({json.dumps(k)}, {json.dumps(v)});")
         self.pg.add_init_script("\n".join(init))
         html = site.page_html(env["amap"])
+        # ACL-3554 removed the other buyers' blocks from Home: the partial is no longer included there. The module and
+        # its routes stay in the repo, so these tests put the partial back where Home had it.
+        from src.web.app import templates
+
+        part = templates.env.get_template("_buyer_groups.html").render(amap=env["amap"])
+        assert "bg-own" not in html and '<div id="aov" ' in html
+        html = html.replace('<div id="aov" ', part + '<div id="aov" ', 1)
         if not js:
             # conftest's autouse _static_scripts_come_from_disk serves /static/*.js from disk before any route stub,
             # so «today's Home» is built from HTML without the script tag at all.

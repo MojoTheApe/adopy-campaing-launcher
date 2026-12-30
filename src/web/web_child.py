@@ -15,7 +15,8 @@ ACL-3183 (PR2) — после секрета и почты:
 * `WEB_REFUSED` — действия над общим ПК или общей установкой (обновление, вход Google с браузером на
   ПК): 409 для всех, админа тоже; обновлять веб-установку — на сервере;
 * `ADMIN_ONLY` — настройки машины и команды (пути, лимиты, токены библиотеки и Multilogin, назначения
-  аккаунтов): 403, если роль из `x-acl-web-role` не `admin`. Роли верим только после секрета: заголовок
+  аккаунтов): 403, если роль из `x-acl-web-role` не `admin` (вход в Multilogin —
+  `RENEWAL`, ACL-3600). Роли верим только после секрета: заголовок
   ставит шлюз по ответу хаба, входящие `x-acl-*` шлюз снимает.
 """
 from __future__ import annotations
@@ -29,6 +30,8 @@ from typing import Any
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+from config.paths import refresh_shared_multilogin
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +60,6 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     "/api/team-library/connect": POST,
     "/api/team-library/disconnect": POST,
     "/multilogin-save-token": POST,
-    "/multilogin-signin": POST,
     "/multilogin-logout": POST,
     "/multilogin-slots-repair": POST,
     "/api/user-assign/preview": POST,
@@ -70,6 +72,10 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     # Shared connection values of the whole team.
     "/api/connections/publish": POST,
 }
+#: ACL-3600: every active person may renew an expired Multilogin sign-in into the same workspace; the handler
+#: decides what a non-admin may do. A role that is none of these is refused here.
+RENEWAL: dict[str, frozenset[str]] = {"/multilogin-signin": POST}
+EMPLOYEE_ROLES = frozenset({ADMIN_ROLE, "team_lead", "buyer"})
 # Not part of the Web version. RPA drives a visible browser on the server, a direct profile start names no account,
 # and Rules act on a schedule. Every other operation is open to every role: its handler checks the exact account
 # against the current Hub scope (operational_auth), and the Hub itself decides team and assignment changes.
@@ -159,6 +165,8 @@ def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
         return 409, WEB_REFUSED_MESSAGE
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
         return 403, ADMIN_ONLY_MESSAGE
+    if _matches(RENEWAL, path, method) and str(role or "").strip().lower() not in EMPLOYEE_ROLES:
+        return 403, ADMIN_ONLY_MESSAGE
     if path in UNAVAILABLE_WEB_EXACT or path.startswith(UNAVAILABLE_WEB_PREFIXES):
         return 403, UNAVAILABLE_WEB_MESSAGE
     return None
@@ -212,6 +220,8 @@ class WebChildGuard:
         if refusal is not None:
             await self._refuse(scope, receive, send, *refusal)
             return
+        # ACL-3591: an admin may have renewed the shared Multilogin connection in another process.
+        refresh_shared_multilogin()
         await self.app(scope, receive, send)
 
     @staticmethod
