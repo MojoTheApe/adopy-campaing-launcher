@@ -66,12 +66,26 @@
 #ct-root .ct-act[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
 .ct-card { background: var(--adopy-surface); border: 1px solid var(--adopy-border); border-radius: 8px; overflow: hidden; }
 /* contain: a long table is not laid out and painted again when something else on the page moves (the Builder). */
-.ct-scroll { overflow-x: auto; contain: layout paint; }
+.ct-scroll { overflow-x: auto; contain: layout paint; container-type: inline-size; }
+/* Every column has some room to spare. The three buttons of an own campaign stand in one line; in a narrow table they
+   take two, so that names and numbers fit. */
+.ct-table col:nth-child(1) { width: 18.9%; } .ct-table col:nth-child(2) { width: 9%; } .ct-table col:nth-child(3) { width: 7.4%; } .ct-table col:nth-child(4) { width: 4.9%; }
+.ct-table col:nth-child(5) { width: 4.9%; } .ct-table col:nth-child(6) { width: 5%; } .ct-table col:nth-child(7) { width: 5%; } .ct-table col:nth-child(8) { width: 5.5%; }
+.ct-table col:nth-child(9) { width: 7.9%; } .ct-table col:nth-child(10) { width: 5.5%; } .ct-table col:nth-child(11) { width: 5.4%; } .ct-table col:nth-child(12) { width: 20.6%; }
+@container (max-width: 1100px) {
+  .ct-table col:nth-child(1) { width: 20.3%; } .ct-table col:nth-child(2) { width: 9.7%; } .ct-table col:nth-child(3) { width: 8%; } .ct-table col:nth-child(4) { width: 5.3%; }
+  .ct-table col:nth-child(5) { width: 5.3%; } .ct-table col:nth-child(6) { width: 5.4%; } .ct-table col:nth-child(7) { width: 5.4%; } .ct-table col:nth-child(8) { width: 5.9%; }
+  .ct-table col:nth-child(9) { width: 8.4%; } .ct-table col:nth-child(10) { width: 6%; } .ct-table col:nth-child(11) { width: 5.7%; } .ct-table col:nth-child(12) { width: 14.6%; }
+}
 .ct-none { padding: 14px; color: var(--adopy-text-muted); }
+/* The columns are sized for Segoe UI. A wider font (Linux, Mac, one's own) is drawn smaller until its digits are as wide. */
+.ct-table, #aov .ct-actions { font-size-adjust: ch-width 0.539; }
 .ct-table { width: 100%; min-width: 1040px; table-layout: fixed; border-collapse: collapse; margin: 0; font-size: var(--adopy-text-table); }
-.ct-table th, .ct-table td { padding: 8px 10px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; border-top: 1px solid var(--adopy-border); }
+.ct-table th, .ct-table td { padding: 8px 6px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; border-top: 1px solid var(--adopy-border); }
 .ct-table th { font-weight: 400; color: var(--adopy-text-muted); font-size: 13px; background: var(--adopy-surface-subtle); border-top: 0; text-transform: none; letter-spacing: normal; white-space: normal; }
 .ct-table .ct-l { text-align: left; }
+/* An amount is never cut: seven digits of dollars fit on one line, "EUR 1,400" and longer ones go on to a second line. */
+.ct-table td:nth-child(n+3):nth-child(-n+11) { white-space: normal; overflow-wrap: anywhere; }
 .ct-group td { font-weight: 600; background: var(--adopy-surface-subtle); }
 .ct-total td { font-weight: 600; background: var(--adopy-surface-subtle); }
 .ct-table .ct-in { padding-left: 28px; }
@@ -81,12 +95,16 @@
 /* ACL-3596: country, account, campaign. A long account name is cut; its full text is the title and the button's name. */
 .ct-acct td { background: color-mix(in srgb, var(--adopy-surface-subtle) 55%, var(--adopy-surface)); }
 #ct-root .ct-acct .ct-x { display: flex; align-items: baseline; gap: 6px; max-width: 100%; text-align: left; outline-offset: -2px; }
+.ct-stopped { flex: none; color: var(--adopy-text-muted); font-size: 12px; font-weight: 400; }
+/* An account of stopped campaigns has no arrow: its name stands under the names of the others. */
+.ct-still { display: flex; align-items: baseline; gap: 6px; font-weight: 600; padding-left: 16px; outline-offset: -2px; }
+.ct-group .ct-stopped { margin-left: 2px; }
 .ct-acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* An account name stands further in than the country name (which follows its arrow and flag), campaigns further still. */
 .ct-table .ct-acct .ct-in { padding-left: 52px; }
 .ct-table .ct-row .ct-in, .ct-table .ct-deep .ct-in { padding-left: 74px; }
 .ct-table .ct-deep .ct-more { margin-left: 0; }
-.ct-res, .ct-mres { color: var(--k); font-weight: 600; }
+.ct-res { color: var(--k); font-weight: 600; }
 #aov .ct-actions:not(:empty) { justify-content: flex-end; }
 .ct-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
 .ct-actions:empty { display: none; }

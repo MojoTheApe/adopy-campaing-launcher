@@ -41,7 +41,7 @@ _FULL_NAMES = {link_country_key(name): name.title() for name in COUNTRY_INFO}   
 _CODE_NAMES = {code: name.title() for name, code in reversed(COUNTRY_CODES.items())}   # the first name of a code wins
 _GCC = frozenset(link_country_key(name) for name, (_code, market) in COUNTRY_INFO.items() if market == "GCC")
 _LATAM = LATAM | {"BR"}    # form_locale.LATAM is the Spanish-speaking set
-_SUMS = {"$ Spend": "spend", "# Leads": "leads", "# FTDs": "ftds"}
+_SUMS = {"$ Spend": "spend", "# Leads": "leads", "# FTDs": "ftds", "$ Net": "net"}
 _EMPTY_TOTALS = {"spend": None, "leads": None, "ftds": None, "cpl": None, "cpa": None}
 
 
@@ -106,7 +106,7 @@ def _launches(df):
     }, index=df.index)
     frame = pd.concat([keys, df[list(_SUMS)].rename(columns=_SUMS)], axis=1)
     by = ["country", "buyer", "account", "adset", "currency"]
-    how = {"name": "first", "spend": "sum", "leads": "sum", "ftds": "sum"}
+    how = {"name": "first", "spend": "sum", "leads": "sum", "ftds": "sum", "net": "sum"}
     return frame.groupby(by, sort=False, as_index=False).agg(how).sort_values(
         ["spend", "country", "buyer", "account", "adset"], ascending=[False, True, True, True, True])
 
@@ -145,6 +145,7 @@ def build(df, goals: Optional[list[dict]], mapped: Iterable[str], viewer: str) -
         rows.append({
             "country": country, "buyer": item["buyer"], "account": item["account"], "adset": item["adset"],
             "currency": item["currency"], "spend": spend, "leads": leads, "ftds": ftds, "cpl": cpl, "cpa": cpa,
+            "net": float(item["net"]),
             "advice": advice(spend, ftds, goal) if judged else None,
             "vs_goal_pct": round((cpa - goal) * 100 / goal, 1) if judged and cpa is not None else None,
             "mine": item["buyer"] == me, "matched": matched,

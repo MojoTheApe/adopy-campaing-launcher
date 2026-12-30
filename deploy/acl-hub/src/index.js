@@ -39,6 +39,7 @@ import { handleTransfer } from "./transfer.js";
 import { handleCompanyTeams } from "./company_teams.js";
 import { handleCompanyAccounts } from "./company_accounts.js";
 import { handleJCloud } from "./jcloud.js";
+import { pruneJCloud } from "./jcloud_search.js";
 import { handleTeamAccounts, handleTeamCampaigns, handleTeamOverview } from "./team.js";
 import { handleAssignmentLog } from "./assignment_log.js";
 import { handleExplicitTeams } from "./team_memberships.js";
@@ -135,6 +136,7 @@ export default {
   async scheduled(event, env, ctx) {
     const now = event.scheduledTime || Date.now();
     try { await pruneSnapshots(env, now); } catch (err) { console.error(`snapshots prune: ${err?.message || err}`); }
+    try { await pruneJCloud(env, now); } catch (_) { console.error("jcloud prune failed"); }
     try { await pruneOperationalState(env, now); } catch (_) { console.error("operational state prune failed"); }
     await runScheduled(env, event.cron, now);
   },
