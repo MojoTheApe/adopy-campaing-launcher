@@ -2117,6 +2117,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: var(--adopy-border-strong); }
     .aov-sw.active { background: var(--st-active); } .aov-sw.issue { background: var(--st-issue); } .aov-sw.dead { background: var(--st-dead); } .aov-sw.new { background: var(--st-new); }
     .aov-gl { display: none; }
+    .aov-fold { display: inline-flex; gap: 4px; }
+    .aov[data-view="compact"] .aov-fold { display: none; }
     .aov-fnote, .aov-live { font-size: var(--adopy-text-sm); color: var(--adopy-text-muted); }
     .aov-live { margin: -6px 0 8px; min-height: 0; }
     .aov-block { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 16px; overflow: hidden;

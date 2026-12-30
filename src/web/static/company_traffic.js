@@ -17,9 +17,23 @@
   var S = {
     data: null, error: '', seq: 0,
     market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
-    open: new Set(), openSet: false, closedAccounts: new Set(), more: {}, fill: null,
+    open: new Set(), openSet: false, allClosed: savedClosed(), flipped: new Set(), more: {}, fill: null,
     openAccounts: new Set(), shut: new Set(), later: [], pending: 0
   };
+
+  /* My campaigns: `allClosed` is the last Expand all / Collapse all, kept in this browser; `flipped` holds the
+     accounts opened or closed one by one since then. */
+  function savedClosed() { try { return localStorage.getItem('acl.home.campaigns') === 'closed'; } catch (e) { return false; } }
+  function isClosed(id) { return S.allClosed !== S.flipped.has(id); }
+
+  function foldAll(closed) {
+    S.allClosed = closed;
+    S.flipped.clear();
+    try { localStorage.setItem('acl.home.campaigns', closed ? 'closed' : 'open'); } catch (e) { /* no storage */ }
+    // Collapse all also closes the lists opened with «Ads». Expand all leaves them: opening one asks Meta to read it.
+    if (closed) document.querySelectorAll('#aov .hc').forEach(function (host) { if (host._hc) host._hc.closeAccounts(); });
+    mine();
+  }
 
   function root() { return document.getElementById('ct-root'); }
   function body() { return document.getElementById('ct-body'); }
@@ -466,7 +480,7 @@
   function syncLaunches() {
     document.querySelectorAll('#aov tr.ct-launch').forEach(function (tr) {
       var own = tr._account;
-      tr.hidden = !own || own.hidden || S.closedAccounts.has(own._ctId);
+      tr.hidden = !own || own.hidden || isClosed(own._ctId);
     });
   }
 
@@ -490,7 +504,7 @@
         var rows = accountLaunches(row), res = row.querySelector('.ct-result'), bud = row.querySelector('.ct-budget');
         var name = row.querySelector('.aov-nm'), old = row.querySelector('.ct-toggle');
         row._ctId = row.closest('.aov-block').getAttribute('data-aov-country') + '|' + (name ? name.textContent : '');
-        var open = !S.closedAccounts.has(row._ctId);
+        var open = !isClosed(row._ctId);
         if (res) res.innerHTML = !S.data.stats_available ? '' : rows.length ? counts(rows) : '<span class="ct-muted">No campaigns yet</span>';
         if (bud) bud.textContent = budget(rows).replace(/&[a-z#0-9]+;/g, '');
         if (old) { old.before(name); old.remove(); }
@@ -584,8 +598,10 @@
     var closed = false;
     if (S.popup && !(e.target.closest && e.target.closest('.ct-dd'))) { S.popup = ''; closed = true; }
     if (t && t.classList.contains('ct-toggle')) {
-      flip(S.closedAccounts, t.closest('tr')._ctId);
+      flip(S.flipped, t.closest('tr')._ctId);
       mine();
+    } else if (t && t.dataset.aovFold) {
+      foldAll(t.dataset.aovFold === 'closed');
     } else if (t && t.closest('#ct-root') && !t.closest('.ct-actions') && !t.closest('#ct-goals')) {
       var d = t.dataset;
       if (t.id === 'ct-edit-goals') editGoals(t);
