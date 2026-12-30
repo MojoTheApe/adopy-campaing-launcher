@@ -97,3 +97,68 @@ def test_answer_is_cached_briefly_per_session(hub):
     hub["key"] = "other@example.test.100.signature"
     company_teams.read()
     assert hub["calls"] == 3
+
+
+# -- ACL-3633: the accounts of the company --------------------------------------
+
+def _account(email, account, country="Chile", name=None):
+    return {"match": _match(email), "account": account, "country": country, "name": name}
+
+
+@pytest.fixture
+def accounts_hub(hub, monkeypatch):
+    hub["data"] = {"accounts": [
+        _account("bo@example.test", "AccA", "Mexico", "Bo In Hub"),
+        _account("cy@example.test", "AccB", "", "Cy Two"),
+        _account("no@example.test", "AccC"),                             # no name anywhere
+        _account("dee@example.test", "AccD", name="bo stats"),           # claims another buyer's name
+        _account("cy@example.test", "who@example.test", name="Cy Two"),  # an address is not an account
+        _account("cy@example.test", "  ", name="Cy Two"),
+        "junk",
+    ]}
+
+    def http(method, url, headers, body):
+        assert method == "GET" and body is None and url.endswith("/v1/company-accounts")
+        hub["calls"] += 1
+        if hub["error"]:
+            raise hub["error"]
+        return hub["status"], {}, hub["data"]
+
+    monkeypatch.setattr(company_teams.my_buyers, "_transport", lambda: http)
+    return hub
+
+
+def test_accounts_carry_the_statistics_name_and_nothing_about_the_email(accounts_hub):
+    assert company_teams.read_accounts() == {"available": True, "accounts": [
+        {"buyer": "Bo Stats", "account": "AccA", "country": "Mexico"},
+        {"buyer": "Cy Two", "account": "AccB", "country": ""},
+    ]}
+
+
+@pytest.mark.parametrize("status,data", [
+    (404, None), (401, None), (503, {"error": "unavailable"}), (200, None), (200, {}), (200, {"accounts": "x"}),
+])
+def test_old_or_broken_hub_gives_no_accounts(accounts_hub, status, data):
+    accounts_hub.update(status=status, data=data)
+    assert company_teams.read_accounts() == {"available": False, "accounts": []}
+
+
+def test_silent_hub_and_missing_session_give_no_accounts(accounts_hub):
+    accounts_hub["error"] = TimeoutError("timed out")
+    assert company_teams.read_accounts()["available"] is False
+    company_teams.forget()
+    accounts_hub["key"] = ""
+    assert company_teams.read_accounts()["available"] is False
+    assert accounts_hub["calls"] == 1
+
+
+def test_accounts_are_cached_briefly_per_session(accounts_hub):
+    company_teams.read_accounts()
+    company_teams.read_accounts()
+    assert accounts_hub["calls"] == 1
+    accounts_hub["clock"] += company_teams.CACHE_S + 1
+    company_teams.read_accounts()
+    assert accounts_hub["calls"] == 2
+    accounts_hub["key"] = "other@example.test.100.signature"
+    company_teams.read_accounts()
+    assert accounts_hub["calls"] == 3

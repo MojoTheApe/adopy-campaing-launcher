@@ -367,3 +367,132 @@ def test_the_page_matches_accounts_by_the_key_the_statistics_use(env):
 
     data = read()[1]
     assert row(data, "set-1")["account_key"] == templates.env.filters["account_key"]("AccA")
+
+
+# -- ACL-3633: accounts without spend ------------------------------------------
+
+def _without(*items, df=None, viewer="Ann", rows=ROWS):
+    answer = ct.build(_stats(rows) if df is None else df, [], CODES.values(), viewer)
+    ct.add_accounts_without_spend(answer, {"available": True, "accounts": [
+        {"buyer": b, "account": a, "country": c} for b, a, c in items]}, viewer)
+    return answer
+
+
+def _listed(answer):
+    return [(i["buyer"], i["account"]) for i in answer["accounts_without_spend"]["items"]]
+
+
+def test_an_account_without_a_row_is_listed_and_one_with_spend_is_not():
+    answer = _without(("Ann", "AccA", "Mexico"), ("Ann", "acca", "Chile"), ("Ann", "AccZ", "Mexico"),
+                      ("Bob", "AccA", "Kuwait"))
+    assert answer["accounts_without_spend"]["available"] is True
+    assert answer["accounts_without_spend"]["items"] == [
+        {"country": "Kuwait", "code": "KW", "market": "GCC", "buyer": "bob", "account": "AccA", "mine": False},
+        {"country": "Mexico", "code": "MX", "market": "Latam", "buyer": "ann", "account": "AccZ", "mine": True},
+    ]
+
+
+def test_a_row_with_leads_and_no_spend_also_keeps_the_account_out():
+    rows = [_raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 0.0, 3, 1)]
+    assert _listed(_without(("Ann", "AccA", "Mexico"), rows=rows)) == []
+
+
+def test_an_account_with_only_zeros_in_the_statistics_is_listed():
+    rows = [_raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 0.0, 0, 0)]
+    assert _listed(_without(("Ann", "AccA", "Mexico"), rows=rows)) == [("ann", "AccA")]
+
+
+def test_names_are_compared_by_the_account_rules_and_never_by_likeness():
+    rows = [
+        _raw("2026-03-02", "1", "Elf191 SA", "s", "Mexico", 5.0, 0, 0),
+        _raw("2026-03-02", "1", "Elf200", "s", "Mexico", 5.0, 0, 0),
+        _raw("2026-03-02", "1", "FacebookMKTOBFLB98", "s", "Mexico", 5.0, 0, 0),
+    ]
+    answer = _without(("Ann", "Elf191 PE", "Peru"), ("Ann", "elf191 sa", "Peru"), ("Ann", "Elf200 PE", "Peru"),
+                      ("Ann", "KLD_BFL_B98", "Peru"), ("Ann", "Elf19", "Peru"), rows=rows)
+    assert _listed(answer) == [("ann", "Elf19"), ("ann", "Elf191 PE")]
+
+
+def test_an_account_with_spend_only_outside_the_period_is_listed(env, monkeypatch):
+    from src.web import company_teams
+
+    monkeypatch.setattr(company_teams, "read_accounts", lambda: {
+        "available": True, "accounts": [{"buyer": "Bob", "account": "AccB", "country": "Mexico"}]})
+    assert _listed(read()[1]) == []
+    assert _listed(read("2026-01-01", "2026-01-31")[1]) == [("bob", "AccB")]
+
+
+def test_duplicate_hub_rows_give_one_item_per_country_buyer_and_account():
+    answer = _without(("Ann", "AccZ", "Mexico"), ("ann", "accz", "MX"), ("Ann", "AccZ", "Chile"))
+    assert [(i["country"], i["account"]) for i in answer["accounts_without_spend"]["items"]] == [
+        ("Chile", "AccZ"), ("Mexico", "AccZ")]
+
+
+@pytest.mark.parametrize("stored,country,code,market", [
+    ("mx", "Mexico", "MX", "Latam"),
+    ("UAE", "United Arab Emirates", "AE", "GCC"),
+    ("fr", "France", "FR", "Other"),            # the statistics spell it "France"
+    ("brazil", "Brazil", "BR", "Latam"),        # not in the statistics, not in the goals list
+    ("", "", "", "Other"),
+    ("Atlantis", "Atlantis", "", "Other"),
+])
+def test_country_is_spelled_as_elsewhere(stored, country, code, market):
+    item = _without(("Ann", "AccZ", stored))["accounts_without_spend"]["items"][0]
+    assert (item["country"], item["code"], item["market"]) == (country, code, market)
+
+
+def test_the_spelling_of_the_statistics_wins():
+    rows = [_raw("2026-03-02", "1", "AccA", "set-1", "UAE", 5.0, 0, 0)]
+    answer = _without(("Ann", "AccZ", "United Arab Emirates"), rows=rows)
+    assert answer["accounts_without_spend"]["items"][0]["country"] == "UAE"
+
+
+def test_a_new_buyer_gets_a_buyer_entry_and_nothing_else_changes():
+    plain = ct.build(_stats(ROWS), [], CODES.values(), "Ann")
+    answer = _without(("Dee", "AccZ", "Japan"))
+    dee = buyer(answer, "Dee")
+    assert (dee["key"], dee["me"], dee["spend"], dee["leads"], dee["ftds"]) == ("dee", False, 0, 0, 0)
+    assert {k: answer[k] for k in ("rows", "totals", "countries")} == {k: plain[k] for k in ("rows", "totals", "countries")}
+    assert answer["buyers"][:-1] == plain["buyers"]
+
+
+def test_items_are_returned_without_statistics():
+    answer = _without(("Ann", "AccA", "Mexico"), ("Dee", "AccZ", ""), df=pd.DataFrame())
+    assert answer["stats_available"] is False
+    assert _listed(answer) == [("dee", "AccZ"), ("ann", "AccA")]   # by country, none first
+    assert buyer(answer, "Dee")["spend"] is None
+
+
+def test_hub_failure_keeps_the_traffic_complete(env, monkeypatch):
+    from src.web import company_teams
+
+    company_teams.forget()
+    calls = []
+
+    def call(_http, _method, path, _key, body=None):
+        calls.append(path)
+        if path == "/v1/operational-scope":
+            return 200, {"actor": {"email": env["email"], "role": env["role"]}}
+        return 404, {"error": "not found"}
+
+    monkeypatch.setattr(my_buyers, "_call", call)
+    status, data = read()
+    company_teams.forget()
+    assert status == 200 and "/v1/company-accounts" in calls
+    assert data["accounts_without_spend"] == {"available": False, "items": []}
+    assert len(data["rows"]) == 4 and data["totals"]["ftds"] == 3
+
+
+def test_the_request_carries_accounts_without_an_address_or_hash(env, monkeypatch):
+    from src.web import company_teams
+
+    company_teams.forget()
+    hub = {"accounts": [{"account": "AccZ", "country": "Mexico", "name": "Bob", "match": "b" * 64}]}
+    monkeypatch.setattr(my_buyers, "_call", lambda _h, _m, path, _k, body=None: (
+        200, {"actor": {"email": env["email"], "role": env["role"]}} if path == "/v1/operational-scope"
+        else hub if path == "/v1/company-accounts" else None))
+    status, data = read()
+    company_teams.forget()
+    assert status == 200 and _listed(data) == [("bob", "AccZ")]
+    text = json.dumps(data)
+    assert "@" not in text and "b" * 64 not in text and "match\"" not in text
