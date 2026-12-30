@@ -248,7 +248,7 @@ def test_the_page_never_scrolls_sideways_and_the_tables_do(home, width):
     assert page.locator("#aov .aov-sheet").evaluate("e => e.scrollWidth >= 1040")
 
 
-@pytest.mark.parametrize("width", [1366, 1920])
+@pytest.mark.parametrize("width", [1366, 1440, 1920])
 def test_every_column_and_button_of_company_traffic_fits_without_scrolling(home, width):
     page = home(width=width)
     site.open_accounts(page)

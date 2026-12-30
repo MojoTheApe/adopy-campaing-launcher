@@ -208,7 +208,7 @@
   }
 
   function columns(first, second) {
-    return '<colgroup>' + [19, 10.5, 7, 5.5, 5, 5.5, 6.5, 6, 8, 6.5, 6.5, 14].map(function (w) { return '<col style="width:' + w + '%">'; }).join('') +
+    return '<colgroup>' + '<col>'.repeat(12) +     // the widths are in _company_traffic.html
       '</colgroup><thead><tr><th scope="col" class="ct-l">' + first + '<th scope="col" class="ct-l">' + second +
       '<th scope="col">Spend<th scope="col">Leads<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col">CR' +
       '<th scope="col">Net Deposit<th scope="col" title="Player value: net deposit per FTD">PV' +
