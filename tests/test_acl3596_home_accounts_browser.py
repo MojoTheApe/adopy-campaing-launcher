@@ -35,7 +35,7 @@ GROUPS = """() => {
   for (const tr of document.querySelectorAll('#ct-body table tbody tr')) {
     const text = i => tr.cells[i].innerText.trim();
     if (tr.classList.contains('ct-group')) out.push({country: tr.querySelector('[data-ct-country]').dataset.ctCountry,
-      sums: [text(2), text(4), text(5), text(6)], accounts: []});
+      sums: [text(2), text(4), text(5), text(6)], more: [text(3), text(7), text(8), text(9)], accounts: []});
     else if (tr.classList.contains('ct-acct')) {
       const b = tr.querySelector('[data-ct-account]');
       out.at(-1).accounts.push({name: tr.querySelector('.ct-acct-name').textContent, buyer: text(1),
@@ -79,6 +79,9 @@ def test_campaigns_stand_under_their_account_and_buyer_and_the_sums_add_up(home)
         assert sum(c["ftds"] for c in account["campaigns"]) == int(account["sums"][1])
     spend = sum(int(a["sums"][0].strip("$").replace(",", "")) for a in country["accounts"])
     assert country["sums"][:2] == [f"${spend:,}", str(sum(int(a["sums"][1]) for a in country["accounts"]))]
+    net = sum(200 * x[6] - 100 for x in LAUNCHES if x[1] == "Peru")
+    leads, ftds = (sum(x[i] for x in LAUNCHES if x[1] == "Peru") for i in (5, 6))
+    assert country["more"] == [f"{leads:,}", f"{ftds / leads * 100:.1f}%", site.money(net), site.money(net / ftds)]
     assert country["accounts"][0]["more"] == ["30", "16.7%", "$900", "$180"]       # leads, CR, net deposit, player value
     assert page.locator("#ct-body tr.ct-row .ct-acc").count() == 0                 # the account is not repeated
     assert not page.errors, page.errors

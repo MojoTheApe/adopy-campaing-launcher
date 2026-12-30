@@ -91,11 +91,12 @@ def test_every_market_team_and_buyer_choice_gives_the_right_tiles_totals_and_row
                 if rows:
                     cells = total_row(page)
                     assert cells[1] == f"{len(rows)} campaign{'' if len(rows) == 1 else 's'}", where
-                    assert cells[2] == f"${sum(x[4] for x in rows):,}" and cells[4] == str(sum(x[6] for x in rows)), where
+                    assert cells[2] == f"${sum(x[4] for x in rows):,}" and cells[4] == f"{sum(x[6] for x in rows):,}", where
                     leads, ftds = sum(x[5] for x in rows), sum(x[6] for x in rows)
                     net = ftds * 200 - 100 * len(rows)
                     assert cells[3] == f"{leads:,}" and cells[7] == f"{ftds / leads * 100:.1f}%", where
                     assert cells[8] == f"{'-' if net < 0 else ''}${abs(net):,}", where
+                    assert cells[9] == (site.money(net / ftds) if ftds else "—"), where
                 else:
                     expect(page.locator("#ct-body .ct-none")).to_have_text("No campaigns for this choice.")
     assert not page.errors, page.errors
@@ -141,6 +142,81 @@ def test_colours_results_budgets_and_advice_buttons(home):
         assert set(shown.evaluate_all("els => els.map(e => e.dataset.advice)")) <= {advice}
     page.locator('[data-ct-advice=""]').click()
     expect(rows).to_have_count(sum(x[1] == "Peru" for x in site.LAUNCHES))
+
+
+def test_results_on_the_board_and_in_my_campaigns_keep_their_words_and_colours(home):
+    launches = [*site.LAUNCHES, (0, "Peru", "Demo_AM05", 3, 360, 12, 0)]
+    page = home(traffic=site.answer(site.frame(launches)))
+    read = """box => [...document.querySelectorAll(box)].map(e => {
+      const r = e.querySelector('.ct-res'); return [e.querySelector('.ct-actions').dataset.account, r.textContent, r.dataset.tone]; })"""
+    assert sorted(page.evaluate(read, "#aov tr.ct-launch")) == [
+        ["Demo_AM01", "17% above goal", "y"], ["Demo_AM01", "35% below goal", "g"], ["Demo_AM02", "117% above goal", "r"],
+        ["Demo_AM03", "Too early", "e"], ["Demo_AM04", "16% below goal", "g"], ["Demo_AM05", "No FTDs", "r"]]
+    page.locator('[data-ct-view="board"]').click()
+    assert sorted(page.evaluate(read, '#ct-body [data-column="raise"] .ct-item')) == [
+        ["Demo_AM01", "35% below goal", "g"], ["Demo_AM04", "16% below goal", "g"]]
+    assert sorted(page.evaluate(read, '#ct-body [data-column="stop"] .ct-item')) == [
+        ["Demo_AM02", "117% above goal", "r"], ["Demo_AM05", "No FTDs", "r"]]
+    others = page.evaluate(read, '#ct-body [data-column="others"] .ct-item')
+    assert ["Demo_BO11", "46% below goal", "g"] in others and all(tone == "g" for _, _, tone in others)
+    assert not page.errors, page.errors
+
+
+# amounts that are cut or stand on two lines
+BROKEN = """() => [...document.querySelectorAll('.ct-table tbody td:nth-child(n+3):nth-child(-n+11)')].filter(td => {
+      const r = document.createRange(); r.selectNodeContents(td);
+      return td.scrollWidth > td.clientWidth || new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1; }).map(td => td.innerText)"""
+
+
+def late_money(currency="USD") -> dict:
+    """Two campaigns that run, and stopped ones without spend and FTDs whose players still move money or arrive late."""
+    df = site.frame([(0, "Peru", "Demo_AM01", 1, 100, 5, 1), (1, "Peru", "Demo_NV21", 2, 100, 5, 1), (0, "Peru", "Demo_AM01", 3, 0, 2, 0),
+                     (3, "Peru", "Demo_BO11", 4, 0, 0, 0), (3, "Chile", "Demo_BO12", 5, 0, 1, 0), (3, "Chile", "Demo_BO12", 6, 0, 0, 0)])
+    df["$ Net"] = [200.0, -641.0, 30.0, -80.0, -9.0, 0.0]
+    data = site.answer(df)
+    for row in data["rows"]:
+        if row["account"] == "Demo_BO11":
+            row["currency"] = currency
+    return data
+
+
+def test_money_and_leads_of_stopped_campaigns_are_in_the_sums_but_not_in_the_list(home):
+    page = home(traffic=late_money())
+    tiles = page.evaluate(TILES)
+    site.open_accounts(page)
+    row = lambda cls: page.locator(f"#ct-body tr.{cls}").first.locator("td").all_inner_texts()[1:10]  # noqa: E731
+    # buyer, spend, leads, FTDs, CPL, CPA, CR, net deposit, PV
+    assert row("ct-total") == ["2 campaigns", "$200", "13", "2", "$16", "$100", "15.4%", "-$500", "-$250"]
+    assert row("ct-group") == ["2 buyers", "$200", "12", "2", "$17", "$100", "16.7%", "-$491", "-$245"]
+    assert row("ct-acct") == ["Me", "$100", "7", "1", "$15", "$100", "14.3%", "$230", "$230"]
+    expect(page.locator("#ct-body tr.ct-row")).to_have_count(2)
+    expect(page.locator("#ct-body tr.ct-acct")).to_have_count(2)
+    expect(page.locator("#ct-body tr.ct-group")).to_have_count(1)
+    expect(page.locator('[data-ct-advice=""]')).to_have_text("All campaigns 2")
+    assert "10 leads" not in str(tiles) and tiles[0]["ftds"] == "2 FTDs" and "CPL $20" in tiles[0]["text"], "tiles stay as they were"
+    choose(page, "b", ["nora vale"])
+    assert total_row(page)[8:10] == ["-$641", "-$641"], "the filters hold for them too"
+    choose(page, "b", ["alex moor"])
+    assert total_row(page)[8:10] == ["$230", "$230"]
+
+
+def test_late_money_in_another_currency_is_not_added_up_and_spoils_nothing_else(home):
+    page = home(traffic=late_money("EUR"))
+    total = total_row(page)
+    assert total[2:8] == ["$200", "13", "2", "$16", "$100", "15.4%"] and total[8:10] == ["—", "—"]
+
+
+@pytest.mark.parametrize("width", [1366, 1440, 1920])
+def test_seven_digit_amounts_stand_whole_on_one_line(home, width):
+    launches = [(0, "Peru", "Demo_AM01", 1, 1050000, 55000, 10500)]
+    df = site.frame(launches)
+    df["$ Net"] = -1050000.0
+    page = home(width=width, traffic=site.answer(df))
+    site.open_accounts(page)
+    cells = total_row(page)
+    assert cells[2:5] == ["$1,050,000", "55,000", "10,500"] and cells[8:10] == ["-$1,050,000", "-$100"]
+    broken = page.evaluate(BROKEN)
+    assert not broken, broken
 
 
 def test_closed_countries_are_drawn_only_when_opened(home):
@@ -275,6 +351,8 @@ def test_long_amounts_are_shown_whole(home, currency, width):
     cut = page.evaluate("""() => [...document.querySelectorAll('.ct-table td')]
       .filter(e => e.scrollWidth > e.clientWidth).map(e => e.innerText)""")
     assert not cut, cut
+    if currency == "USD":
+        assert page.evaluate(BROKEN) == []
 
 
 def test_cr_is_a_dash_without_leads_and_zero_without_ftds(home):
