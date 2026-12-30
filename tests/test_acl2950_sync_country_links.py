@@ -132,7 +132,8 @@ def test_account_removed_from_the_hub_is_not_placed(env):
     assert links() == [("Keep", "Peru")]                        # и на 304 тоже
 
 
-def test_account_removed_by_hand_is_not_placed(env):
+def test_account_removed_by_hand_is_not_placed(env, monkeypatch):
+    monkeypatch.setattr(ua, "me", lambda: "buyer@adopy.test")
     class OlderHub(Hub):
         def __call__(self, method, url, headers, body):
             if url.endswith("/v1/my-accounts/remove"):

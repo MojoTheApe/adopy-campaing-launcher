@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import logging
 import os
@@ -663,6 +664,7 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
 
     from src.web import hub_fill
 
+    mark = next(_order)                          # removals made from here on are newer than anything read below
     state = load_state()
     etag = "" if not web and hub_fill.map_changed() else state["etag"]
     for attempt in (0, 1):
@@ -723,15 +725,17 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     filled = True if web else hub_fill.run(http, key, data["accounts"], report=moved)
     if not filled or not completed:
         hdrs = {}                                # read the whole list next time: some fields still have to be sent
-    result = merge_into_map(_with_unsent(data["accounts"], key, web), state["names"], keep=flushed["queued"])
+    result = merge_into_map(_with_unsent(data["accounts"], key, web, mark), state["names"], keep=flushed["queued"])
     if not web:
         hub_fill.remember_map()
     # A removal stays until the person adds the account again: also one the Hub never had a row for (statistics
     # only, another spelling). What is assigned on the Hub now (re-added on another computer) is listed again.
     active = {_name_key(a.get("account_name")) for a in data["accounts"] if isinstance(a, dict) and not a.get("removed_at")}
-    waiting = pending_removals(_email_of(key))
+    now = load_state()["removed"]                # the person may have removed or added while the list was read
+    removed_now = _since(me(), mark, "remove")
+    waiting = pending_removals(_email_of(key)) + [n for n in now if _name_key(n) in removed_now]
     leaving = {_name_key(n) for n in waiting}
-    kept = [n for n in state["removed"] if _name_key(n) not in active]
+    kept = [n for n in now if _name_key(n) not in active]
     removed = list({_name_key(n): n for n in kept + result["removed"] + waiting
                     if _name_key(n) not in active or _name_key(n) in leaving}.values())
     changed = result["changed"] or {_name_key(n) for n in removed} != {_name_key(n) for n in state["removed"]}
@@ -744,12 +748,13 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     return out
 
 
-def _with_unsent(accounts: list, key: str, web: bool) -> list[dict]:
+def _with_unsent(accounts: list, key: str, web: bool, mark: int) -> list[dict]:
     """The Hub list with this person's changes that are still waiting: they win until the Hub has them."""
     waiting = {} if web else {_name_key(r["account_name"]): r for r in load_pending(_email_of(key))}
     rows = [{**a, **{f: v for f, v in (waiting.get(_name_key(a.get("account_name"))) or {}).items() if f in SERVER_FIELDS}}
             for a in accounts if isinstance(a, dict)]
-    leaving = pending_removals(_email_of(key))
+    removed_now = _since(me(), mark, "remove")
+    leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _name_key(n) in removed_now]
     return [{**a, "removed_at": "pending"} if leaving and hub_name(leaving, str(a.get("account_name") or "").strip())
             else a for a in rows]
 
@@ -843,6 +848,8 @@ ADD_FIELDS = ("account_name", *SERVER_FIELDS)
 #: Метка строки очереди: человек изменил аккаунт, который на хабе уже есть. На хаб не уходит.
 EDIT = "edit"
 _PENDING_FILE = "hub_pending_adds.json"
+#: The Hub takes this many removals in one request.
+REMOVE_PART = 500
 _pending_lock = threading.Lock()
 #: Ответы хаба, после которых строку стоит слать снова: сеть, перегрузка, ключ просрочен (синхронизация его
 #: обновит), адреса ещё нет на хабе (хаб не обновлён).
@@ -987,16 +994,42 @@ def waiting_for_others(email: str) -> set[str]:
 # -- ACL-3601: an account is added or removed ---------------------------------
 
 def me() -> str:
-    """Whose list this is: the signed-in person, in Web the person of the workspace."""
-    return _email_of(load_key()) if _web_child() else signed_in.current()
+    """Whose list this is: the signed-in person, in Web the person of the workspace. Empty: nobody is known."""
+    if _web_child():
+        return _email_of(load_key()) or (os.environ.get("ACL_WEB_USER") or "").strip().lower()
+    return signed_in.current() or _email_of(load_key())
+
+
+class SignInNeeded(Exception):
+    """A removal belongs to a person; with nobody known it would count for whoever signs in later."""
+
+    def __init__(self) -> None:
+        super().__init__("Sign in with Google to remove an account. Nothing was changed.")
+
+
+#: The person's latest action on an account in this process: a sync that was already talking to the Hub must not
+#: undo it. (email, name key) -> (order, "add" | "remove").
+_actions: dict = {}
+_order = itertools.count(1)
+
+
+def _act(email: str, keys: Iterable[str], kind: str) -> None:
+    for key in keys:
+        _actions[(email, key)] = (next(_order), kind)
+
+
+def _since(email: str, mark: int, kind: str) -> set[str]:
+    """Name keys whose latest action is `kind` and came after `mark`."""
+    return {key for (owner, key), (order, done) in list(_actions.items()) if owner == email and done == kind and order > mark}
 
 
 def pending_removals(email: str) -> list[str]:
-    """Accounts removed here that the Hub has not heard about yet."""
+    """Accounts this person removed here that the Hub has not heard about yet."""
+    email = (email or "").lower()
     block = _read_pending_file().get("removes")
-    block = block if isinstance(block, dict) else {}
-    owners = dict.fromkeys([UNSIGNED, (email or "").lower()])
-    return [n for owner in owners for n in block.get(owner) or [] if isinstance(n, str) and n.strip()]
+    if not email or not isinstance(block, dict):
+        return []
+    return [n for n in block.get(email) or [] if isinstance(n, str) and n.strip()]
 
 
 def removed_keys() -> set[str]:
@@ -1013,9 +1046,7 @@ def _edit_queue(email: str, *, drop: set[str], add: list[str] = [], drop_adds: s
         data = _read_pending_file()
         block = data.get("removes") if isinstance(data.get("removes"), dict) else {}
         email = (email or "").lower()
-        for owner in dict.fromkeys([UNSIGNED, email]):
-            block[owner] = [n for n in block.get(owner) or [] if _name_key(n) not in drop]
-        block[email] = block[email] + add
+        block[email] = [n for n in block.get(email) or [] if _name_key(n) not in drop] + add
         by_email = _rows_by_owner(data, "by_email")
         by_email[email] = [r for r in by_email.get(email, []) if _name_key(r["account_name"]) not in drop_adds]
         _write_pending_file(by_email, _rows_by_owner(data, "attention"), block)
@@ -1025,6 +1056,7 @@ def restore(names: Iterable[str]) -> None:
     """The person added these accounts again: a removal still waiting is dropped and they are listed."""
     keys = {_name_key(n) for n in names}
     email = me()
+    _act(email, keys, "add")
     if keys & {_name_key(n) for n in pending_removals(email)}:
         _edit_queue(email, drop=keys)
     state = load_state()
@@ -1041,6 +1073,9 @@ def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]
     if not names:
         return []
     email, keys = me(), {_name_key(n) for n in names}
+    if not email:
+        raise SignInNeeded()
+    _act(email, keys, "remove")
     _edit_queue(email, drop=keys, add=names, drop_adds=keys)
     state = load_state()
     _save_state(state["names"], "", removed=[n for n in state["removed"] if _name_key(n) not in keys] + names)
@@ -1053,10 +1088,10 @@ def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]
 def flush_removals(http: Http, key: str) -> dict:
     """Send the waiting removals (POST /v1/my-accounts/remove), spelled as the Hub spells them. Never raises.
 
-    No answer, or a Hub that does not know the route yet: they stay in the queue."""
-    email = _email_of(key)
-    block = _read_pending_file().get("removes")
-    queued = list(block.get(email) or []) if email and isinstance(block, dict) else []
+    No answer, or a Hub that does not know the route yet: they stay in the queue. An account the person added
+    again while the removal was on its way is added again after it."""
+    email, mark = _email_of(key), next(_order)
+    queued = pending_removals(email)
     out = {"sent": 0, "left": queued}
     if not queued:
         return out
@@ -1067,15 +1102,19 @@ def flush_removals(http: Http, key: str) -> dict:
         active = [str(a.get("account_name") or "").strip() for a in data["accounts"]
                   if isinstance(a, dict) and not a.get("removed_at")]
         theirs = [n for n in active if hub_name(queued, n)]
-        if theirs:
+        for start in range(0, len(theirs), REMOVE_PART):
             status, _h, _data = http("POST", hub_url() + "/v1/my-accounts/remove",
                                      {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                       "User-Agent": "acl-dashboard"},
-                                     json.dumps({"account_names": theirs}).encode("utf-8"))
+                                     json.dumps({"account_names": theirs[start:start + REMOVE_PART]}).encode("utf-8"))
             if status != 200:
                 log.info("Hub remove: hub answered %s.", status)
                 return out
-        _edit_queue(email, drop={_name_key(n) for n in queued})
+        added = _since(email, mark, "add")
+        _edit_queue(email, drop={_name_key(n) for n in queued} - _since(email, mark, "remove"))
+        again = [{"account_name": n} for n in theirs if _name_key(n) in added]
+        if again and add_to_hub(again, http, since=mark)["status"] != "ok":
+            queue_pending(email, again)
     except Exception:  # noqa: BLE001 - no network: the queue keeps them
         log.info("Hub remove: the hub did not answer.")
         return out
@@ -1169,7 +1208,7 @@ def take_attention(email: str) -> list[dict]:
         return notes
 
 
-def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
+def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None = None) -> dict:
     """POST /v1/my-accounts/add {rows} ключом юзера. Не бросает.
 
     {'status': 'no_key'} — ключа нет (или он не нашего вида), хаб не вызывался.
@@ -1181,6 +1220,9 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
     if not email:
         return {"status": "no_key"}
     http = http or _urllib_http
+    if since is None:           # the person's own Add, not the sending of something queued earlier
+        since = next(_order)
+        _act(me(), {_name_key(r.get("account_name")) for r in rows}, "add")
     # ACL-3498: in Web an account may be with several people; two Desktop computers have no common profile guard.
     body = json.dumps({"rows": [_add_row(r) for r in rows], **({"share": True} if _web_child() else {})}).encode("utf-8")
     try:
@@ -1200,7 +1242,11 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
                                                         **({"shared": True} if item.get("shared") is True else {})}
         added = [n for n, r in out.items() if r["status"] in ("added", "already_mine")]
         if added:
-            restore(added)          # ACL-3601: added again after a removal
+            gone = _since(me(), since, "remove")      # removed while this add was on its way: the removal wins
+            restore(n for n in added if n not in gone)          # ACL-3601: added again after a removal
+            if gone & set(added):
+                _edit_queue(me(), drop=gone & set(added),
+                            add=[r["account_name"] for r in rows if _name_key(r.get("account_name")) in gone])
         return {"status": "ok", "email": email, "results": out}
     if status >= 500 or status in _RETRY_STATUSES or status == 200:
         log.info("Hub add: hub answered %s.", status)
@@ -1273,12 +1319,13 @@ def flush_pending(http: Http, key: str) -> dict:
     empty = {"queued": [], "sent": 0, "left": [], "taken": [], "refused": 0}
     if not email:
         return empty
+    mark = next(_order)
     rows = load_pending(email)
     if not rows:
         return empty
     queued = [r["account_name"] for r in rows]
     adds = [r for r in rows if not r.get(EDIT)]
-    answer = add_to_hub(adds, http) if adds else {"status": "ok", "email": email, "results": {}}
+    answer = add_to_hub(adds, http, since=mark) if adds else {"status": "ok", "email": email, "results": {}}
     if answer["status"] in ("no_key", "offline"):
         return {**empty, "queued": queued, "left": queued}
     done, notes, left, taken = [], [], [], []

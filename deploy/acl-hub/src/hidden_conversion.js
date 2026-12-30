@@ -1,9 +1,11 @@
 // ACL-3601: old "hidden" marks become removals, once. POST /api/hidden-conversion {mode} - OWNER_KEY only.
-//   dry_run  - counts per person and the rows that would change; writes nothing.
-//   apply    - a marked account that is still assigned is removed (soft, with the person's countries of it). The rows as
-//              they were are kept in hidden_conversion_backup. Runs once; after a rollback it can run again.
+//   dry_run  - counts per person, the rows that would change and the marked accounts kept; writes nothing.
+//   apply    - a marked account that is still assigned and was not taken into use again is removed (soft, with the
+//              person's countries of it). The rows as they were are kept in hidden_conversion_backup. A kept account
+//              loses its mark for good. Runs once; after a rollback it can run again.
 //   rollback - puts back exactly what the apply removed; a row changed since then is left as it is.
-// user_hidden itself is not changed: the new app does not read it, and an older app keeps what it showed.
+// "Taken into use again": assigned or added again, or put into a country, not before the mark. Dates that cannot be
+// compared keep the account. The other user_hidden rows are not changed: an older app keeps what it showed.
 import { json } from "./respond.js";
 import { isOwner } from "./auth.js";
 
@@ -13,24 +15,37 @@ const MARKED = "EXISTS (SELECT 1 FROM user_hidden h WHERE h.user_email = t.user_
 // A country goes only when the assignment itself goes: a mark without an assignment changes nothing.
 const ASSIGNED = "EXISTS (SELECT 1 FROM account_assignments a WHERE a.user_email = t.user_email "
   + "AND a.account_name = t.account_name AND a.removed_at IS NULL)";
+// The mark is newer than the assignment and than every country of the account. julianday() of an unreadable date is
+// NULL, and every comparison with NULL keeps the account.
+const UNUSED = "EXISTS (SELECT 1 FROM account_assignments a JOIN user_hidden h ON h.user_email = a.user_email "
+  + "AND h.account_name = a.account_name AND h.hidden = 1 WHERE a.user_email = t.user_email "
+  + "AND a.account_name = t.account_name AND a.removed_at IS NULL "
+  + "AND julianday(h.updated_at) > julianday(a.assigned_at) AND NOT EXISTS (SELECT 1 FROM user_links l "
+  + "WHERE l.user_email = a.user_email AND l.account_name = a.account_name AND l.kind = 'country' "
+  + "AND l.removed_at IS NULL AND COALESCE(julianday(l.updated_at) >= julianday(h.updated_at), 1)))";
+// Marked and assigned, but taken into use again: (user_hidden h) rows.
+const KEPT_MARK = "h.hidden = 1 AND EXISTS (SELECT 1 FROM account_assignments t WHERE t.user_email = h.user_email "
+  + `AND t.account_name = h.account_name AND t.removed_at IS NULL AND NOT ${UNUSED})`;
 
 async function plan(env) {
-  const [assignments, links, marks] = await env.DB.batch([
-    env.DB.prepare(`SELECT t.* FROM account_assignments t WHERE t.removed_at IS NULL AND ${MARKED} ORDER BY t.user_email, t.account_name`),
-    env.DB.prepare(`SELECT t.* FROM user_links t WHERE t.removed_at IS NULL AND ${MARKED} AND ${ASSIGNED} `
+  const [assignments, links, marks, kept] = await env.DB.batch([
+    env.DB.prepare(`SELECT t.* FROM account_assignments t WHERE t.removed_at IS NULL AND ${UNUSED} ORDER BY t.user_email, t.account_name`),
+    env.DB.prepare(`SELECT t.* FROM user_links t WHERE t.removed_at IS NULL AND ${UNUSED} `
       + "ORDER BY t.user_email, t.account_name, t.kind, t.value"),
     env.DB.prepare("SELECT user_email, count(*) AS n FROM user_hidden WHERE hidden = 1 GROUP BY user_email"),
+    env.DB.prepare(`SELECT h.user_email, h.account_name FROM user_hidden h WHERE ${KEPT_MARK} ORDER BY h.user_email, h.account_name`),
   ]);
   const people = new Map();
   const of = (email) => {
-    if (!people.has(email)) people.set(email, { user_email: email, marks: 0, accounts: 0, countries: 0 });
+    if (!people.has(email)) people.set(email, { user_email: email, marks: 0, accounts: 0, countries: 0, kept: 0 });
     return people.get(email);
   };
   for (const r of marks.results) of(r.user_email).marks = r.n;
   for (const r of assignments.results) of(r.user_email).accounts += 1;
   for (const r of links.results) of(r.user_email).countries += 1;
+  for (const r of kept.results) of(r.user_email).kept += 1;
   return { people: [...people.values()].sort((a, b) => (a.user_email < b.user_email ? -1 : 1)),
-    assignments: assignments.results, links: links.results };
+    assignments: assignments.results, links: links.results, kept: kept.results };
 }
 
 async function state(env) {
@@ -44,7 +59,7 @@ async function apply(env) {
   const keep = (source, table, alias) => env.DB.prepare(
     "INSERT INTO hidden_conversion_backup (applied_at, source, user_email, account_name, kind, value, old_row) "
     + `SELECT ?, '${source}', t.user_email, t.account_name, ${alias.kind}, ${alias.value}, ${alias.row} FROM ${table} t `
-    + `WHERE t.removed_at IS NULL AND ${MARKED} AND ${ASSIGNED}`).bind(at);
+    + `WHERE t.removed_at IS NULL AND ${UNUSED}`).bind(at);
   const columns = (names) => `json_object(${names.map((n) => `'${n}', t.${n}`).join(", ")})`;
   // One transaction. The plain INSERT of id 1 fails for a second run at the same moment and undoes all of it.
   await env.DB.batch([
@@ -53,6 +68,8 @@ async function apply(env) {
     keep("assignment", "account_assignments", { kind: "NULL", value: "NULL", row: columns(["account_name", "ad_account_id",
       "page_id", "page_name", "country", "multilogin_instance", "folder_id", "profile_id", "assigned_by", "assigned_at"]) }),
     keep("link", "user_links", { kind: "t.kind", value: "t.value", row: columns(["kind", "value", "updated_at"]) }),
+    // Before anything is removed: the marks of the kept accounts, so no later run takes them.
+    env.DB.prepare(`UPDATE user_hidden AS h SET hidden = 0, updated_at = ? WHERE ${KEPT_MARK}`).bind(at),
     env.DB.prepare("INSERT INTO assignment_log (at, actor_email, action, user_email, account_name) "
       + "SELECT ?, ?, 'remove', user_email, account_name FROM hidden_conversion_backup "
       + "WHERE applied_at = ? AND source = 'assignment'").bind(at, BY, at),
@@ -85,10 +102,16 @@ async function rollback(env) {
   const out = await env.DB.batch([
     env.DB.prepare("INSERT INTO assignment_log (at, actor_email, action, user_email, account_name) "
       + `SELECT ?, ?, 'add', user_email, account_name FROM account_assignments WHERE ${restorable}`).bind(now, BY, at, at, at),
-    env.DB.prepare("UPDATE user_links SET removed_at = NULL, updated_at = ? WHERE removed_at = ? AND EXISTS "
+    // Before the assignments: a country comes back only together with its assignment, with the date it had.
+    env.DB.prepare("UPDATE user_links SET removed_at = NULL, updated_at = (SELECT json_extract(b.old_row, '$.updated_at') "
+      + "FROM hidden_conversion_backup b WHERE b.applied_at = ? AND b.source = 'link' "
+      + "AND b.user_email = user_links.user_email AND b.account_name = user_links.account_name "
+      + "AND b.kind = user_links.kind AND b.value = user_links.value) WHERE removed_at = ? AND EXISTS "
       + "(SELECT 1 FROM hidden_conversion_backup b WHERE b.applied_at = ? AND b.source = 'link' "
       + "AND b.user_email = user_links.user_email AND b.account_name = user_links.account_name "
-      + "AND b.kind = user_links.kind AND b.value = user_links.value)").bind(now, at, at),
+      + "AND b.kind = user_links.kind AND b.value = user_links.value) AND EXISTS (SELECT 1 FROM account_assignments "
+      + "WHERE account_assignments.user_email = user_links.user_email "
+      + `AND account_assignments.account_name = user_links.account_name AND ${restorable})`).bind(at, at, at, at, at, at),
     env.DB.prepare(`UPDATE account_assignments SET removed_at = NULL WHERE ${restorable}`).bind(at, at, at),
     env.DB.prepare("UPDATE hidden_conversion SET rolled_back_at = ? WHERE id = 1").bind(now),
   ]);

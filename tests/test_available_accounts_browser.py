@@ -38,6 +38,7 @@ def _script() -> str:
 def app_client(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr("src.web.user_accounts.load_key", lambda: "")
+    monkeypatch.setattr("src.web.user_accounts.me", lambda: "buyer@adopy.test")   # a removal belongs to a person
     monkeypatch.setattr(links, "get_local_config_dir", lambda: str(tmp_path))
     map_path = str(tmp_path / "ad_account_map.csv")
     monkeypatch.setattr(links, "get_ad_account_map_path", lambda: map_path)

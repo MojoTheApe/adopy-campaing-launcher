@@ -1629,7 +1629,8 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
 
     Строки из отчёта (`open_recs`, `account_rows`) могут принадлежать другому
     байеру той же машины: убираем их из этой отрисовки (отчёт уже скопирован).
-    Аккаунт без строки в карте никому не принадлежит и остаётся, как в списке."""
+    ACL-3601: на Desktop остаются только аккаунты из списка Accounts (`_own_desktop_accounts`): тот, кого знают лишь
+    общий лист или статистика, предлагается в Add."""
     from src.web import account_buyer as _ab
     from src.web.buyer import get_selected_cm
 
@@ -1649,16 +1650,36 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
         return
     selected = (get_selected_cm() or "").strip()
     tag_map = _ab.tags()
+    own = _own_desktop_accounts()
     for country in report.get("countries", []):
         recs = country.get("open_recs")
         if isinstance(recs, dict):
-            country["open_recs"] = {k: v for k, v in recs.items() if _ab.is_visible(k, selected, tag_map)}
+            country["open_recs"] = {k: v for k, v in recs.items() if _ab.is_visible(k, selected, tag_map) and own(k)}
         rows = country.get("account_rows")
         if isinstance(rows, list):
             country["account_rows"] = [
                 r for r in rows
                 if not isinstance(r, dict)
-                or _ab.is_visible(r.get("account_label") or r.get("account") or "", selected, tag_map)]
+                or (_ab.is_visible(r.get("account_label") or r.get("account") or "", selected, tag_map)
+                    and own(r.get("account_label") or r.get("account") or ""))]
+
+
+def _own_desktop_accounts():
+    """ACL-3601: is this account in the person's list on Desktop: connected here or put into a country, not removed."""
+    from src.web import account_links, user_accounts
+
+    path = get_ad_account_map_path()
+    entries = load_ad_account_map(path) if os.path.isfile(path) else {}
+    who = _account_identities(None)
+    linked = {who(account) for account, _country in account_links.all_pairs("country")}
+    removed = user_accounts.removed_keys()
+
+    def own(label: str) -> bool:
+        if user_accounts.is_removed(label, removed) \
+                or user_accounts.is_removed(map_name_for(entries, label) or label, removed):
+            return False
+        return resolve_account_entry(entries, label) is not None or who(label) in linked
+    return own
 
 
 def _drop_builder_hidden_rows(report: dict) -> int:
@@ -5421,7 +5442,7 @@ def api_accounts_overview() -> JSONResponse:
         removed = _uacc.removed_keys()
         own = getattr(allowed, "own", set(allowed))
         for key, grant in allowed.items():
-            # ACL-3601: the list is what the person added or was assigned; the rest of the scope is offered under Add.
+            # ACL-3601: the list is what the person added or was assigned, not the rest of a lead's team scope.
             if key not in own or _uacc.is_removed(grant.account, removed):
                 continue
             entry = resolve_account_entry(local, grant.account)
@@ -5513,6 +5534,7 @@ def api_accounts_overview() -> JSONResponse:
     # «Available accounts», где у строки нет ни ячейки спенда, ни кнопки Read —
     # то есть прочитать его было нельзя никак. Так вёл себя Doc19: связь на
     # диске была, обзор её не спрашивал (ACL-1196).
+    _links = None
     try:
         from src.web import account_links as _links
 
@@ -5543,19 +5565,23 @@ def api_accounts_overview() -> JSONResponse:
     from src.web import user_accounts as _uacc
 
     removed = _uacc.removed_keys()
+    # ACL-3601: put into a country is the person's too, with a map row or without (the same rule as the Builder).
+    who = _account_identities(None)
+    placed = [name for name, _country in _links.all_pairs("country")] if _links is not None else []
+    placed_keys = {who(name) for name in placed}
     for row in sheet_rows:
         label = (row.get("account_label") or row.get("alias") or "").strip()
         entry = resolve_account_entry(account_map, label) if label else None
         # ACL-3601: an account the sheet alone knows (or a removed one) is not the person's own: it is offered
         # under Add.
-        if entry is None or _uacc.is_removed(label, removed) \
+        if (entry is None and (not label or who(label) not in placed_keys)) or _uacc.is_removed(label, removed) \
                 or _uacc.is_removed(map_name_for(account_map, label) or label, removed):
             other_owner_labels.append(label)
             if entry is not None:
                 represented.add(map_name_for(account_map, label))
             continue
         # Connected under another buyer: not on this buyer's screen.
-        if entry is not None and not _ab.is_visible(label, selected_cm, _tags):
+        if not _ab.is_visible(label, selected_cm, _tags):
             continue
         ad_id = (getattr(entry, "ad_account_id", "") or "").strip() if entry else ""
         profile_id = (getattr(entry, "profile_id", "") or "").strip() if entry else ""
@@ -5593,7 +5619,13 @@ def api_accounts_overview() -> JSONResponse:
     # here on purpose — leaving them out would make them impossible to see,
     # edit or disconnect from the only screen that manages the map.
     listed = {a["label"] for a in accounts}
-    for label, entry in account_map.items():
+    # ACL-3601: an account put into a country that neither the sheet nor the map names.
+    placed_only: dict = {}
+    known_here = {who(n) for n in [*listed, *account_map]}
+    for name in placed:
+        if who(name) not in known_here:
+            placed_only.setdefault(who(name), name)
+    for label, entry in [*account_map.items(), *((name, None) for name in placed_only.values())]:
         label = (label or "").strip()
         if not label or label in listed or label in represented or _uacc.is_removed(label, removed):
             continue
@@ -9075,8 +9107,8 @@ async def account_links_edit(request: Request) -> JSONResponse:
                     # The link itself is saved: say so, and name the Builder step that failed.
                     logging.getLogger(__name__).warning("ACL-3178: unhide after link failed", exc_info=True)
                     return JSONResponse({"ok": True, "changed": bool(added),
-                                         "warning": f"Linked, but it is still hidden in the builder: {exc}. "
-                                                    f"Use «show» under the builder."})
+                                         "warning": f"Linked, but the Builder could not bring it back: {exc}. "
+                                                    "Put it into the country again."})
             return JSONResponse({"ok": True, "changed": bool(added or shown)})
 
         if action in ("unlink", "close"):
@@ -9196,6 +9228,11 @@ async def account_map_remove(request: Request) -> JSONResponse:
     else:
         one = (data.get("account_name") or "").strip()
         wanted = [one] if one else []
+    from src.web import user_accounts
+
+    # ACL-3601: a removal belongs to a person. With nobody known nothing is changed at all.
+    if wanted and not user_accounts.me():
+        return JSONResponse({"ok": False, "error": str(user_accounts.SignInNeeded())}, status_code=409)
     # ACL-3592: an account outside the scope leaves only the person's countries and list: its map row and stop stay.
     outside = await _opauth.require_removable(*wanted) if wanted else set()
 
@@ -9272,8 +9309,6 @@ async def account_map_remove(request: Request) -> JSONResponse:
                         _out_of_builder(item["value"], [item["account"]])
 
         from starlette.concurrency import run_in_threadpool
-
-        from src.web import user_accounts
 
         waiting = await run_in_threadpool(user_accounts.remove_accounts, gone)
     except Exception as exc:  # noqa: BLE001

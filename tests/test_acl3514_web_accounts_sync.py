@@ -457,12 +457,15 @@ def test_a_former_name_the_hub_removed_does_not_take_the_account_away(monkeypatc
     assert with_statistics("KLD B90") == {"Chile": ["KLD B90"]}
 
 
-def test_desktop_keeps_listing_as_before(monkeypatch):
-    removed(ACCOUNT)
+def test_desktop_lists_the_persons_account_until_it_is_removed(monkeypatch):
     monkeypatch.delenv("ACL_WEB_USER")
+    links.link(ACCOUNT, "country", "Chile")          # ACL-3601: Desktop lists the person's own accounts
     report = {"countries": [{"country": "Chile", "open_recs": {ACCOUNT: []}}]}
     _drop_other_buyers_builder_rows(report)
     assert list(report["countries"][0]["open_recs"]) == [ACCOUNT]
+    monkeypatch.setattr(user_accounts, "removed_keys", lambda: {ACCOUNT.lower()})
+    _drop_other_buyers_builder_rows(report)
+    assert list(report["countries"][0]["open_recs"]) == []
 
 
 # ── the revision does not ask the Hub while a page is drawn ──────────────

@@ -12,6 +12,7 @@ def _machine(tmp_path, monkeypatch):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr("config.paths.get_local_config_dir", lambda: str(tmp_path))
     monkeypatch.setattr(user_accounts, "load_key", lambda: "")
+    monkeypatch.setattr("src.web.user_accounts.me", lambda: "buyer@adopy.test")   # a removal belongs to a person
 
 
 def _rows(*labels):

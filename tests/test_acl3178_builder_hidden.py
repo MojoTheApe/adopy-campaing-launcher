@@ -53,8 +53,12 @@ def _local_dir(tmp_path, monkeypatch):
     cfg.mkdir()
     monkeypatch.setenv("ACL_CONFIG_DIR", str(cfg))
     monkeypatch.setenv("META_AD_ACCOUNT_MAP_PATH", str(cfg / "ad_account_map.csv"))
+    # ACL-3601: the Builder lists the person's accounts (map or country), not whatever the statistics name.
+    (cfg / "ad_account_map.csv").write_text("account_name,ad_account_id,profile_id\nKLD_TST_901,,\nKLD_TST_902,,\n",
+                                            encoding="utf-8")
     from src.web import buyer
 
+    monkeypatch.setattr(buyer, "default_cm", lambda: "")   # MY_CM_NAME may be left over from the machine .env
     token = buyer._RENDER_CM.set(BUYER)
     yield cfg
     buyer._RENDER_CM.reset(token)
@@ -358,5 +362,5 @@ def test_link_still_succeeds_when_unhide_fails(monkeypatch):
 
     monkeypatch.setattr(bh, "unhide", boom)
     out = _link("KLD_TST_901", "Mexico")
-    assert out["ok"] is True and out["changed"] is True and "still hidden in the builder" in out["warning"]
+    assert out["ok"] is True and out["changed"] is True and "could not bring it back" in out["warning"]
     assert "KLD_TST_901" in account_links.accounts_for("country", "Mexico")

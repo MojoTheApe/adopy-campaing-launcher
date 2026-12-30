@@ -1,9 +1,11 @@
 """ACL-3601: turn old "hidden" marks into removals in the ACL Hub, once.
 
     python scripts/acl_hidden_conversion.py                      dry run: counts per person, nothing is written
+    python scripts/acl_hidden_conversion.py --names FILE         dry run that also writes the account names to FILE
     python scripts/acl_hidden_conversion.py --apply --copy FILE  saves the rows to FILE, then removes them (runs once)
     python scripts/acl_hidden_conversion.py --rollback           puts back what the apply removed
 
+An account the person took into use again after the mark (assigned or added again, or put into a country) is kept.
 Needs ACL_HUB_URL and ACL_HUB_OWNER_KEY. The output and FILE name people: keep them out of the repository.
 Run it only with the owner's approval, after the new Hub is deployed.
 """
@@ -38,7 +40,16 @@ def main(argv: list[str] | None = None, *, post: Post | None = None) -> int:
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--rollback", action="store_true")
     parser.add_argument("--copy", type=Path, help="new file for the rows as they are now; required with --apply")
+    parser.add_argument("--names", type=Path, help="new file for the account names of both groups")
     args = parser.parse_args(argv)
+    repository = Path(__file__).resolve().parents[1]
+    for path in (args.names, args.copy):
+        if path is not None and path.resolve().is_relative_to(repository):
+            print("The file names people: choose a place outside the repository.")
+            return 1
+    if args.names is not None and args.names.exists():
+        print("--names needs the name of a new file.")
+        return 1
     if args.apply and (args.copy is None or args.copy.exists()):
         print("--apply needs --copy with the name of a new file.")
         return 1
@@ -72,10 +83,17 @@ def main(argv: list[str] | None = None, *, post: Post | None = None) -> int:
     if plan is None:
         return 2
     for person in plan["people"]:
-        print(f"{person['user_email']}: {person['marks']} mark(s), {person['accounts']} account(s) to remove, "
-              f"{person['countries']} countr(y/ies) with them")
+        print(f"{person['user_email']}: {person['marks']} mark(s); will be removed: {person['accounts']} account(s), "
+              f"{person['countries']} countr(y/ies) with them; kept, in use again: {person['kept']}")
     total = sum(p["accounts"] for p in plan["people"])
-    print(f"Total: {len(plan['people'])} person(s), {total} account(s) to remove.")
+    kept = sum(p["kept"] for p in plan["people"])
+    print(f"Total: {len(plan['people'])} person(s), {total} account(s) to remove, {kept} kept.")
+    if args.names is not None:
+        with open(args.names, "x", encoding="utf-8") as fh:
+            for title, rows in (("Will be removed", plan["assignments"]), ("Kept, in use again", plan["kept"])):
+                fh.write(f"{title}\n")
+                fh.writelines(f"  {r['user_email']}: {r['account_name']}\n" for r in rows)
+        print(f"Names written to {args.names}")
     if plan.get("state") and not plan["state"].get("rolled_back_at"):
         print(f"Already applied at {plan['state']['applied_at']}.")
         return 2 if args.apply else 0

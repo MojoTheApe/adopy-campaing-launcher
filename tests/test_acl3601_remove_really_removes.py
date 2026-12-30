@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture(autouse=True)
 def _buyer(monkeypatch, env):
     monkeypatch.setattr("src.web.buyer.get_selected_cm", lambda: "")
+    # MY_CM_NAME stays in os.environ once any test has read the machine .env; an untagged map row would then belong
+    # to that buyer and not to the selected one here.
+    monkeypatch.setattr("src.web.buyer.default_cm", lambda: "")
 
 
 class Hub:
@@ -217,6 +220,7 @@ def test_sheet_only_and_removed_accounts_are_not_listed_as_own(env, monkeypatch)
     write_map(env, [{"account_name": "Mine"}, {"account_name": "Gone"}])
     monkeypatch.setattr(web, "get_ad_account_map_path", lambda: str(env / "map.csv"))
     monkeypatch.setattr("src.analysis_agent.gsheet_accounts.fetch_account_rows", lambda: [{"account_label": "Sheet Only"}, {"account_label": "Mine"}])
+    monkeypatch.setattr(ua, "me", lambda: EMAIL)
     client = TestClient(web.app, base_url="http://localhost")
     assert client.post("/account-map-remove", json={"account_name": "Gone"}).json()["ok"]
     body = client.get("/api/accounts-overview").json()
@@ -238,8 +242,9 @@ def test_no_hidden_state_or_action_is_left_in_the_interface():
 
 
 PLAN = {"ok": True, "state": None, "people": [{"user_email": "buyer@adopy.test", "marks": 2, "accounts": 1,
-                                               "countries": 1}],
-        "assignments": [{"account_name": "A"}], "links": []}
+                                               "countries": 1, "kept": 1}],
+        "assignments": [{"user_email": "buyer@adopy.test", "account_name": "A"}], "links": [],
+        "kept": [{"user_email": "buyer@adopy.test", "account_name": "B"}]}
 
 
 def test_conversion_script_is_a_dry_run_unless_told_otherwise(monkeypatch, tmp_path, capsys):
@@ -257,5 +262,144 @@ def test_conversion_script_is_a_dry_run_unless_told_otherwise(monkeypatch, tmp_p
     copy = tmp_path / "rows.json"
     assert conversion.main(["--apply", "--copy", str(copy)], post=post) == 0
     assert modes == ["dry_run", "dry_run", "apply"]
-    assert json.loads(copy.read_text(encoding="utf-8"))["assignments"] == [{"account_name": "A"}]
+    assert [r["account_name"] for r in json.loads(copy.read_text(encoding="utf-8"))["assignments"]] == ["A"]
     assert conversion.main(["--rollback"], post=post) == 0 and modes[-1] == "rollback"
+
+
+def test_the_dry_run_names_both_groups_only_in_a_file_outside_the_repository(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ACL_HUB_URL", "https://hub.test")
+    monkeypatch.setenv("ACL_HUB_OWNER_KEY", "k")
+    modes = []
+
+    def post(url, body, headers):
+        modes.append(json.loads(body)["mode"])
+        return 200, PLAN
+
+    names = tmp_path / "names.txt"
+    assert conversion.main(["--names", str(names)], post=post) == 0 and modes == ["dry_run"]
+    assert "kept, in use again: 1" in capsys.readouterr().out
+    text = names.read_text(encoding="utf-8")
+    removed, kept = text.split("Kept, in use again")
+    assert "Will be removed" in removed and "buyer@adopy.test: A" in removed and "buyer@adopy.test: B" in kept
+    assert conversion.main(["--names", str(ROOT / "names.txt")], post=post) == 1 and not (ROOT / "names.txt").exists()
+
+
+# -- review of b70ad5826 ------------------------------------------------------
+
+
+@pytest.fixture
+def nobody(monkeypatch):
+    monkeypatch.setattr("config.signed_in.current", lambda: "")
+    monkeypatch.setattr(ua, "load_key", lambda: "")
+
+
+def test_a_removal_with_nobody_signed_in_is_refused_and_stores_nothing(env, monkeypatch, nobody):
+    from src.web import app as web
+
+    write_map(env, [{"account_name": "Mine"}])
+    monkeypatch.setattr(web, "get_ad_account_map_path", lambda: str(env / "map.csv"))
+    account_links.link("Mine", "country", "CR")
+    answer = TestClient(web.app, base_url="http://localhost").post("/account-map-remove", json={"account_name": "Mine"})
+    assert answer.status_code == 409 and "Sign in" in answer.json()["error"]
+    assert "Mine" in read_map(env) and country_links() == [("Mine", "CR")]
+    with pytest.raises(ua.SignInNeeded):
+        ua.remove_accounts(["Mine"])
+    assert ua.pending_removals(EMAIL) == [] and ua.load_state()["removed"] == []
+
+
+def test_a_removal_waits_only_for_the_person_who_made_it(env):
+    ua._write_pending_file({}, {}, {"": ["Nobody One"], "other@adopy.test": ["Other One"], EMAIL: ["Mine"]})
+    assert ua.pending_removals(EMAIL) == ["Mine"] and ua.pending_removals("") == []
+
+
+def test_the_builder_and_the_accounts_lists_agree(env, monkeypatch):
+    from src.web import app as web
+
+    write_map(env, [{"account_name": "Mine"}])
+    monkeypatch.setattr(web, "get_ad_account_map_path", lambda: str(env / "map.csv"))
+    monkeypatch.setattr("src.analysis_agent.gsheet_accounts.fetch_account_rows",
+                        lambda: [{"account_label": n} for n in ("Sheet Only", "Mine")])
+    account_links.link("Placed Only", "country", "CR")
+    report = {"countries": [{"country": "CR", "open_recs": {"Mine": [], "Sheet Only": [], "Placed Only": []},
+                             "account_rows": [{"account_label": "Sheet Only"}, {"account_label": "Mine"}]}]}
+    web._drop_other_buyers_builder_rows(report)
+    client = TestClient(web.app, base_url="http://localhost")
+    listed = {a["label"] for a in client.get("/api/accounts-overview").json()["accounts"]}
+    view = web._build_account_map_view({}, date_from="2026-12-01", date_to="2026-12-30")
+    available = {r["account"] for r in view["available"]}
+    assert set(report["countries"][0]["open_recs"]) == listed == {"Mine", "Placed Only"}
+    assert [r["account_label"] for r in report["countries"][0]["account_rows"]] == ["Mine"]
+    assert available == {"Mine"}, "placed accounts stand in their country, sheet-only ones nowhere"
+
+
+class During(Hub):
+    """Runs `act` once, right before (or after) the Hub answers the given request: the person clicks meanwhile."""
+
+    at, act, after = None, None, False
+
+    def __call__(self, method, url, headers, body):
+        hit = self.at and (method, url.split("/v1/")[-1]) == self.at
+        act = self.act
+        if hit:
+            self.at = None
+            if not self.after:
+                act()
+        answer = json.loads(json.dumps(super().__call__(method, url, headers, body)))
+        if hit and self.after:
+            act()
+        return tuple(answer)
+
+
+def test_add_while_a_waiting_removal_is_being_sent_wins(env):
+    hub = During("Acc One")
+    sync(hub)
+    hub.down = True
+    ua.remove_accounts(["Acc One"], http=hub)
+    hub.down = False
+    hub.at, hub.act = ("POST", "my-accounts/remove"), lambda: ua.add_to_hub([{"account_name": "Acc One"}], hub)
+    sync(hub)
+    sync(hub)
+    assert hub.active() == ["Acc One"] and not ua.is_removed("Acc One")
+
+
+def test_remove_while_a_waiting_add_is_being_sent_wins(env):
+    hub = During()
+    sync(hub)
+    ua.queue_pending(EMAIL, [{"account_name": "Acc One"}])
+    hub.at, hub.act = ("POST", "my-accounts/add"), lambda: ua.remove_accounts(["Acc One"], http=hub)
+    sync(hub)
+    sync(hub)
+    assert hub.active() == [] and ua.is_removed("Acc One")
+
+
+def test_a_removal_made_while_the_list_is_read_does_not_come_back(env):
+    hub = During("Acc One", "Acc Two")
+    sync(hub)
+    hub.version += 1
+    hub.at, hub.act, hub.after = ("GET", "my-accounts"), lambda: ua.remove_accounts(["Acc One"], http=hub), True
+    sync(hub)
+    assert ua.is_removed("Acc One"), "it must not wait for the next sync to be gone again"
+    assert hub.active() == ["Acc Two"]
+
+
+def test_more_removals_than_one_request_takes_are_sent_in_portions(env):
+    names = [f"Acc {i}" for i in range(ua.REMOVE_PART + 1)]
+    hub, sizes = Hub(*names), []
+
+    def limited(method, url, headers, body):
+        if url.endswith("/remove"):
+            sizes.append(len(json.loads(body)["account_names"]))
+            if sizes[-1] > 500:
+                return 400, {}, {"error": "too many rows"}
+        return hub(method, url, headers, body)
+
+    sync(limited)
+    assert ua.remove_accounts(names, http=limited) == []
+    assert sizes == [500, 1] and hub.active() == []
+
+
+def test_no_text_describes_a_state_that_no_longer_exists():
+    page = (ROOT / "src/web/templates/_account_map_country.html").read_text(encoding="utf-8")
+    code = (ROOT / "src/web/app.py").read_text(encoding="utf-8")
+    assert "stays assigned and moves" not in page and "on this computer: its row" not in page
+    assert "still hidden" not in code and "«show»" not in code

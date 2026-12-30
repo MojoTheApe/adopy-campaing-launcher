@@ -26,10 +26,12 @@ const assign = (env, email, name) => env.DB.prepare(
   "INSERT INTO account_assignments (user_email, account_name, profile_id, country, assigned_by, assigned_at) "
   + "VALUES (?, ?, ?, 'CR', 'test', '2026-01-01T00:00:00Z')").bind(email, name, `prof-${name}`).run();
 const link = (env, email, name, value) => env.DB.prepare(
-  "INSERT INTO user_links (user_email, account_name, kind, value, updated_at) VALUES (?, ?, 'country', ?, 'x')")
+  "INSERT INTO user_links (user_email, account_name, kind, value, updated_at) VALUES (?, ?, 'country', ?, '2026-01-01T00:00:00Z')")
   .bind(email, name, value).run();
-const mark = (env, email, name, hidden = 1) => env.DB.prepare(
-  "INSERT INTO user_hidden (user_email, account_name, hidden, updated_at) VALUES (?, ?, ?, 'x')").bind(email, name, hidden).run();
+const MARKED_AT = "2026-06-01T00:00:00.000Z";          // after the assignment and the countries of `company`
+const mark = (env, email, name, hidden = 1, at = MARKED_AT) => env.DB.prepare(
+  "INSERT INTO user_hidden (user_email, account_name, hidden, updated_at) VALUES (?, ?, ?, ?)")
+  .bind(email, name, hidden, at).run();
 const active = async (env, email) => (await env.DB.prepare(
   "SELECT account_name FROM account_assignments WHERE user_email = ? AND removed_at IS NULL ORDER BY account_name")
   .bind(email).all()).results.map((r) => r.account_name);
@@ -106,7 +108,7 @@ test("conversion: dry run counts per person and writes nothing", async () => {
   await mark(env, ONE, "Not assigned");
   await mark(env, TWO, "Acc B", 0);
   const body = await (await convert(env, "dry_run")).json();
-  assert.deepEqual(body.people, [{ user_email: ONE, marks: 2, accounts: 1, countries: 1 }]);
+  assert.deepEqual(body.people, [{ user_email: ONE, marks: 2, accounts: 1, countries: 1, kept: 0 }]);
   assert.equal(body.state, null);
   assert.deepEqual(await active(env, ONE), ["Acc A", "Acc B"]);
   assert.deepEqual(await log(env), []);
@@ -145,4 +147,73 @@ test("conversion: only the owner key", async () => {
   assert.equal((await convert(env, "dry_run", await keyFor(env))).status, 401);
   assert.equal((await convert(env, "apply", null)).status, 401);
   assert.equal((await convert(env, "nonsense")).status, 400);
+});
+
+const marks = async (env) => (await env.DB.prepare(
+  "SELECT account_name, hidden FROM user_hidden WHERE user_email = ? ORDER BY account_name").bind(ONE).all())
+  .results.map((r) => `${r.account_name}:${r.hidden}`);
+const alone = async () => {                               // ONE holds the accounts, TWO nothing
+  const env = await company();
+  await env.DB.prepare("DELETE FROM account_assignments WHERE user_email = ?").bind(TWO).run();
+  return env;
+};
+
+for (const [why, change] of [
+  ["put into a country after the mark", (env) => env.DB.prepare(
+    "UPDATE user_links SET updated_at = '2026-07-01T00:00:00.000Z' WHERE user_email = ? AND account_name = 'Acc A'").bind(ONE).run()],
+  ["assigned again after the mark", (env) => env.DB.prepare(
+    "UPDATE account_assignments SET assigned_at = '2026-07-01T00:00:00Z' WHERE user_email = ? AND account_name = 'Acc A'").bind(ONE).run()],
+  ["the date of the country cannot be read", (env) => env.DB.prepare(
+    "UPDATE user_links SET updated_at = 'x' WHERE user_email = ? AND account_name = 'Acc A'").bind(ONE).run()],
+  ["the date of the mark cannot be read", (env) => env.DB.prepare("UPDATE user_hidden SET updated_at = 'x'").run()],
+]) {
+  test(`conversion keeps an account ${why}, and its mark loses effect for good`, async () => {
+    const env = await alone();
+    await mark(env, ONE, "acc a");
+    await change(env);
+    const dry = await (await convert(env, "dry_run")).json();
+    assert.deepEqual(dry.people, [{ user_email: ONE, marks: 1, accounts: 0, countries: 0, kept: 1 }]);
+    assert.deepEqual(dry.kept, [{ user_email: ONE, account_name: "acc a" }]);
+    assert.deepEqual(await marks(env), ["acc a:1"]);
+    assert.equal((await (await convert(env, "apply")).json()).accounts, 0);
+    assert.deepEqual(await active(env, ONE), ["Acc A", "Acc B"]);
+    assert.deepEqual(await marks(env), ["acc a:0"]);
+  });
+}
+
+test("adding through the new Hub makes an old mark void", async () => {
+  const env = await alone();
+  await mark(env, ONE, "Acc A");
+  await remove(env, ONE, ["Acc A"]);
+  await post(env, "/v1/my-accounts/add", await keyFor(env), { rows: [{ account_name: "Acc A" }] });
+  assert.deepEqual(await marks(env), ["Acc A:0"]);
+  assert.equal((await (await convert(env, "apply")).json()).accounts, 0);
+  assert.deepEqual(await active(env, ONE), ["Acc A", "Acc B"]);
+});
+
+test("conversion: a rollback brings a country back only together with its assignment, with its date", async () => {
+  const env = await alone();
+  await mark(env, ONE, "Acc A");
+  await convert(env, "apply");
+  await post(env, "/v1/my-accounts/add", await keyFor(env), { rows: [{ account_name: "Acc A" }] });
+  await link(env, ONE, "Acc A", "MX");
+  const back = await (await convert(env, "rollback")).json();
+  assert.deepEqual([back.accounts, back.countries], [0, 0]);
+  assert.deepEqual(await countries(env, ONE), ["Acc A:MX", "Acc B:PE"]);
+
+  const other = await alone();
+  await mark(other, ONE, "Acc A");
+  await convert(other, "apply");
+  await other.DB.prepare("INSERT INTO account_assignments (user_email, account_name, assigned_by, assigned_at) "
+    + "VALUES (?, 'Acc A', 'test', '2099-01-01T00:00:00Z')").bind(TWO).run();
+  const taken = await (await convert(other, "rollback")).json();
+  assert.deepEqual([taken.accounts, taken.countries], [0, 0]);
+  assert.deepEqual(await countries(other, ONE), ["Acc B:PE"]);
+
+  const same = await alone();
+  await mark(same, ONE, "Acc A");
+  await convert(same, "apply");
+  await convert(same, "rollback");
+  const row = await same.DB.prepare("SELECT updated_at, removed_at FROM user_links WHERE user_email = ? AND account_name = 'Acc A'").bind(ONE).first();
+  assert.deepEqual({ ...row }, { updated_at: "2026-01-01T00:00:00Z", removed_at: null });
 });

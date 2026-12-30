@@ -72,6 +72,10 @@ def _local_dir(tmp_path, monkeypatch):
     cfg.mkdir()
     monkeypatch.setenv("ACL_CONFIG_DIR", str(cfg))
     monkeypatch.setenv("META_AD_ACCOUNT_MAP_PATH", str(cfg / "ad_account_map.csv"))
+    # ACL-3601: the Builder lists the person's accounts, not whatever the statistics name.
+    (cfg / "ad_account_map.csv").write_text(
+        "account_name,ad_account_id,profile_id\n" + "".join(f"{a},,\n" for a in (A1, A2, A3)), encoding="utf-8")
+    monkeypatch.setattr("src.web.buyer.default_cm", lambda: "")   # MY_CM_NAME may be left over from the machine .env
     return cfg
 
 

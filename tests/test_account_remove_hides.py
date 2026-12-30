@@ -11,6 +11,7 @@ from src.web import user_accounts
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(user_accounts, "load_key", lambda: "")
+    monkeypatch.setattr("src.web.user_accounts.me", lambda: "buyer@adopy.test")   # a removal belongs to a person
     path = tmp_path / "ad_account_map.csv"
     with open(path, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["account_name", "ad_account_id"])

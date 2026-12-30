@@ -112,6 +112,15 @@ async function holdersOf(env, email, names) {
 const verdict = (name, holder) => (holder.mine ? { account_name: name, status: "already_mine" }
   : { account_name: name, status: "taken", by_name: holder.other_name });
 
+// ACL-3601: an account the person adds is in use; an old "hidden" mark of it must not remove it later.
+function voidMarks(env, email, rows) {
+  return env.DB.prepare(
+    "UPDATE user_hidden SET hidden = 0, updated_at = ? WHERE user_email = ? AND hidden = 1 "
+    + "AND account_name IN (SELECT value FROM json_each(?)) AND account_name IN "
+    + "(SELECT account_name FROM account_assignments WHERE user_email = ? AND removed_at IS NULL)")
+    .bind(new Date().toISOString(), email, JSON.stringify(rows.map((r) => r.account_name)), email);
+}
+
 export async function handleSelfAdd(request, env) {
   const user = await userFromRequest(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
@@ -161,8 +170,9 @@ export async function handleSelfAdd(request, env) {
       const statements = toWrite.flatMap((w, i) => [logSelfAdd(env, nowIso, user.email, w.row.account_name,
         share ? { sql: "1 = 1", values: [] } : { sql: FREE_FOR, values: [w.row.account_name, user.email] }),
         writes[i]]);
+      statements.push(voidMarks(env, user.email, rows));          // last: the rows above exist by then
       const out = await env.DB.batch(share ? [sharing.guard, ...statements] : statements);
-      res = (share ? out.slice(1) : out).filter((_, i) => i % 2 === 1);
+      res = (share ? out.slice(1) : out).slice(0, -1).filter((_, i) => i % 2 === 1);
     } catch (err) {
       if (share && /malformed JSON/i.test(String(err?.message))) {
         // Somebody changed an assignment at the same moment: nothing was written, the person tries again.
@@ -191,6 +201,13 @@ export async function handleSelfAdd(request, env) {
         const holder = now.get(keyOf(row.account_name));
         results[at] = holder ? verdict(row.account_name, holder) : { account_name: row.account_name, status: "retry" };
       }
+    }
+  }
+  if (!toWrite.length) {
+    try {
+      await voidMarks(env, user.email, rows).run();
+    } catch (err) {
+      console.error(`self-add: cannot clear old marks: ${err?.message || err}`);
     }
   }
   const count = (s) => results.filter((r) => r.status === s).length;

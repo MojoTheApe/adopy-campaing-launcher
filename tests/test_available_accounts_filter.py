@@ -25,6 +25,7 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(links, "get_ad_account_map_path", lambda: map_path)
     monkeypatch.setattr("src.web.app.get_ad_account_map_path", lambda: map_path)
     monkeypatch.setattr("src.web.user_accounts.load_key", lambda: "")
+    monkeypatch.setattr("src.web.user_accounts.me", lambda: "buyer@adopy.test")   # a removal belongs to a person
     yield
 
 
