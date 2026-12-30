@@ -16,6 +16,10 @@
     {% for k in ['active', 'issue', 'dead', 'new', 'unknown'] %}
     <button type="button" class="aov-fb {{ k }}{% if not stt[k] %} zero{% endif %}" data-aov-filter="{{ k }}" aria-pressed="false"><small><span class="aov-sw {{ k }}" aria-hidden="true"></span><span class="aov-gl" aria-hidden="true">{{ glyph[k] }}</span> {{ labels[k] }}</small><b>{{ stt[k] }}</b></button>
     {% endfor %}
+    <span class="aov-fold" role="group" aria-label="Campaigns under all accounts">
+      <button type="button" class="aov-btn" data-aov-fold="open" title="Show the campaigns of every account">Expand all</button>
+      <button type="button" class="aov-btn" data-aov-fold="closed" title="Hide the campaigns of every account">Collapse all</button>
+    </span>
     <span class="aov-fnote">{{ stt.countries_active }} of {{ stt.countries_total }} countries have an active account · Active = spend in the selected period and a status read in the last 24 h or none yet</span>
   </div>
   <div class="aov-live" id="aov-live" aria-live="polite"></div>

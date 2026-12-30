@@ -2,6 +2,7 @@
 the real `company_traffic.build`. No network, no Meta, no Hub; every name and number is made up."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -49,7 +50,13 @@ def adset(country: str, number: int) -> str:
 
 def frame(launches=LAUNCHES) -> pd.DataFrame:
     return pd.DataFrame([{"Country Final": c, "CM": BUYERS[b][0], "Account Alias": a, "Adset Name": adset(c, n),
-                          "$ Spend": float(s), "# Leads": lead, "# FTDs": f} for b, c, a, n, s, lead, f in launches])
+                          "$ Spend": float(s), "# Leads": lead, "# FTDs": f, "$ Net": f * 200.0 - 100} for b, c, a, n, s, lead, f in launches])
+
+
+def money(n: float) -> str:
+    """Dollars as the table writes them: up to the next dollar, a negative amount to the nearest one."""
+    whole = math.floor(n + 0.5) if n < 0 else math.ceil(n - 1e-6)
+    return f"{'-' if whole < 0 else ''}${abs(whole):,}"
 
 
 def teams(available: bool = True) -> dict:
