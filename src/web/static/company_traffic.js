@@ -545,6 +545,9 @@
       var info = on && avail.accounts && avail.accounts[node._account];
       var opened = !!info && (info.state === 'warm' || info.state === 'open') && button.getAttribute('data-aov-busy') !== '1';
       button.hidden = !on || opened;
+      var line = node.querySelector('.aov-open-msg');
+      if (node._opened && on && !opened) line.textContent = line.title = '';   // closed since: "Opened." is over
+      node._opened = opened;
       node.querySelector('.ct-opened').hidden = !opened;
     });
   }
@@ -637,7 +640,7 @@
     var link = document.querySelector('.sidebar-link[data-view="country-' + slug + '-manage"]');
     if (link && !S.ownMap.other_buyer) out.push({ label: 'Manage', why: '', run: function () { link.click(); } });
     out.push({ label: 'Remove country', danger: true,
-      why: S.ownMap.other_buyer ? 'Choose your own name in Workspace to remove a country' : '',
+      why: S.ownMap.other_buyer ? OTHER_BUYER + ' to remove a country' : '',
       run: function (sink, anchor) { window.amapClose('country', info.key, info.country, info.count, info.elsewhere, anchor); } });
     return out;
   }
@@ -741,6 +744,8 @@
     if (box) box.focus({ preventScroll: true });
   }
 
+  /* The server adds and removes for the buyer chosen in Workspace, and this list is of the person's own accounts. */
+  var OTHER_BUYER = 'Choose your own name in Workspace';
   var tools = null;
   function toolsNode() {
     if (tools) return tools;
@@ -754,6 +759,7 @@
       '<button type="button" data-ct-savecountry data-f="save-country">Add</button><span class="amap-msg" id="ct-new-msg" role="status"></span></span>' +
       '<button type="button" data-ct-fold="open" data-f="fold:open">Expand all</button>' +
       '<button type="button" data-ct-fold="closed" data-f="fold:closed">Collapse all</button>' +
+      '<small class="ct-muted ct-otherb" id="ct-otherb" hidden>' + OTHER_BUYER + ' to add accounts and countries.</small>' +
       '<p class="ct-found" role="status"></p>';
     var box = tools.querySelector('#ct-search');
     box.addEventListener('input', function () { search(box.value); });
@@ -770,7 +776,13 @@
     node.querySelector('[data-ct-add]').hidden = !map.available || !document.querySelector('#ual-root, #ua-root');
     var canAdd = map.available && !(window.ACL_WEB && map.empty);
     node.querySelector('[data-ct-newcountry]').hidden = !canAdd;
-    if (!canAdd) toggleCountry(false);
+    if (!canAdd || map.other_buyer) toggleCountry(false);
+    ['add', 'newcountry'].forEach(function (what) {
+      var b = node.querySelector('[data-ct-' + what + ']');
+      b.disabled = !!map.other_buyer;
+      if (map.other_buyer) b.setAttribute('aria-describedby', 'ct-otherb'); else b.removeAttribute('aria-describedby');
+    });
+    node.querySelector('.ct-otherb').hidden = !map.other_buyer || !canAdd;
     var select = node.querySelector('#ct-new-country-acc'), choices = JSON.stringify(map.choices || []);
     if (select._choices !== choices) {
       var chosen = select.value;

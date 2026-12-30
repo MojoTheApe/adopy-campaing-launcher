@@ -355,8 +355,10 @@
     homeButtons().forEach(function (b) {
       b.hidden = !on;
       if (b.getAttribute('data-aov-busy') === '1') return;
-      b.disabled = busy || !acts;
+      var elsewhere = !!homeOpening[b.getAttribute('data-aov-open')];     // the same account in another row
+      b.disabled = busy || !acts || elsewhere;
       b.title = !acts ? ((homeAvail && homeAvail.reason) || '')
+        : elsewhere ? 'This profile is being opened'
         : 'Open this account’s Multilogin profile with automation and check its status';
     });
     var feed = window.aclCompanyTraffic;                       // ACL-3630: a green dot instead of "Open" there
@@ -426,6 +428,7 @@
     btn.setAttribute('data-aov-busy', '1');
     btn.disabled = true;
     btn.textContent = 'Opening…';
+    homePaint();
     homeSay(btn, '', false);
     var before = homeReadMark(account);
     post('/warm/open', { accounts: [account], confirm_reopen: confirmed === true }).then(function (res) {

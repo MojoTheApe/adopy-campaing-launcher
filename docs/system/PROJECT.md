@@ -806,9 +806,10 @@ own accounts by account or statistics name and other accounts by name, opens
 their countries and reads no contents; when filters hide a match it says so and
 offers "Show all". A country with own accounts has a menu: Open profiles for
 today, Close profiles, Manage, Remove country, as far as each is available. With
-another Workspace buyer chosen, Manage is absent and Remove country is disabled,
-because the server would act on the chosen buyer. All of them call the same
-handlers and endpoints as My campaigns and Manage.
+another Workspace buyer chosen, Manage is absent and Remove country, Add account
+and Add country are disabled, because the server would act on the chosen buyer.
+All of them call the same handlers and endpoints as My campaigns and Manage.
+Whether profiles are open is asked once per account, never on a redraw.
 
 ### Web Campaign Builder Generate
 
