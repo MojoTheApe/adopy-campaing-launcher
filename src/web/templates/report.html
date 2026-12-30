@@ -18129,13 +18129,14 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     asideTimer = setTimeout(function () { aside.hidden = true; }, 15000);
   }
 
-  function post(kind, label, text, ifEmpty) {
+  function post(kind, label, text, ifEmpty, was) {
     var body = { text: text }; body[kind] = label;
     if (ifEmpty) body.if_empty = true;
+    if (was !== undefined) body.was = was;
     return fetch('/api/account-notes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok && j.ok, j: j, status: r.status }; }); })
-      .then(function (res) { if (!res.ok) { var e = new Error((res.j && res.j.error) || 'failed'); e.status = res.status; throw e; } if (res.j && res.j.warning) notifyAside(res.j.warning); return res.j; });
+      .then(function (res) { if (!res.ok) { var e = new Error((res.j && res.j.error) || 'failed'); e.status = res.status; if (res.j) e.current = res.j.text; throw e; } if (res.j && res.j.warning) notifyAside(res.j.warning); return res.j; });
   }
 
   function build() {
@@ -18150,11 +18151,34 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
 
   function state(msg, bad) {
     var el = pop.querySelector('.amap-note-state');
-    el.textContent = msg; el.className = 'amap-note-state' + (bad ? ' bad' : '');
+    el.textContent = msg; el.title = ''; el.className = 'amap-note-state' + (bad ? ' bad' : '');
+  }
+
+  // ACL-3634: заметку успели изменить. Набранное остаётся в поле, строка показывает
+  // текущую заметку. Дальше решает человек: Enter пишет своё, Esc оставляет чужое, щелчок мимо не пишет ничего.
+  // `text` — то, что писали; null — удаляли.
+  function notSaved(c, err, text) {
+    function keep(reason) {
+      if (text !== null) failed[c.kind + '|' + c.key] = { text: text, error: reason };
+      told(c.kind, c.key, text, reason);
+    }
+    if (!err || err.status !== 409 || typeof err.current !== 'string') { keep(why(err)); if (cur === c) state('Save failed', true); return; }
+    var now = err.current;
+    paint(c.kind, c.key, now);
+    c.original = now;
+    if (cur !== c) { if (text !== null) keep('This note was changed meanwhile.'); return; }
+    c.conflict = true;
+    conflict('This note was changed.');
+  }
+  function conflict(first) {
+    var now = cur.original;
+    state(first + ' Enter saves yours, Esc keeps this: ' + (now ? (now.length > 80 ? now.slice(0, 80) + '\u2026' : now) : '(empty)'), true);
+    pop.querySelector('.amap-note-state').title = now;
   }
 
   function open(el) {
     if (saving) return; // пока сохранение в пути, открывать нельзя: покажет старый текст
+    if (cur && cur.conflict) { conflict('Finish this note first.'); pop.querySelector('textarea').focus(); return; }
     if (!pop) build();
     if (cur) close();
     clearTimeout(hideTimer);
@@ -18187,18 +18211,16 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     }
     state('Saving', false);
     saving += 1;
-    return post(c.kind, c.label, text).then(function (j) {
+    return post(c.kind, c.label, text, false, c.original).then(function (j) {
       hideToast(); // заметка записана заново: старый Undo затёр бы её
       paint(c.kind, j.key || c.key, j.text || '');
       if (cur === c) {
         cur = null; state('Saved', false);
         hideTimer = setTimeout(function () { if (!cur) pop.hidden = true; }, 500);
       }
-    }).catch(function (e) {
+    }).catch(function (err) {
       // Не закрываем: текст остаётся в поле, иначе заметка потерялась бы молча.
-      failed[c.kind + '|' + c.key] = { text: text, error: why(e) };
-      told(c.kind, c.key, text, why(e));
-      if (cur === c) state('Save failed', true);
+      notSaved(c, err, text);
     }).then(function () { saving -= 1; });
   }
 
@@ -18228,11 +18250,11 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     if (!cur) return;
     var c = cur, previous = c.original || pop.querySelector('textarea').value;
     saving += 1;
-    post(c.kind, c.label, '').then(function (j) {
+    post(c.kind, c.label, '', false, c.original).then(function (j) {
       paint(c.kind, j.key || c.key, '');
       if (cur === c) { cur = null; pop.hidden = true; }
       if (previous.trim()) showToast(c, previous);
-    }).catch(function (e) { told(c.kind, c.key, null, why(e)); if (cur === c) state('Save failed', true); })
+    }).catch(function (err) { notSaved(c, err, null); })
       .then(function () { saving -= 1; });
   }
 
@@ -18249,6 +18271,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     if (el.isConnected) el.focus({ preventScroll: true });
   }
   document.addEventListener('keydown', function (e) {
+    if (cur && cur.conflict && e.key === 'Escape') { e.preventDefault(); if (!saving) { var at = cur.cell; cur = null; pop.hidden = true; if (at.isConnected) at.focus({ preventScroll: true }); } return; }
     if (cur && e.key === 'Escape') { e.preventDefault(); closeBack(); return; }
     // ACL-1721: Enter сохраняет и закрывает, Shift+Enter — перенос строки (Ctrl/Cmd+Enter по-прежнему сохраняют).
     if (cur && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeBack(); return; }
@@ -18261,7 +18284,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   });
   // mousedown, а не click: к моменту click фокус и выделение уже ушли.
   document.addEventListener('mousedown', function (e) {
-    if (!cur || !pop || pop.hidden) return;
+    if (!cur || !pop || pop.hidden || cur.conflict) return;
     if (pop.contains(e.target)) return;
     close();
   }, true);

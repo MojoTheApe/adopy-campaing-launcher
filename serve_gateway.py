@@ -111,6 +111,7 @@ def build(web_root: Path, *, host: str = "127.0.0.1"):
     from src.web_gateway.hub_identity import HubSessions
     from src.web_gateway.slots import SlotCoordinator
     from src.web_gateway.slots_server import check_loopback_host, create_slots_app
+    from src.web_gateway import team_data
     from src.web_gateway.trust import JwksCache
 
     check_loopback_host(host)
@@ -130,7 +131,9 @@ def build(web_root: Path, *, host: str = "127.0.0.1"):
     children = Children(cfg, slot_url=f"http://127.0.0.1:{cfg.slot_port}", slot_token=slot_token)
     app = create_app(cfg, jwks=JwksCache(cfg.team_domain), hub=HubSessions(cfg.hub_url), children=children,
                      version=_version())
-    return cfg, app, coordinator, create_slots_app(coordinator, slot_token), children
+    slots_app = create_slots_app(coordinator, slot_token)
+    team_data.register(slots_app, cfg)           # ACL-3634: team account data, same token and loopback
+    return cfg, app, coordinator, slots_app, children
 
 
 def start_slots_server(server: Any, *, timeout_s: float = 15.0) -> bool:

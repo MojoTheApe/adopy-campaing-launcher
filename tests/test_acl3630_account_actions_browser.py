@@ -223,7 +223,7 @@ def test_a_saved_note_shows_in_the_feed_and_below_and_after_a_reload(feed):
     note_box(page).fill(EVIL)
     note_box(page).press("Enter")
     expect(field).to_have_text(EVIL)
-    assert page.served.ops == [("POST", "/api/account-notes", {"account": "Demo_AM01", "text": EVIL})]
+    assert page.served.ops == [("POST", "/api/account-notes", {"account": "Demo_AM01", "text": EVIL, "was": ""})]
     below = page.locator('#aov td.aov-note[data-account="Demo_AM01"]')
     expect(below.first.locator(".amap-note-box")).to_have_text(EVIL)
     expect(acts(page, "Demo_AM01", "Chile").locator(".ct-notef")).to_have_text(EVIL)    # the same account, other country
