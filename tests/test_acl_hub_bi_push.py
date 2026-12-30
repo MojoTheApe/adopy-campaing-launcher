@@ -132,6 +132,8 @@ def test_payload_shape(capsys):
     url, meta, headers = sent[0]
     assert url == "https://tkr.example.com/v1/bi-ftd"
     assert headers["Authorization"] == f"Bearer {KEY}"
+    # без своего User-Agent Cloudflare режет запрос (403, код 1010) — хаб его не видит
+    assert headers["User-Agent"] == bp.USER_AGENT and "urllib" not in bp.USER_AGENT.lower()
     # первый пуш — байеры: имена (только коды окна) и байер каждого аккаунта на его последний день
     assert meta == {
         "loaded_at": "2026-12-10T09:06:25+02:00", "days": [],
