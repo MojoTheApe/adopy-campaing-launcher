@@ -11589,9 +11589,27 @@ window.cbTree = (function () {
   }
 
   var archivePending = false;
-  function archiveMessage(text) {
+  /* ACL-3613: the message is state, not DOM text: a repaint replaces the foot. It stays
+     with the buyer and campaigns of the attempt and is dropped once either is gone. */
+  var archiveNote = null;
+  function archiveMessage(text, refs) {
+    archiveNote = { text: text, refs: refs, buyer: (window.ACL_BUILDER_BUYER || {}).name || '' };
+    showArchiveMessage();
+  }
+  function showArchiveMessage() {
     var el = foot.querySelector('.cbd-archive-message');
-    if (el) el.textContent = text;
+    if (!el) return;
+    if (archiveNote) {
+      var archived = window.cbKeep.archived();
+      var here = archiveNote.buyer === ((window.ACL_BUILDER_BUYER || {}).name || '')
+        && archiveNote.refs.every(function (ref) {
+          return window.cbKeep.resolve(ref)
+            || archived.some(function (c) { return c.key === ref.key && c.id === ref.id; });
+        });
+      if (!here) archiveNote = null;
+    }
+    var text = archiveNote ? archiveNote.text : '';
+    if (el.textContent !== text) el.textContent = text;
   }
   function paintFoot() {
     if (footBusy()) { footPending = true; refreshTicks(); return; }
@@ -11683,6 +11701,7 @@ window.cbTree = (function () {
     /* Аккаунт только что подключили: он выбран внутри «+ Add», поэтому выбор открыт. */
     if (landedMsg || (afterConnect && afterConnect.account)) footAdd = true;
     showFootAdd();
+    showArchiveMessage();
     var landed = landedMsg && foot.querySelector('.cbd-new-msg');
     if (landed && !landed.textContent) { landed.className = 'cbd-new-msg'; landed.textContent = landedMsg; }
     if (window.CB_QUEUE && window.CB_QUEUE.progress) showQueue(window.CB_QUEUE.progress);
@@ -12986,10 +13005,10 @@ window.cbTree = (function () {
       if (!refs.length || archivePending) return;
       archivePending = true;
       hit.disabled = true;
-      archiveMessage('Saving…');
+      archiveMessage('Saving…', refs);
       window.cbKeep.transition(refs, act === 'archive-selected' ? 'archived' : 'active')
-        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.'); },
-          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.'); })
+        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.', refs); },
+          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.', refs); })
         .finally(function () { archivePending = false; hit.disabled = false; });
     } else if (act === 'remove-selected') {
       removeSelected();
