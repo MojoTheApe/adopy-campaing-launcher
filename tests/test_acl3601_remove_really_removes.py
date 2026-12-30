@@ -310,7 +310,7 @@ def test_a_file_in_another_checkout_of_this_repository_is_refused(option, tmp_pa
     _refused(option, checkout / "output" / "names.txt", capsys)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="a \\\\?\\ path is a Windows spelling")
+@pytest.mark.skipif(sys.platform != "win32", reason="a \\\\?\\ path is a Windows spelling")  # linux-ok: the test skips itself outside Windows
 @pytest.mark.parametrize("option", ["--names", "--copy"])
 def test_the_long_path_spelling_of_the_repository_is_refused(option, capsys):
     _refused(option, Path("\\\\?\\" + str(ROOT / "names-refused.txt")), capsys)
