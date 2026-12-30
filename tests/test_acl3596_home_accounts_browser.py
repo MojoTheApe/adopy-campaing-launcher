@@ -38,7 +38,8 @@ GROUPS = """() => {
       sums: [text(2), text(4), text(5), text(6)], more: [text(3), text(7), text(8), text(9)], accounts: []});
     else if (tr.classList.contains('ct-acct')) {
       const b = tr.querySelector('[data-ct-account]');
-      out.at(-1).accounts.push({name: tr.querySelector('.ct-acct-name').textContent, buyer: text(1),
+      const buyer = text(1).replace(tr.querySelector('.ct-state').innerText, '').trim();   // ACL-3627: the state follows
+      out.at(-1).accounts.push({name: tr.querySelector('.ct-acct-name').textContent, buyer,
         sums: [text(2), text(4), text(5), text(6)], more: [text(3), text(7), text(8), text(9)], open: b.getAttribute('aria-expanded'), campaigns: []});
     } else if (tr.classList.contains('ct-row')) {
       const box = tr.querySelector('.ct-actions');
@@ -66,7 +67,7 @@ def peru(page):
 
 
 def test_campaigns_stand_under_their_account_and_buyer_and_the_sums_add_up(home):
-    page = home(traffic=traffic())
+    page = home(accounts=[], traffic=traffic())
     site.open_accounts(page)
     country = peru(page)
     got = [(a["name"], a["buyer"], *a["sums"], sorted(int(c["adset"].rsplit("_", 1)[1]) for c in a["campaigns"]))
@@ -90,7 +91,7 @@ def test_campaigns_stand_under_their_account_and_buyer_and_the_sums_add_up(home)
 def test_mixed_currencies_in_an_account_follow_the_rule_of_the_totals(home):
     data = traffic()
     next(r for r in data["rows"] if r["adset"] == "PE_Demo_Offer_4")["currency"] = "EUR"
-    page = home(traffic=data)
+    page = home(accounts=[], traffic=data)
     page.locator('#ct-body [data-ct-country="Peru"]').click()       # no sum of spend: it is no longer the first country
     big = next(a for a in peru(page)["accounts"] if a["name"] == "Demo_Big")
     assert big["sums"] == ["—", "15", "—", "—"]
@@ -98,7 +99,7 @@ def test_mixed_currencies_in_an_account_follow_the_rule_of_the_totals(home):
 
 
 def test_own_accounts_come_first_and_the_rest_by_spend(home):
-    page = home(traffic=traffic())
+    page = home(accounts=[], traffic=traffic())
     accounts = peru(page)["accounts"]
     assert [a["buyer"] == "Me" for a in accounts] == [True, True, False, False, False, False]
     spends = [int(a["sums"][0].strip("$").replace(",", "")) for a in accounts]
@@ -110,7 +111,7 @@ def test_own_accounts_come_first_and_the_rest_by_spend(home):
 
 
 def test_accounts_open_and_close_by_click_and_keyboard_and_say_their_state(home):
-    page = home(traffic=traffic())
+    page = home(accounts=[], traffic=traffic())
     rows = page.locator("#ct-body tr.ct-row")
     button = page.get_by_role("button", name="Demo_Big", exact=True)
     expect(button).to_have_attribute("aria-expanded", "false")                     # closed by default
@@ -138,7 +139,7 @@ def test_accounts_open_and_close_by_click_and_keyboard_and_say_their_state(home)
 @pytest.mark.parametrize("advice", ["raise", "stop", "check"])
 def test_a_result_button_shows_only_matching_accounts_opened(home, advice):
     data = traffic([*LAUNCHES, (1, "Chile", "Demo_Chile_Check", 3, 150, 2, 0)])     # CPL above the limit of Chile
-    page = home(traffic=data)
+    page = home(accounts=[], traffic=data)
     page.locator(f'[data-ct-advice="{advice}"]').click()
     want: dict = {}
     for r in data["rows"]:
@@ -161,7 +162,7 @@ def test_a_result_button_shows_only_matching_accounts_opened(home, advice):
 def test_25_accounts_and_25_campaigns_then_show_more_and_totals_count_everything(home):
     many = [(1, "Peru", "Demo_Long", n + 1, 2000 - n, 20, 3) for n in range(40)]
     many += [(1, "Peru", f"Demo_{n:02}", 1, 500 - n, 10, 2) for n in range(29)]
-    page = home(traffic=traffic(many))
+    page = home(accounts=[], traffic=traffic(many))
     accounts, rows = page.locator("#ct-body tr.ct-acct"), page.locator("#ct-body tr.ct-row")
     expect(accounts).to_have_count(25)
     before = total_row(page)
@@ -183,7 +184,7 @@ def test_25_accounts_and_25_campaigns_then_show_more_and_totals_count_everything
 
 
 def test_a_person_can_close_an_account_under_a_chosen_result_without_touching_all_campaigns(home):
-    page = home(traffic=traffic())
+    page = home(accounts=[], traffic=traffic())
     big_one = page.get_by_role("button", name="Demo_Big", exact=True)
     own = page.get_by_role("button", name="Demo_Own_Big", exact=True)
     rows = page.locator("#ct-body tr.ct-row")
@@ -237,7 +238,7 @@ NOW = """() => { document.querySelector('[data-ct-advice="stop"]').click();
 
 def test_thousands_of_campaigns_come_first_screen_first_then_all_without_scrolling(home):
     data, drawn = thousands()
-    page = home(traffic=data)
+    page = home(accounts=[], traffic=data)
     want, rows = drawn("stop"), page.locator("#ct-body tr.ct-row")
     at_once = page.evaluate(NOW)
     assert 0 < at_once < 100 < want, "the click draws the first screen only"
@@ -248,7 +249,7 @@ def test_thousands_of_campaigns_come_first_screen_first_then_all_without_scrolli
 
 def test_printing_finishes_the_table_at_once(home):
     data, drawn = thousands()
-    page = home(traffic=data)
+    page = home(accounts=[], traffic=data)
     got = page.evaluate("""() => { document.querySelector('[data-ct-advice="stop"]').click();
         window.dispatchEvent(new Event('beforeprint'));
         return document.querySelectorAll('#ct-body tr.ct-row').length; }""")
@@ -257,7 +258,7 @@ def test_printing_finishes_the_table_at_once(home):
 
 def test_a_new_choice_or_a_refresh_while_building_keeps_the_rows_right(home):
     data, drawn = thousands()
-    page = home(traffic=data)
+    page = home(accounts=[], traffic=data)
     rows = page.locator("#ct-body tr.ct-row")
     page.evaluate("""() => { document.querySelector('[data-ct-advice="stop"]').click();
         document.querySelector('[data-ct-advice="raise"]').click(); }""")
@@ -285,7 +286,7 @@ def test_a_new_choice_or_a_refresh_while_building_keeps_the_rows_right(home):
 
 def test_a_redraw_leaves_a_scrolled_page_and_its_focus_where_they_were(home):
     data, drawn = thousands()
-    page = home(traffic=data)
+    page = home(accounts=[], traffic=data)
     rows = page.locator("#ct-body tr.ct-row")
     page.locator('[data-ct-advice="stop"]').click()
     expect(rows).to_have_count(drawn("stop"), timeout=30000)
@@ -301,7 +302,7 @@ def test_a_redraw_leaves_a_scrolled_page_and_its_focus_where_they_were(home):
 
 @pytest.mark.parametrize("width", [390, 1366, 1920])
 def test_account_names_stand_further_in_than_the_country_name(home, width):
-    page = home(width=width, traffic=traffic())
+    page = home(accounts=[], width=width, traffic=traffic())
     site.open_accounts(page)
     country, account, campaign = page.evaluate("""() => {
       const left = n => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect().left; };
@@ -358,7 +359,7 @@ def test_row_buttons_act_on_the_campaign_of_their_row_inside_a_group(acting, but
 
 @pytest.mark.parametrize("width", [390, 1366, 1920])
 def test_the_page_never_scrolls_sideways_and_a_long_account_name_is_shortened(home, width):
-    page = home(width=width, traffic=traffic())
+    page = home(accounts=[], width=width, traffic=traffic())
     button = page.get_by_role("button", name=LONG, exact=True)                     # the whole name for a screen reader
     name = button.locator(".ct-acct-name")
     expect(button).to_have_attribute("title", LONG)                                # and on hover
@@ -376,7 +377,7 @@ def test_the_page_never_scrolls_sideways_and_a_long_account_name_is_shortened(ho
 
 
 def test_account_names_are_text_and_never_markup(home):
-    page = home(traffic=traffic(names={2: site.EVIL, 3: site.EVIL, 4: site.EVIL}))
+    page = home(accounts=[], traffic=traffic(names={2: site.EVIL, 3: site.EVIL, 4: site.EVIL}))
     button = page.get_by_role("button", name=site.EVIL, exact=True)
     expect(button).to_have_attribute("title", site.EVIL)
     button.click()
@@ -394,7 +395,7 @@ LEAD_TEAM = "lead:" + "0123456789abcdef" * 2                       # ACL-3593: a
 def test_a_leads_team_is_in_the_teams_filter_and_filters_its_buyers(home, others):
     hub = {"teams": [{"id": LEAD_TEAM, "name": "Nora Vale's team"}, *({"id": f"t{i}", "name": f"Team {i}"} for i in range(others))],
            "buyers": [{"name": n, "team_ids": [LEAD_TEAM] if n in ("Nora Vale", "Ivy Lund") else []} for n, _ in site.BUYERS]}
-    page = home(traffic=site.answer(team_list=company_teams._result(hub, {})))  # noqa: SLF001
+    page = home(accounts=[], traffic=site.answer(team_list=company_teams._result(hub, {})))  # noqa: SLF001
     everyone = 1 + len(site.BUYERS)
     expect(page.locator("#ct-body .ct-tile")).to_have_count(everyone)
     page.locator('[data-ct-pop="t"]').click()

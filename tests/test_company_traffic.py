@@ -606,3 +606,41 @@ def test_the_request_carries_accounts_without_an_address_or_hash(env, monkeypatc
     assert status == 200 and _listed(data) == [("bob", "AccZ")]
     text = json.dumps(data)
     assert "@" not in text and "b" * 64 not in text and "match\"" not in text
+
+
+# -- ACL-3627: the accounts of the feed ----------------------------------------
+
+def _map(*rows, **amap):
+    return {"countries": [{"country": "Costa Rica", "key": "CR", "rows": list(rows)},
+                          {"country": "France", "key": "", "virtual": True, "rows": []}], **amap}
+
+
+def test_own_accounts_carry_the_keys_the_traffic_rows_are_matched_by():
+    got = ct.own_accounts(_map({"account": "Demo_A1 CR", "workbook_alias": "Demo_B1",
+                                "state": {"key": "issue", "status_line": "blocked", "status_tip": "tip"}},
+                               {"account": "Demo_A2"}))
+    assert got == {"available": True, "items": [
+        {"country": "Costa Rica", "code": "CR", "market": "Latam", "account": "Demo_A1 CR", "alias": "Demo_B1",
+         "keys": ["demo_a1", "demo_b1"], "state": "issue", "status": "blocked"},
+        {"country": "Costa Rica", "code": "CR", "market": "Latam", "account": "Demo_A2", "alias": "",
+         "keys": ["demo_a2", "demo_a2"], "state": "unknown", "status": ""}]}
+
+
+@pytest.mark.parametrize("amap", [None, {"accounts_unavailable": True, "countries": []}])
+def test_accounts_that_could_not_be_loaded_are_not_an_empty_list(amap):
+    assert ct.own_accounts(amap) == {"available": False, "items": []}
+
+
+def test_after_another_person_signs_in_own_rows_and_me_are_theirs(env, monkeypatch):
+    from src.web import company_teams
+
+    monkeypatch.setattr(company_teams, "read_accounts", lambda: {"available": True, "accounts": [
+        {"buyer": "Ann", "account": "IdleA", "country": "Mexico"}, {"buyer": "Bob", "account": "IdleB", "country": "Mexico"}]})
+    for name, mine, idle in (("Ann", {"set-1", "Unknown"}, "IdleA"), ("Bob", {"set-2", "set-3"}, "IdleB")):
+        monkeypatch.setenv("MY_CM_NAME", name)
+        env["email"] = f"{name.lower()}@example.test"
+        status, data = read()
+        assert status == 200
+        assert {r["adset"] for r in data["rows"] if r["mine"]} == mine
+        assert [b["name"] for b in data["buyers"] if b["me"]] == [name]
+        assert [i["account"] for i in data["accounts_without_spend"]["items"] if i["mine"]] == [idle]

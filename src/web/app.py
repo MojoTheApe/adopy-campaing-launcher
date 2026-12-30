@@ -1801,6 +1801,16 @@ def _flag_code(name: object) -> str:
 templates.env.filters["flag_code"] = _flag_code
 # ACL-3554: по этому ключу Home кладёт запуски в строку аккаунта (тот же ключ, что у чисел статистики).
 templates.env.filters["account_key"] = _account_names.account_key
+
+
+def _ct_own_accounts(amap):
+    """ACL-3627: the accounts of the map for the Company traffic feed."""
+    from src.web import company_traffic
+
+    return company_traffic.own_accounts(amap)
+
+
+templates.env.filters["ct_own_accounts"] = _ct_own_accounts
 templates.env.globals["flag_codes"] = _FLAG_CODES
 from src.web.account_state import AOV_ROWS_COLLAPSED as _AOV_ROWS_COLLAPSED  # noqa: E402
 templates.env.globals["aov_rows_collapsed"] = _AOV_ROWS_COLLAPSED

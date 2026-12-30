@@ -6,6 +6,7 @@
     <span class="ct-seg" id="ct-view" role="group" aria-label="View of company traffic" hidden>
       <button type="button" data-ct-view="list" data-f="view:list" aria-pressed="true">List</button>
       <button type="button" data-ct-view="board" data-f="view:board" aria-pressed="false">Board</button>
+      <button type="button" data-ct-view="compact" data-f="view:compact" aria-pressed="false">Compact</button>
     </span>
     <span class="ct-filters" id="ct-filters"></span>
     <button type="button" class="ct-btn" id="ct-edit-goals" aria-controls="ct-goals" aria-expanded="false">Edit goals</button>
@@ -60,11 +61,38 @@
 .ct-up, .ct-down, .ct-warn { font-weight: 600; font-size: 13px; } .ct-up { color: var(--ct-gk); margin-right: 10px; } .ct-down { color: var(--ct-rk); margin-right: 6px; } .ct-warn { color: var(--ct-yk); white-space: nowrap; }
 .ct-tile :is(.ct-up, .ct-down, .ct-warn) { font-size: 12.5px; margin-right: 2px; white-space: nowrap; }
 .ct-chk { display: inline-block; background: var(--ct-y); color: var(--ct-yk); border-radius: var(--adopy-radius-sm); padding: 2px 8px; font-weight: 600; font-size: 12.5px; }
+#ct-root button.ct-chk { background: var(--ct-y); color: var(--ct-yk); border-color: transparent; padding: 2px 8px; min-height: 28px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.ct-why { display: block; margin-top: 4px; color: var(--ct-yk); font-size: 12.5px; font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
 .ct-muted { color: var(--adopy-text-muted); font-size: 13px; font-weight: 400; }
-.ct-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.ct-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; align-items: center; }
+/* ACL-3627: the two sets of buttons wrap as one line of buttons. */
+.ct-set { display: contents; }
+.ct-setname { margin-left: 4px; padding-left: 12px; border-left: 1px solid var(--adopy-border-strong); line-height: 24px; }
+#ct-root .ct-own { font-weight: 600; }
+#ct-root .ct-own[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
+.ct-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; background: var(--ct-nk); }
+.ct-dot[data-state="active"] { background: var(--ct-gk); }
+.ct-dot[data-state="issue"] { background: var(--ct-yk); }
+.ct-dot[data-state="dead"] { background: var(--ct-rk); }
+.ct-dot[data-state="new"] { background: var(--adopy-primary); }
+.ct-dot[data-state="unknown"] { background: none; box-shadow: inset 0 0 0 2px var(--ct-nk); }
+.ct-ownd { display: inline; } .ct-ownd .ct-dot { margin-right: 3px; }
+.ct-ownn { white-space: nowrap; }
+.ct-state { white-space: nowrap; color: var(--adopy-text-muted); font-size: 13px; font-weight: 400; }
+.ct-table td.ct-owner { white-space: normal; overflow-wrap: anywhere; }
+.ct-group td.ct-last > span { display: inline-block; }
+.ct-cline { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 12px; padding: 9px 12px; align-items: center; border-top: 1px solid var(--adopy-border); }
+.ct-cline:first-child { border-top: 0; }
+.ct-cwho { display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.ct-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#ct-root .ct-chip { background: var(--ct-n); border-color: transparent; padding: 3px 10px; min-height: 26px; font-size: 13px; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+#ct-root .ct-chip[data-state="active"] { background: var(--ct-g); }
+#ct-root .ct-chip[data-state="issue"] { background: var(--ct-y); }
+#ct-root .ct-chip[data-state="dead"] { background: var(--ct-r); }
+#ct-root .ct-chip.ct-mine { border-color: var(--adopy-primary); }
 #ct-root .ct-act { font-weight: 600; }
-#ct-root .ct-act.raise { background: var(--adopy-success); border-color: var(--adopy-success); color: var(--adopy-surface); }
-#ct-root .ct-act.stop { background: var(--adopy-danger); border-color: var(--adopy-danger); color: var(--adopy-surface); }
+#ct-root .ct-act.raise { background: var(--ct-g); border-color: transparent; color: var(--ct-gk); }
+#ct-root .ct-act.stop { background: var(--ct-r); border-color: transparent; color: var(--ct-rk); }
 #ct-root .ct-act.check { background: var(--ct-y); border-color: transparent; color: var(--ct-yk); }
 #ct-root .ct-act[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
 .ct-card { background: var(--adopy-surface); border: 1px solid var(--adopy-border); border-radius: 8px; overflow: hidden; }
@@ -72,11 +100,11 @@
 .ct-scroll { overflow-x: auto; contain: layout paint; container-type: inline-size; }
 /* Every column has some room to spare. The three buttons of an own campaign stand in one line; in a narrow table they
    take two, so that names and numbers fit. */
-.ct-table col:nth-child(1) { width: 18.9%; } .ct-table col:nth-child(2) { width: 9%; } .ct-table col:nth-child(3) { width: 7.4%; } .ct-table col:nth-child(4) { width: 4.9%; }
+.ct-table col:nth-child(1) { width: 17.9%; } .ct-table col:nth-child(2) { width: 11.4%; } .ct-table col:nth-child(3) { width: 7.4%; } .ct-table col:nth-child(4) { width: 4.9%; }
 .ct-table col:nth-child(5) { width: 4.9%; } .ct-table col:nth-child(6) { width: 5%; } .ct-table col:nth-child(7) { width: 5%; } .ct-table col:nth-child(8) { width: 5.5%; }
-.ct-table col:nth-child(9) { width: 7.9%; } .ct-table col:nth-child(10) { width: 5.5%; } .ct-table col:nth-child(11) { width: 5.4%; } .ct-table col:nth-child(12) { width: 20.6%; }
+.ct-table col:nth-child(9) { width: 7.9%; } .ct-table col:nth-child(10) { width: 5.5%; } .ct-table col:nth-child(11) { width: 5.4%; } .ct-table col:nth-child(12) { width: 19.2%; }
 @container (max-width: 1100px) {
-  .ct-table col:nth-child(1) { width: 20.3%; } .ct-table col:nth-child(2) { width: 9.7%; } .ct-table col:nth-child(3) { width: 8%; } .ct-table col:nth-child(4) { width: 5.3%; }
+  .ct-table col:nth-child(1) { width: 18.6%; } .ct-table col:nth-child(2) { width: 11.4%; } .ct-table col:nth-child(3) { width: 8%; } .ct-table col:nth-child(4) { width: 5.3%; }
   .ct-table col:nth-child(5) { width: 5.3%; } .ct-table col:nth-child(6) { width: 5.4%; } .ct-table col:nth-child(7) { width: 5.4%; } .ct-table col:nth-child(8) { width: 5.9%; }
   .ct-table col:nth-child(9) { width: 8.4%; } .ct-table col:nth-child(10) { width: 6%; } .ct-table col:nth-child(11) { width: 5.7%; } .ct-table col:nth-child(12) { width: 14.6%; }
 }
@@ -126,13 +154,16 @@
 .ct-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 /* A phone has room for one column: the numbers move under the name, nothing is off to the side. */
 @media (max-width: 600px) {
-  .ct-table, .ct-table tbody { display: block; min-width: 0; width: 100%; }
+  .ct-table, .ct-table tbody, .ct-table tfoot { display: block; min-width: 0; width: 100%; }
   .ct-table colgroup, .ct-table thead { display: none; }
   .ct-table tr { display: block; border-top: 1px solid var(--adopy-border); }
   .ct-table tr:first-child { border-top: 0; }
   .ct-table td { display: none; }
   .ct-table td:first-child { display: block; white-space: normal; overflow-wrap: anywhere; border-top: 0; }
-  .ct-table td:last-child:has(.ct-actions:not(:empty)) { display: block; border-top: 0; padding-top: 0; background: inherit; }
+  .ct-table td:last-child:has(.ct-actions:not(:empty)), .ct-table td.ct-last:has(.ct-chk), .ct-table .ct-group td.ct-last:not(:empty) { display: block; border-top: 0; padding-top: 0; background: inherit; }
+  .ct-table .ct-group td.ct-last { text-align: left; padding-left: 24px; }
+  .ct-table tfoot tr:first-child { border-top: 1px solid var(--adopy-border); }
+  .ct-cline { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .ct-nums { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; margin-top: 3px; font-weight: 400; font-size: 13px; }
 }
 @media (max-width: 1200px) { .ct-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

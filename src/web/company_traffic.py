@@ -292,6 +292,33 @@ def add_accounts_without_spend(answer: dict, hub: dict, viewer: str) -> None:
                                         "items": [item for _key, item in sorted(items.items())]}
 
 
+def own_accounts(amap: Optional[dict]) -> dict:
+    """ACL-3627: the viewer's accounts of the account map view, one item per country and account.
+
+    The page carries them to the Company traffic feed; nothing is read here.
+    ``available`` False = the accounts could not be loaded, which is not "no accounts".
+    """
+    from src.analysis_agent import account_names
+
+    if not amap or amap.get("accounts_unavailable"):
+        return {"available": False, "items": []}
+    items = []
+    for block in amap.get("countries") or []:
+        country = block.get("country") or ""
+        code, market = market_of(country)
+        for row in block.get("rows") or []:
+            account, alias = row.get("account") or "", row.get("workbook_alias") or ""
+            state = row.get("state") or {}
+            items.append({
+                "country": country, "code": code, "market": market, "account": account, "alias": alias,
+                # the keys of `data-ct-keys`: a traffic row is this account's when its key is one of them
+                "keys": [account_names.account_key(account), account_names.account_key(alias or account)],
+                "state": state.get("key") or "unknown",
+                "status": state.get("status_line") or state.get("status_tip") or "",
+            })
+    return {"available": True, "items": items}
+
+
 def add_own_budgets(rows: list[dict]) -> None:
     """The viewer's rows get ``account_key`` and ``budget_day`` (None = not known).
 
