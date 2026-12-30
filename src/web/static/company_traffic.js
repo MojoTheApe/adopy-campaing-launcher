@@ -386,8 +386,8 @@
       }).join('') + '</div>';
   }
 
-  function actions(row) {
-    return '<div class="ct-actions" data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
+  function actions(row, only) {
+    return '<div class="ct-actions"' + (only ? ' data-only="' + only + '"' : '') + ' data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
       '" data-country="' + esc(row.country) + '" data-mine="' + (row.mine ? '1' : '0') + '" data-advice="' + esc(row.advice || '') + '"></div>';
   }
   function launchName(row) { return row.matched ? row.adset : 'Not matched to an ad set'; }
@@ -1005,7 +1005,7 @@
     return !parent ? '' : (kind === 'adsets' ? 'Campaign: ' : 'Ad set: ') + (parent.name == null ? 'name not known' : parent.name);
   }
 
-  function itemRow(e, kind, x, data, found) {
+  function itemRow(e, kind, x, data, found, manage) {
     var rows = [], elsewhere = [], budgetCell = ownBudget(x), end = '';
     if (kind === 'adsets') rows = found.at.get(x.key) || [];
     if (kind === 'campaigns') {
@@ -1017,29 +1017,38 @@
       else elsewhere = theirs;
     }
     if (!budgetCell && rows.length && rows[0].budget_day != null) budgetCell = money(rows[0].budget_day, rows[0].currency);
+    // ACL-3631: an own saved item is switched, raised and stopped by its id; the statistics row gives Duplicate only.
+    var only = manage && x.id ? 'duplicate' : '';
+    if (manage) manage.rows(x, rows);
     rows.forEach(function (r) {
-      end += (r.advice === 'check' ? checkChip(r) + ' ' : '') + actions(r) + (r.advice === 'check' && S.why.has(whyKey(r)) ? whyLine(r) : '');
+      end += (r.advice === 'check' ? checkChip(r) + ' ' : '') + actions(r, only) + (r.advice === 'check' && S.why.has(whyKey(r)) ? whyLine(r) : '');
     });
     if (elsewhere.length) {
       end = '<button type="button" class="ct-link" data-ct-tab="adsets" data-ct-of="' + esc(e.key) + '" data-f="to:' + esc(e.key + x.key) + '">' +
         (counts(elsewhere, true) || 'Actions') + ' <span class="ct-muted">on Ad sets</span></button>';
     }
+    if (manage) { end = manage.actions(x, rows.concat(elsewhere)) + end; budgetCell = manage.budget(x, budgetCell); }
     var name = x.name == null ? UNNAMED[kind] : x.name, under = underName(kind, x, data);
     var doubt = !x.unsure ? '' : ' ' + chipWhy('unsure:' + e.key + x.key, x.spend == null ? 'Numbers unknown' : 'May be more', x.spend == null ? NO_NUMBERS : SOME_NUMBERS);
-    return '<tr class="ct-it" tabindex="-1" data-key="' + esc(x.key) + '"><td class="ct-l" title="' + esc(name) + '"><b>' + esc(name) + '</b>' + paused(x) +
-      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + doubt + itemLine(x) +
+    return '<tr class="ct-it" tabindex="-1" data-key="' + esc(x.key) + '"><td class="ct-l" title="' + esc(name) + '">' + (manage ? manage.lead(x) : '') +
+      '<b>' + esc(name) + '</b>' + paused(x) +
+      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + doubt + (manage ? manage.note(x) : '') + itemLine(x) +
       itemNumbers(x).map(function (n, i) { return (n === '—' && x.unsure ? '<td title="' + NO_NUMBERS + '">' : '<td>') + (i === 3 || i === 4 ? whole(n) : n); }).join('') +
       '<td>' + budgetCell + '<td class="ct-last">' + end + '</tr>';
   }
 
-  function panel(e, kind, data) {
+  /* ACL-3631: the viewer's own account that is on the map is managed here (feed_manage.js). */
+  function managed(e, data) {
+    return !!(window.aclFeedManage && e.mine && data.mine && !e.fits.length && S.ownMap.available && mapItems(e.account).length);
+  }
+  function panel(e, kind, data, manage) {
     var items = data[kind], more = 'tab:' + e.key + kind, shown = S.more[more] || ROWS;
     var found = actionRows(e, data);
     var html = !items.length ? '<p class="ct-note">No ' + TABS.find(function (t) { return t[0] === kind; })[1].toLowerCase() + ' for this period.</p>'
       : '<table class="ct-items"><colgroup>' + '<col>'.repeat(11) + '</colgroup><thead><tr><th scope="col" class="ct-l">Name<th scope="col">Spend<th scope="col">Leads' +
         '<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col">CR<th scope="col">Net Deposit<th scope="col">PV<th scope="col">Budget / day' +
         '<th scope="col"><span class="ct-sr">Actions</span></tr></thead><tbody>' +
-        items.slice(0, shown).map(function (x) { return itemRow(e, kind, x, data, found); }).join('') + '</tbody></table>';
+        items.slice(0, shown).map(function (x) { return itemRow(e, kind, x, data, found, manage); }).join('') + '</tbody></table>';
     if (items.length > shown) {
       html += '<button type="button" class="ct-more" data-ct-items="' + esc(more) + '" data-f="more:' + esc(more) + '">Show ' +
         (items.length - shown > STEP ? STEP + ' more of ' + (items.length - shown).toLocaleString('en-US') : items.length - shown + ' more') + '</button>';
@@ -1066,15 +1075,18 @@
       if (data.names === 'incomplete') words.push('Some campaign names could not be checked; those ad sets are under “Campaign name not known”.');
       if (data.names === 'unavailable') words.push('Campaign names could not be loaded. Ad sets and ads are shown.');
       if (data.saved_partial) words.push('The saved campaign list of this account is not complete.');
+      var more = 'tab:' + e.key + chosen;
+      var manage = managed(e, data) ? window.aclFeedManage.panel(e.key, chosen, data, data[chosen].slice(0, S.more[more] || ROWS)) : null;
+      var table = panel(e, chosen, data, manage);                 // drawn first: the bar counts the rows on the screen
       html = words.map(function (w) { return '<p class="ct-note">' + w + '</p>'; }).join('') +
-        '<div class="ct-tabs" role="tablist" aria-label="Contents of ' + esc(e.account) + '">' + TABS.map(function (t) {
+        '<div class="ct-fm-top"><div class="ct-tabs" role="tablist" aria-label="Contents of ' + esc(e.account) + '">' + TABS.map(function (t) {
           var on = chosen === t[0];
           return '<button type="button" role="tab" id="ct-tab-' + n + '-' + t[0] + '" aria-controls="ct-panel-' + n + '-' + t[0] + '" aria-selected="' + on +
             '" tabindex="' + (on ? 0 : -1) + '" data-ct-tab="' + t[0] + '" data-ct-of="' + key + '" data-f="tab:' + t[0] + ':' + key + '">' +
             t[1] + ' ' + data[t[0]].length + '</button>';
-        }).join('') + '</div>' + TABS.map(function (t) {
+        }).join('') + '</div>' + (manage ? manage.bar() : '') + '</div>' + TABS.map(function (t) {
           return '<div role="tabpanel" id="ct-panel-' + n + '-' + t[0] + '" aria-labelledby="ct-tab-' + n + '-' + t[0] + '"' +
-            (chosen === t[0] ? '>' + panel(e, t[0], data) : ' hidden>') + '</div>';
+            (chosen === t[0] ? '>' + table : ' hidden>') + '</div>';
         }).join('');
     }
     return '<tr class="ct-inside" data-of="' + key + '"><td class="ct-l ct-cell" colspan="12">' + html + '</tr>';
@@ -1344,6 +1356,7 @@
       if (S.later.length) firstRows(y, at ? 'inside:' + at.getAttribute('data-of') : row || key);
     });
     if (S.menu) placeMenu();
+    if (window.aclFeedManage) window.aclFeedManage.drawn();
     if (S.data && window.aclWarmHome) window.aclWarmHome.ensure();
     // The tabs are gone while their account is read again: the focus goes back to its place when they return.
     if (document.activeElement && document.activeElement !== document.body) S.refocus = '';
@@ -1602,6 +1615,17 @@
   document.addEventListener('acl:report-refreshed', load);      // fresh statistics arrived without a page reload
   document.addEventListener('acl:goals-changed', load);
 
+  /* ACL-3631: what the controls of an opened own account need from the feed. */
+  if (window.aclFeedManage) window.aclFeedManage.connect({
+    redraw: draw,
+    entry: entryOf,
+    pending: function () { return S.later.length > 0; },
+    answers: function () { return Array.from(S.got.values()).filter(function (g) { return g.data; }).map(function (g) { return g.data; }); },
+    reload: function (key) {                          // the campaign table can have changed the account: read it again
+      S.got.forEach(function (g, k) { if (g.account === key) S.got.delete(k); });
+      draw();
+    }
+  });
   window.aclCompanyTraffic = {
     setActions: function (fill) {
       S.fill = fill;

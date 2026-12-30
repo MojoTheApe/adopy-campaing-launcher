@@ -810,6 +810,17 @@ another Workspace buyer chosen, Manage is absent and Remove country is disabled,
 because the server would act on the chosen buyer. All of them call the same
 handlers and endpoints as My campaigns and Manage.
 
+Managing an own account in the feed (ACL-3631). Rows of an opened own account
+that have a saved Meta id get an on/off switch, a checkbox, a budget window and
+Raise budget / Stop; `src/web/static/feed_manage.js` sends the ordinary campaign
+commands by id and changes the shown value only for what Meta confirmed. A budget
+is changed where it is set (campaign, or its ad set). Stop pauses the ad set of a
+campaign with one ad set and says so. The suggestion compares CPA with the goal:
+more than 20% below it +20%, at or below it +10%, above it or without FTDs none.
+Bulk actions take only the ticked rows on the screen. Rules, sorting by rejected
+ads and the command history open in a window over the feed. The server checks the
+right to the account on every command.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP
