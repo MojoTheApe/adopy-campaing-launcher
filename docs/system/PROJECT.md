@@ -810,6 +810,17 @@ another Workspace buyer chosen, Manage is absent and Remove country is disabled,
 because the server would act on the chosen buyer. All of them call the same
 handlers and endpoints as My campaigns and Manage.
 
+Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
+of any buyer opens a panel on the right; a campaign of several ad sets has it on
+its row too. What it says is read from the same
+`GET /api/company-traffic/duplicate` answer a card is made of: without a saved
+composition the ad sets, ads, budget and texts are "Not known". Own accounts are
+ticked in it, the campaign's country first; Issue and Dead ones cannot be. One
+Builder card opens per campaign and account; two ad sets of one saved campaign
+are one campaign. A card whose answer differs from what the panel said is not
+opened, and a retry opens only the cards that are still missing.
+`window.aclDuplicatePanel.open(rows, opener)` takes several feed rows.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP

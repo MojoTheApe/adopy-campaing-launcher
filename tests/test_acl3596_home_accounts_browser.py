@@ -349,7 +349,7 @@ def test_row_buttons_act_on_the_campaign_of_their_row_inside_a_group(acting, but
     assert f"PE_Demo_Offer_{number}" in [c["adset"] for c in group["campaigns"]]
     row.get_by_role("button", name=button).click()
     if button == "Duplicate":
-        page.locator("dialog[open]").get_by_role("button", name="Open in Builder").click()
+        page.locator("dialog[open] .dp-go").click()                  # ACL-3632: the panel
     else:
         expect(page.locator("dialog[open]")).to_have_count(1)
     assert page.served.asked_for, page.errors

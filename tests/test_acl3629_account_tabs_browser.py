@@ -393,7 +393,7 @@ def test_a_campaign_of_several_ad_sets_points_to_them_and_loses_no_action(feed):
     page.served.answers["Demo_AM01"] = two_ad_sets
     box = opened(page, "Demo_AM01", "Peru")
     row = rows_of(box).first
-    expect(row.locator(".ct-actions")).to_have_count(0)
+    expect(row.locator(".ct-actions button")).to_have_text(["Duplicate"])       # ACL-3632; Raise and Stop stay on Ad sets
     expect(row.locator("td").nth(9)).to_have_text("$90")
     link = row.locator(".ct-link")
     expect(link).to_contain_text("on Ad sets")

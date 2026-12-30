@@ -1022,7 +1022,8 @@
     });
     if (elsewhere.length) {
       end = '<button type="button" class="ct-link" data-ct-tab="adsets" data-ct-of="' + esc(e.key) + '" data-f="to:' + esc(e.key + x.key) + '">' +
-        (counts(elsewhere, true) || 'Actions') + ' <span class="ct-muted">on Ad sets</span></button>';
+        (counts(elsewhere, true) || 'Actions') + ' <span class="ct-muted">on Ad sets</span></button>' +
+        actions(elsewhere[0]).replace('class="ct-actions"', 'class="ct-actions" data-copy-only');
     }
     var name = x.name == null ? UNNAMED[kind] : x.name, under = underName(kind, x, data);
     var doubt = !x.unsure ? '' : ' ' + chipWhy('unsure:' + e.key + x.key, x.spend == null ? 'Numbers unknown' : 'May be more', x.spend == null ? NO_NUMBERS : SOME_NUMBERS);
@@ -1344,6 +1345,7 @@
       if (S.later.length) firstRows(y, at ? 'inside:' + at.getAttribute('data-of') : row || key);
     });
     if (S.menu) placeMenu();
+    if (window.aclDuplicatePanel) window.aclDuplicatePanel.refresh();
     if (S.data && window.aclWarmHome) window.aclWarmHome.ensure();
     // The tabs are gone while their account is read again: the focus goes back to its place when they return.
     if (document.activeElement && document.activeElement !== document.body) S.refocus = '';
@@ -1611,6 +1613,10 @@
     },
     reload: load,
     takeAccounts: takeAccounts,
+    ownAccounts: function () {            // ACL-3632: the accounts of the account map, with the states of the feed
+      return S.accounts.filter(function (e) { return e.map.length; })
+        .map(function (e) { return { account: e.account, country: e.country, state: e.state, note: e.tips[0] || '' }; });
+    },
     paintWarm: paintWarm,                 // ACL-3630: called by warm_sessions.js
     profileAccounts: profileAccounts
   };
