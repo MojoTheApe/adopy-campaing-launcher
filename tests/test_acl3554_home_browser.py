@@ -9,11 +9,15 @@ from tests.test_builder_duplicate_buttons import browser  # noqa: F401
 from tests.test_web_home import EMAIL
 
 
+# The page's own font, and a wide one as on Linux: its digits are 18% wider than the ones of Segoe UI.
+FONTS = ["", 'Verdana, sans-serif']
+
+
 @pytest.fixture
 def home(browser, monkeypatch, tmp_path):
     contexts = []
 
-    def make(role="", width=1440, traffic=None, accounts=site.MY_ACCOUNTS, status=200):
+    def make(role="", width=1440, traffic=None, accounts=site.MY_ACCOUNTS, status=200, font=""):
         view = site.amap(monkeypatch, tmp_path, accounts)
         served = site.Site(site.render(monkeypatch, tmp_path, view, role, EMAIL),
                            site.answer() if traffic is None else traffic)
@@ -26,6 +30,8 @@ def home(browser, monkeypatch, tmp_path):
         page.route("**/*", served.route)
         page.goto("https://acl.test/")
         expect(page.locator("#ct-body .ct-tiles, #ct-body .ct-bad")).to_have_count(1)
+        if font:
+            page.add_style_tag(content=f"* {{ font-family: {font} !important; }}")
         return page
     yield make
     for context in contexts:
@@ -306,12 +312,13 @@ def test_late_money_in_another_currency_is_not_added_up_and_spoils_nothing_else(
     assert sums(page, "ct-acct")["Demo_BO11 stopped"][7] == "-EUR 80"
 
 
+@pytest.mark.parametrize("font", FONTS)
 @pytest.mark.parametrize("width", [1366, 1440, 1920])
-def test_seven_digit_amounts_stand_whole_on_one_line(home, width):
+def test_seven_digit_amounts_stand_whole_on_one_line(home, width, font):
     launches = [(0, "Peru", "Demo_AM01", 1, 1050000, 55000, 10500)]
     df = site.frame(launches)
     df["$ Net"] = -1050000.0
-    page = home(width=width, traffic=site.answer(df))
+    page = home(width=width, traffic=site.answer(df), font=font)
     site.open_accounts(page)
     cells = total_row(page)
     assert cells[2:5] == ["$1,050,000", "55,000", "10,500"] and cells[8:10] == ["-$1,050,000", "-$100"]
@@ -424,9 +431,10 @@ def test_the_page_never_scrolls_sideways_and_the_tables_do(home, width):
     assert page.locator("#aov .aov-sheet").evaluate("e => e.scrollWidth >= 1040")
 
 
+@pytest.mark.parametrize("font", FONTS)
 @pytest.mark.parametrize("width", [1366, 1440, 1920])
-def test_every_column_and_button_of_company_traffic_fits_without_scrolling(home, width):
-    page = home(width=width)
+def test_every_column_and_button_of_company_traffic_fits_without_scrolling(home, width, font):
+    page = home(width=width, font=font)
     site.open_accounts(page)
     expect(page.locator("#ct-body .ct-row .ct-actions button").first).to_be_visible()
     assert page.locator("#ct-body .ct-scroll").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
@@ -435,14 +443,15 @@ def test_every_column_and_button_of_company_traffic_fits_without_scrolling(home,
     assert not cut, cut
 
 
+@pytest.mark.parametrize("font", FONTS)
 @pytest.mark.parametrize("width", [1366, 1440, 1920])
 @pytest.mark.parametrize("currency", ["USD", "EUR"])
-def test_long_amounts_are_shown_whole(home, currency, width):
+def test_long_amounts_are_shown_whole(home, currency, width, font):
     df = site.frame([(0, "Peru", "Demo_AM01", 1, 14000, 10, 10)])
     df["$ Net"] = -14000.0
     traffic = site.answer(df)
     traffic["rows"][0].update(currency=currency, budget_day=1400.0)
-    page = home(width=width, traffic=traffic)
+    page = home(width=width, traffic=traffic, font=font)
     site.open_accounts(page)
     sign = "$" if currency == "USD" else "EUR "
     cells = page.locator("#ct-body tr.ct-row td")
