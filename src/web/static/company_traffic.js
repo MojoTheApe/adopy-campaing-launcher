@@ -11,11 +11,14 @@
   'use strict';
   var ADVICE = [['raise', 'Raise'], ['keep', 'Keep'], ['stop', 'Stop'], ['too_early', 'Too early']];
   var CARDS = 50;                       // cards a Board column shows before "Show more"
+  var ROWS = 25;                        // accounts of a country, campaigns of an account before «Show N more»
+  var AT_ONCE = 60, PORTION = 100;      // table rows drawn with the click and then per idle step (ACL-3596)
 
   var S = {
     data: null, error: '', seq: 0,
     market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
-    open: new Set(), openSet: false, closedAccounts: new Set(), more: {}, fill: null
+    open: new Set(), openSet: false, closedAccounts: new Set(), more: {}, fill: null,
+    openAccounts: new Set(), shut: new Set(), later: [], pending: 0
   };
 
   function root() { return document.getElementById('ct-root'); }
@@ -31,7 +34,7 @@
 
   function money(n, cur) {
     if (n == null || !isFinite(n)) return '—';
-    var s = Math.ceil(n - 1e-6).toLocaleString('en-US');
+    var s = (Math.ceil(n - 1e-6) || 0).toLocaleString('en-US');   // || 0: never "-0"
     return !cur || cur === 'USD' ? '$' + s : esc(cur) + ' ' + s;
   }
   /* Money of different currencies is never added up: spend null. */
@@ -103,7 +106,8 @@
     return (S.data.teams.members[key] || []).some(function (t) { return S.teams.has(t); });
   }
   function inMarket(row) { return S.market === 'All' || (S.countries[row.country] || {}).market === S.market; }
-  function scope() { return S.data.rows.filter(function (r) { return inMarket(r) && inTeams(r.buyer); }); }
+  /* A launch with neither spend nor FTDs in the period says nothing here; My campaigns still lists it. */
+  function scope() { return S.data.rows.filter(function (r) { return (r.spend > 0 || r.ftds > 0) && inMarket(r) && inTeams(r.buyer); }); }
   function base() { return scope().filter(function (r) { return !S.picked.size || S.picked.has(r.buyer); }); }
   function listed() { return base().filter(function (r) { return !S.advice || r.advice === S.advice; }); }
 
@@ -213,6 +217,61 @@
   }
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
+  /* One group per account and buyer of a country: own ones first, then by spend (ACL-3596). */
+  function byAccount(rows) {
+    var map = new Map();
+    rows.forEach(function (r) {
+      var key = JSON.stringify([r.country, r.buyer, r.account]);
+      if (!map.has(key)) map.set(key, { key: key, account: r.account, buyer: r.buyer, mine: r.mine, rows: [] });
+      map.get(key).rows.push(r);
+    });
+    var groups = Array.from(map.values());
+    groups.forEach(function (g) { g.spend = sum(g.rows).spend || 0; });
+    return groups.sort(function (a, b) {
+      return b.mine - a.mine || b.spend - a.spend || a.account.localeCompare(b.account) || a.buyer.localeCompare(b.buyer);
+    });
+  }
+  function who(mine, buyer) { return mine ? '<span class="ct-me">Me</span>' : esc(buyerName(buyer)); }
+  function mineClass(mine) { return mine ? ' ct-mine' : ''; }
+  function moreRow(key, left, cls) {
+    return '<tr class="ct-rest' + cls + '"><td class="ct-l' + (cls ? ' ct-in' : '') + '" colspan="9"><button type="button" class="ct-more" data-ct-more="' +
+      esc(key) + '" data-f="more:' + esc(key) + '">Show ' + left + ' more</button></td></tr>';
+  }
+  function accountRow(g, open) {
+    var name = g.account || 'No account name';
+    return '<tr class="ct-acct' + mineClass(g.mine) + '"><td class="ct-l ct-in"><button type="button" class="ct-x" data-ct-account="' + esc(g.key) +
+      '" data-f="account:' + esc(g.key) + '" aria-expanded="' + open + '" title="' + esc(name) + '"><span aria-hidden="true">' + (open ? '▾' : '▸') +
+      '</span><span class="ct-acct-name">' + esc(name) + '</span></button>' + phoneLine(who(g.mine, g.buyer), g.rows, counts(g.rows)) +
+      '<td class="ct-l ct-muted">' + who(g.mine, g.buyer) + numbers(g.rows) + '<td class="ct-l">' + counts(g.rows) + '<td><td></tr>';
+  }
+  function campaignRow(r) {
+    return '<tr class="ct-row' + mineClass(r.mine) + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
+      esc(launchName(r)) + '</b>' + phoneLine(who(r.mine, r.buyer), [r],
+      '<span class="ct-mres" data-tone="' + result(r).tone + '">' + result(r).text + '</span>') + '<td class="ct-l">' +
+      who(r.mine, r.buyer) + numbers([r]) + resultCell(r) +
+      '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td>' + actions(r) + '</tr>';
+  }
+
+  /* One table row that is not built yet: its data-f and how to make its HTML. */
+  function line(f, make) { return { f: f, make: make }; }
+
+  /* The table rows of one open country. Closed accounts have no campaign rows. */
+  function countryRows(country, own) {
+    var out = [], groups = byAccount(own), key = 'in:' + country, shown = S.more[key] ? groups.length : ROWS;
+    groups.slice(0, shown).forEach(function (g) {
+      var open = S.advice ? !S.shut.has(g.key) : S.openAccounts.has(g.key);
+      out.push(line('account:' + g.key, function () { return accountRow(g, open); }));
+      if (!open) return;
+      var more = 'acct:' + g.key, first = S.more[more] ? g.rows.length : ROWS;
+      g.rows.slice().sort(function (a, b) { return b.spend - a.spend; }).slice(0, first).forEach(function (r) {
+        out.push(line('', function () { return campaignRow(r); }));
+      });
+      if (g.rows.length > first) out.push(line('more:' + more, function () { return moreRow(more, g.rows.length - first, ' ct-deep'); }));
+    });
+    if (groups.length > shown) out.push(line('more:' + key, function () { return moreRow(key, groups.length - shown, ''); }));
+    return out;
+  }
+
   function list() {
     var rows = listed();
     var acts = '<div class="ct-acts" role="group" aria-label="Show campaigns by advice">' +
@@ -222,27 +281,54 @@
     if (!rows.length) return acts + '<div class="ct-card ct-none">' + emptyWords() + '</div>';
     var groups = byCountry(rows);
     if (!S.openSet) { S.openSet = true; S.open.add(groups[0][0]); }
-    var html = '<tbody><tr class="ct-total"><td class="ct-l">Total' + phoneLine(plural(rows.length, 'campaign'), rows, counts(rows)) +
-      '<td class="ct-l">' + plural(rows.length, 'campaign') + numbers(rows) +
-      '<td class="ct-l">' + counts(rows) + '<td>' + budget(rows) + '<td></tr>';
+    var lines = [line('', function () {
+      return '<tr class="ct-total"><td class="ct-l">Total' + phoneLine(plural(rows.length, 'campaign'), rows, counts(rows)) +
+        '<td class="ct-l">' + plural(rows.length, 'campaign') + numbers(rows) +
+        '<td class="ct-l">' + counts(rows) + '<td>' + budget(rows) + '<td></tr>';
+    })];
     groups.forEach(function (g) {
       var country = g[0], own = g[1], open = !!S.advice || S.open.has(country);
-      var people = new Set(own.map(function (r) { return r.buyer; })).size;
-      html += '<tr class="ct-group"><td class="ct-l"><button type="button" class="ct-x" data-ct-country="' + esc(country) + '" data-f="country:' + esc(country) +
-        '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' +
-        phoneLine(plural(people, 'buyer'), own, counts(own)) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own) + '<td class="ct-l">' + counts(own) + '<td>' + budget(own) + '<td></tr>';
-      if (!open) return;                                     // closed countries are not drawn at all
-      own.slice().sort(function (a, b) { return b.mine - a.mine || b.spend - a.spend; }).forEach(function (r) {
-        html += '<tr class="ct-row' + (r.mine ? ' ct-mine' : '') + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
-          esc(launchName(r)) + '</b><span class="ct-acc">' + esc(r.account) + '</span>' + phoneLine(
-          (r.mine ? '<span class="ct-me">Me</span>' : esc(buyerName(r.buyer))), [r],
-          '<span class="ct-mres" data-tone="' + result(r).tone + '">' + result(r).text + '</span>') + '<td class="ct-l">' +
-          (r.mine ? '<span class="ct-me">Me</span>' : esc(buyerName(r.buyer))) + numbers([r]) + resultCell(r) +
-          '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td>' + actions(r) + '</tr>';
-      });
+      lines.push(line('country:' + country, function () {
+        var people = new Set(own.map(function (r) { return r.buyer; })).size;
+        return '<tr class="ct-group"><td class="ct-l"><button type="button" class="ct-x" data-ct-country="' + esc(country) + '" data-f="country:' + esc(country) +
+          '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' +
+          phoneLine(plural(people, 'buyer'), own, counts(own)) + '<td class="ct-l ct-muted">' + plural(people, 'buyer') + numbers(own) + '<td class="ct-l">' + counts(own) + '<td>' + budget(own) + '<td></tr>';
+      }));
+      if (open) lines = lines.concat(countryRows(country, own));     // closed countries are not drawn at all
     });
+    S.later = lines;                                                  // draw() puts them into the table
     return acts + '<div class="ct-card ct-scroll" tabindex="0" role="region" aria-label="Company campaigns by country"><table class="ct-table">' +
-      columns('Country', 'Buyer') + html + '</tbody></table></div>';
+      columns('Country', 'Buyer') + '<tbody></tbody></table></div>';
+  }
+
+  /* -- a long table in portions (ACL-3596) --------------------------------- */
+
+  /* A chosen result opens every account: thousands of rows. The first screen comes with the click, the rest in idle
+     portions right after it, so page search, print and a screen reader soon have them all. */
+  function drawRows(n) {
+    var tbody = body().querySelector('.ct-table tbody');
+    if (!tbody || !S.later.length) return;
+    var had = tbody.rows.length;
+    tbody.insertAdjacentHTML('beforeend', S.later.splice(0, n).map(function (l) { return l.make(); }).join(''));
+    for (var i = had; i < tbody.rows.length; i++) fillActions(tbody.rows[i]);
+  }
+  var soon = window.requestIdleCallback ? function (step) { return window.requestIdleCallback(step, { timeout: 100 }); }
+    : function (step) { return window.setTimeout(step, 0); };
+  var never = window.cancelIdleCallback || window.clearTimeout;
+  function buildRest() {
+    S.pending = soon(function () {
+      drawRows(PORTION);
+      if (S.later.length) buildRest();
+    });
+  }
+  /* `y` is where the page stood before the redraw, `key` what had the focus: both must still be there at once. */
+  function firstRows(y, key) {
+    var tbody = body().querySelector('.ct-table tbody');
+    if (!tbody) return;
+    var at = key ? S.later.findIndex(function (l) { return l.f === key; }) : -1;
+    drawRows(Math.max(AT_ONCE, at + 1));
+    while (y && S.later.length && tbody.getBoundingClientRect().bottom + window.scrollY < y + 2 * window.innerHeight) drawRows(PORTION);
+    if (S.later.length) buildRest();
   }
 
   function emptyWords() {
@@ -281,8 +367,12 @@
 
   /* -- drawing ------------------------------------------------------------- */
 
+  function focusKey() {
+    var at = document.activeElement;
+    return at && at.closest && at.closest('#ct-root, #aov') ? at.getAttribute('data-f') : '';
+  }
   function keepFocus(draw) {
-    var at = document.activeElement, key = at && at.closest && at.closest('#ct-root, #aov') ? at.getAttribute('data-f') : '';
+    var at = document.activeElement, key = focusKey();
     var y = window.scrollY;
     draw();
     if (key && !document.contains(at)) {
@@ -303,6 +393,9 @@
   function draw() {
     var r = root();
     if (!r) return;
+    var key = focusKey(), y = window.scrollY;
+    never(S.pending);                                   // the portions of the drawing before this one
+    S.later = [];
     keepFocus(function () {
       var view = document.getElementById('ct-view'), filterBox = document.getElementById('ct-filters');
       view.hidden = !S.data;
@@ -312,6 +405,7 @@
       body().innerHTML = !S.data ? (fail || '<p class="ct-note" role="status">Loading company traffic…</p>')
         : fail + notes() + tiles() + (S.view === 'board' ? board() : list());
       fillActions(body());
+      if (S.later.length) firstRows(y, key);
     });
   }
 
@@ -402,6 +496,10 @@
       .then(function (data) {
         if (seq !== S.seq) return;
         data.teams = data.teams || { available: false, items: [], members: {} };
+        data.rows.forEach(function (r) {
+          var b = data.buyers.find(function (x) { return x.key === r.buyer; });
+          r.buyer_name = b ? b.name : r.buyer;
+        });
         S.data = data; S.error = '';
         S.countries = {};
         data.countries.forEach(function (c) { S.countries[c.name] = c; });
@@ -426,6 +524,21 @@
     button.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
   }
 
+  /* The pressed button is gone afterwards: from the keyboard the focus goes on to the first new row. */
+  function showMore(key, byKeyboard) {
+    var ROW = '#ct-body [data-ct-account], #ct-body .ct-actions';
+    function idOf(n) { return n.getAttribute('data-ct-account') || n.getAttribute('data-i'); }
+    var had = new Set(Array.from(document.querySelectorAll(ROW), idOf));
+    S.more[key] = true;
+    draw();
+    if (!byKeyboard) return;
+    function fresh() { return Array.from(document.querySelectorAll(ROW)).find(function (n) { return !had.has(idOf(n)); }); }
+    var first = fresh();
+    while (!first && S.later.length) { drawRows(PORTION); first = fresh(); }
+    var next = first && (first.matches('button') ? first : first.querySelector('button'));
+    if (next) next.focus({ preventScroll: true });
+  }
+
   document.addEventListener('click', function (e) {
     var t = e.target.closest ? e.target.closest('button') : null;
     var closed = false;
@@ -441,9 +554,10 @@
       else if (d.ctView) S.view = d.ctView;
       else if (d.ctWho !== undefined) { if (d.ctWho === '') S.picked.clear(); else flip(S.picked, d.ctWho); }
       else if (d.ctMarket) S.market = d.ctMarket;
-      else if (d.ctAdvice !== undefined) S.advice = d.ctAdvice;
+      else if (d.ctAdvice !== undefined) { S.advice = d.ctAdvice; S.shut.clear(); }   // a chosen result starts opened
       else if (d.ctCountry !== undefined) flip(S.open, d.ctCountry);
-      else if (d.ctMore) S.more[d.ctMore] = true;
+      else if (d.ctAccount !== undefined) flip(S.advice ? S.shut : S.openAccounts, d.ctAccount);
+      else if (d.ctMore) { showMore(d.ctMore, e.detail === 0); return; }
       else if (!closed) return;
       if (t.id !== 'ct-edit-goals' || closed) draw();
       return;
@@ -458,7 +572,8 @@
     var set = kind === 't' ? S.teams : S.picked;
     if (box.value === '') set.clear(); else flip(set, box.value);
     if (kind === 't') {
-      if (S.teams.size && S.teams.size === S.data.teams.items.length) S.teams.clear();   // all teams = no team filter
+      // All of several teams = no team filter. The only team is a choice: it leaves out people in no team (ACL-3596).
+      if (S.teams.size > 1 && S.teams.size === S.data.teams.items.length) S.teams.clear();
       S.picked.forEach(function (key) { if (!inTeams(key)) S.picked.delete(key); });
     }
     draw();
@@ -473,6 +588,7 @@
     if (button) button.focus();
   });
 
+  window.addEventListener('beforeprint', function () { never(S.pending); drawRows(S.later.length); });
   document.addEventListener('acl:aov-applied', syncLaunches);
   document.addEventListener('acl:home-swapped', mine);          // a country block was redrawn from the server
   document.addEventListener('acl:report-refreshed', load);      // fresh statistics arrived without a page reload
@@ -487,6 +603,7 @@
     },
     reload: load
   };
+  document.dispatchEvent(new Event('acl:company-traffic-ready'));
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load); else load();
 })();

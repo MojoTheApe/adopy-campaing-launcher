@@ -70,7 +70,7 @@ def local_state(sync_hidden: Iterable[str] = ()) -> tuple[dict, dict]:
 def _state_path() -> Path:
     from config import paths
 
-    return Path(paths.get_local_config_dir()) / _STATE_FILE
+    return Path(paths.person_dir()) / _STATE_FILE
 
 
 def _read_state() -> dict:
@@ -101,6 +101,11 @@ def load_snapshot(email: str) -> dict:
             "pending": _rows_of(data, "pending", 4),
             "pending_hidden": _rows_of(data, "pending_hidden", 2),
             "seq": int(data.get("seq") or 0)}
+
+
+def has_snapshot(email: str) -> bool:
+    """This person's settings were synced on this computer before."""
+    return bool(email) and str(_read_state().get("email") or "") == email
 
 
 def _write_state(body: dict) -> None:
@@ -234,6 +239,21 @@ def _get(http: Http, key: str, etag: str) -> tuple:
     if etag:
         headers["If-None-Match"] = etag
     return http("GET", hub_url() + "/v1/my-settings", headers, None)
+
+
+def removed_links(http: Http, key: str) -> "list[tuple[str, str, str]] | None":
+    """ACL-3603: (account, kind, value) the person removed on any computer. None: the Hub did not answer."""
+    try:
+        status, _hdrs, data = _get(http, key, "")
+    except Exception:  # noqa: BLE001 - a timeout or a lost connection is no answer
+        return None
+    if status == 404:                            # a Hub without this list keeps no removals
+        return []
+    if status != 200 or not isinstance(data, dict) or not isinstance(data.get("links"), list):
+        return None
+    return [(r["account_name"], r["kind"].strip().lower(), r["value"]) for r in data["links"]
+            if isinstance(r, dict) and r.get("removed_at")
+            and all(isinstance(r.get(f), str) for f in ("account_name", "kind", "value"))]
 
 
 def _post(http: Http, key: str, hidden: list[dict], links: list[dict]) -> bool:

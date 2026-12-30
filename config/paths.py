@@ -81,6 +81,15 @@ def _default_config_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".config", "acl")
 
 
+def person_dir(base: "str | os.PathLike | None" = None) -> str:
+    """ACL-3603: the folder of the signed-in person's own files (accounts, countries, drafts, jobs).
+
+    ``base`` is the settings folder. The same folder for the person whose cache it holds and in Web."""
+    from config import signed_in
+
+    return str(signed_in.folder(base if base is not None else get_local_config_dir()))
+
+
 def harden_machine_dir(directory: str | None = None) -> None:
     """Машинная папка видна только владельцу: папка 0700, файлы верхнего уровня 0600.
 
@@ -403,12 +412,12 @@ def get_repo_env_path() -> str:
 
 def get_draft_status_path() -> str:
     """Persistent operator verdicts survive an update or re-clone."""
-    return os.path.join(get_local_config_dir(), "draft_status.json")
+    return os.path.join(person_dir(), "draft_status.json")
 
 
 def get_publish_history_path() -> str:
     """ACL-2292: one JSON line per finished publish job, survives a dashboard restart."""
-    return os.path.join(get_local_config_dir(), "publish_history.jsonl")
+    return os.path.join(person_dir(), "publish_history.jsonl")
 
 
 def is_valid_google_oauth_client(path) -> bool:
@@ -688,6 +697,10 @@ def get_ad_account_map_path() -> str:
     if is_web_child():
         # ACL-3098: карта сотрудника — только в его папке; ни общий путь из .env, ни карта checkout.
         return local
+    mine = person_dir()
+    if os.path.normcase(mine) != os.path.normcase(str(get_local_config_dir())):
+        # ACL-3603: another person than the one whose list the settings folder holds.
+        return os.path.join(mine, "ad_account_map.csv")
     explicit = os.environ.get("META_AD_ACCOUNT_MAP_PATH", "").strip()
     if explicit:
         return explicit
@@ -700,7 +713,7 @@ def get_ad_account_map_path() -> str:
 
 def get_account_collapse_journal_path() -> str:
     """ACL-3062: journal of map rows joined under an explicit name rule (resumable after a crash)."""
-    return os.path.join(get_local_config_dir(), "account_collapse.json")
+    return os.path.join(person_dir(), "account_collapse.json")
 
 
 def get_account_map_backup_path() -> str:
@@ -1451,7 +1464,7 @@ def get_hidden_accounts_path() -> str:
     аккаунтов, в машинной папке: у десяти байеров десять разных наборов, и
     файл в гите означал бы, что вид одного человека становится видом всех.
     """
-    return os.path.join(get_local_config_dir(), "hidden_accounts.json")
+    return os.path.join(person_dir(), "hidden_accounts.json")
 
 
 def get_limited_qa_prod_requesters_path() -> str:
@@ -1478,7 +1491,7 @@ def get_builder_hidden_path() -> str:
     statistics workbook and Meta keep the account. Per machine, like the hidden
     accounts of the Accounts tab, because each buyer builds on their own set.
     """
-    return os.path.join(get_local_config_dir(), "builder_hidden_accounts.json")
+    return os.path.join(person_dir(), "builder_hidden_accounts.json")
 
 
 def get_account_notes_path() -> str:
@@ -1487,4 +1500,4 @@ def get_account_notes_path() -> str:
     Текст пишет человек про свои аккаунты; в гит он попасть не должен,
     поэтому файл лежит в машинной папке, а не в репозитории.
     """
-    return os.path.join(get_local_config_dir(), "account_notes.json")
+    return os.path.join(person_dir(), "account_notes.json")

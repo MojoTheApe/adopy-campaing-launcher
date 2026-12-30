@@ -55,11 +55,16 @@ class RulesEngine:
         """Поставить оценку в очередь. `False`, если такая уже ждёт (схлопнуто). Ничего не оценивает."""
         if trigger not in TRIGGERS:
             raise ValueError(f"unknown trigger {trigger!r}")
+        from config import signed_in
+
+        # ACL-3603: the rules, goals and journals are those of the person the event is about, whoever is signed in later.
+        person = signed_in.current()
         job = {"trigger": trigger, "scope": scope or ""}
         marker = (trigger, job["scope"])
         # «новая книга»: за одну очередь достаточно одного задания, ключ книги не важен
         if trigger == "workbook":
             marker = (trigger, "*")
+        marker += (person,)
         with self._lock:
             if marker in self._pending:
                 return False
@@ -74,6 +79,8 @@ class RulesEngine:
             self._thread.start()
 
     def _work(self) -> None:
+        from config import signed_in
+
         # Блокируемся на очереди без таймаута: поток спит до задания.
         for entry in iter(self._queue.get, _STOP):
             marker, job = entry
@@ -81,7 +88,8 @@ class RulesEngine:
                 self._pending.pop(marker, None)
                 self._busy = True
             try:
-                self.run_job(job)
+                with signed_in.person_scope(marker[2]):
+                    self.run_job(job)
             except Exception:  # noqa: BLE001 - оценка не должна ронять поток
                 log.exception("Rules evaluation failed (%s)", job)
             finally:
