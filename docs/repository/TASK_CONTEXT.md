@@ -78,6 +78,14 @@ and source report are retained; a separate chained receipt binds their digest,
 old/current main, exact scope/head/tree, policy and real review owner. No source
 test result is relabeled as a test of new main. Status remains Approved.
 
+GitHub must report an open, clean, mergeable PR and its exact test merge.
+The two ordered parents must be the current main and reviewed source. Verify
+the required checks on both the source and test merge. Keep the preview's
+`combined_head_sha` and `combined_tree_sha` in the evidence. Conflicting,
+unknown or stale results stop selection. After a further advance, reassess
+the new combination. Preserve historical receipts. A receipt missing that
+binding cannot authorize an open source alone.
+
 A held compatibility lane blocks selection of that source into a batch. Return
 or interruption cannot manufacture compatibility. The same owner resumes with
 the real claim. `execution review-takeover --previous-claim ... --stopped --reason
