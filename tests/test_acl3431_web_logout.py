@@ -100,13 +100,19 @@ def test_button_saves_then_leaves_and_covers_other_tabs(browser, monkeypatch, wi
           window._d = {n: 2}; cbSrv.note('test-doc'); }""")
         if os.environ.get("ACL3431_SHOTS"):
             page.screenshot(path=os.path.join(os.environ["ACL3431_SHOTS"], f"logout-{width}.png"))
+        # The other tab is covered only until it reloads itself (1.5 s later), so a busy machine can miss
+        # that state: the tab records it as it happens, in storage that survives the reload.
+        other.evaluate("""() => new MutationObserver(() => {
+          if (document.documentElement.style.visibility === 'hidden') sessionStorage.setItem('test-covered', '1');
+        }).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })""")
+        assert other.evaluate("sessionStorage.getItem('test-covered')") is None
         calls.clear()
         button.focus()
         with page.expect_navigation():
             page.keyboard.press("Enter")
         assert calls.index(("save", "test-doc")) < calls.index(("logout", "POST"))
         assert [c for c in calls if c[0] == "logout"] == [("logout", "POST")]
-        other.wait_for_function("() => document.documentElement.style.visibility === 'hidden'", timeout=1400)
+        other.wait_for_function("() => sessionStorage.getItem('test-covered') === '1'", timeout=15000)
     finally:
         context.close()
 
