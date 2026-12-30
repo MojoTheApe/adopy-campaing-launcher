@@ -1,4 +1,4 @@
-"""ACL-3553: traffic of the whole company for Home, one row per launch, with raise/stop advice.
+"""ACL-3553: traffic of the whole company for Home, one row per launch, with raise/stop/check advice.
 
 Reads only what the dashboard already has in memory: the statistics of all mapped buyers
 (``cache.loaded_statistics``), the viewer's CPA goals and the country benchmarks. Nothing goes to Meta.
@@ -25,8 +25,8 @@ from src.web.goals import COUNTRY_INFO
 
 log = logging.getLogger(__name__)
 
-# Advice limits (GitHub issue 2553).
-TOO_EARLY_SPEND_IN_GOALS = 2    # spend below this many goal CPAs: too early to judge
+# Advice limits (GitHub issues 2553 and 2626; the CPL limit of a country is in config/benchmarks.json).
+MIN_SPEND_IN_GOALS = 2          # spend below this many goal CPAs: neither raise nor stop
 STOP_ABOVE_GOAL_PCT = 30        # CPA more than this far above the goal: stop
 RAISE_MIN_FTDS = 3              # CPA at or below the goal with at least this many FTDs: raise
 
@@ -46,16 +46,17 @@ _EMPTY_TOTALS = {"spend": None, "leads": None, "ftds": None, "cpl": None, "cpa":
 
 # -- pure functions -----------------------------------------------------------
 
-def advice(spend: float, ftds: int, goal: float) -> str:
-    """"too_early", "stop", "raise" or "keep". Compares money to the cent, without dividing."""
+def advice(spend: float, leads: int, ftds: int, goal: Optional[float], max_cpl: Optional[float]) -> Optional[str]:
+    """"stop", "raise", "check" (CPL above the country's limit) or None. Compares money to the cent, without dividing."""
     spend = round(float(spend), 2)
-    if spend < TOO_EARLY_SPEND_IN_GOALS * goal:
-        return "too_early"
-    if ftds <= 0 or spend * 100 > goal * (100 + STOP_ABOVE_GOAL_PCT) * ftds:
-        return "stop"
-    if ftds >= RAISE_MIN_FTDS and spend <= round(goal * ftds, 2):
-        return "raise"
-    return "keep"
+    if goal is not None and spend >= MIN_SPEND_IN_GOALS * goal:
+        if ftds <= 0 or spend * 100 > goal * (100 + STOP_ABOVE_GOAL_PCT) * ftds:
+            return "stop"
+        if ftds >= RAISE_MIN_FTDS and spend <= round(goal * ftds, 2):
+            return "raise"
+    if max_cpl is not None and leads > 0 and spend > round(max_cpl * leads, 2):
+        return "check"
+    return None
 
 
 def market_of(country: str) -> tuple[str, str]:
@@ -73,11 +74,17 @@ def goal_for(country: str, goals: Optional[Iterable[dict]]) -> tuple[Optional[fl
     for goal in goals:
         if link_country_key(goal.get("country")) == key and (goal.get("cpa") or 0) > 0:
             return float(goal["cpa"]), "mine"
-    for name in (country, _FULL_NAMES.get(key, "")):
-        cap = get_benchmark(name).get("max_cpa")
+    cap = _limit(country, "max_cpa")
+    return (cap, "benchmark") if cap else (None, None)
+
+
+def _limit(country: str, field: str) -> Optional[float]:
+    """A limit of the country in the benchmarks file, by its name or its full spelling."""
+    for name in (country, _FULL_NAMES.get(link_country_key(country), "")):
+        cap = get_benchmark(name).get(field)
         if cap and float(cap) > 0:
-            return float(cap), "benchmark"
-    return None, None
+            return float(cap)
+    return None
 
 
 def _launches(df):
@@ -133,19 +140,22 @@ def build(df, goals: Optional[list[dict]], mapped: Iterable[str], viewer: str) -
             code, market = market_of(country)
             goal, source = goal_for(country, goals)
             countries[country] = {"name": country, "code": code, "market": market,
-                                  "goal": goal, "goal_source": source}
-        goal = countries[country]["goal"]
+                                  "goal": goal, "goal_source": source, "max_cpl": _limit(country, "max_cpl")}
+        goal, max_cpl = countries[country]["goal"], countries[country]["max_cpl"]
         spend, leads, ftds = float(item["spend"]), int(round(item["leads"])), int(round(item["ftds"]))
         ratios = metric_columns.ratios(spend, leads, ftds)
         cpl, cpa = (ratios[k] if spend > 0 else None for k in ("cpl", "cpa"))
         matched = item["adset"].casefold() not in ("", UNKNOWN.casefold())
-        judged = matched and goal is not None and item["currency"] == bi_compare.DEFAULT_SOURCE_CURRENCY
+        comparable = matched and item["currency"] == bi_compare.DEFAULT_SOURCE_CURRENCY
+        judged = comparable and goal is not None
         names.setdefault(item["buyer"], item["name"])
         rows.append({
             "country": country, "buyer": item["buyer"], "account": item["account"], "adset": item["adset"],
             "currency": item["currency"], "spend": spend, "leads": leads, "ftds": ftds, "cpl": cpl, "cpa": cpa,
             "net": float(item["net"]),
-            "advice": advice(spend, ftds, goal) if judged else None,
+            "advice": advice(spend, leads, ftds, goal, max_cpl) if comparable else None,
+            # Compared with the CPA goal, and below the spend that raise and stop need: card colour and My campaigns.
+            "judged": judged, "early": judged and round(spend, 2) < MIN_SPEND_IN_GOALS * goal,
             "vs_goal_pct": round((cpa - goal) * 100 / goal, 1) if judged and cpa is not None else None,
             "mine": item["buyer"] == me, "matched": matched,
         })
@@ -237,6 +247,8 @@ def add_own_budgets(rows: list[dict]) -> None:
             log.warning("Company traffic: a saved campaign list was not read", exc_info=True)
         r["budget_day"] = _saved_budget(snap, r)
         r["stopped"] = _saved_stopped(snap, r)
+        if r["stopped"]:
+            r["advice"] = None
 
 
 def _own_names() -> list[str]:
