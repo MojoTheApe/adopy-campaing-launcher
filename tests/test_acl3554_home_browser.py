@@ -259,6 +259,31 @@ def test_every_column_and_button_of_company_traffic_fits_without_scrolling(home,
     assert not cut, cut
 
 
+@pytest.mark.parametrize("width", [1366, 1440, 1920])
+@pytest.mark.parametrize("currency", ["USD", "EUR"])
+def test_long_amounts_are_shown_whole(home, currency, width):
+    df = site.frame([(0, "Peru", "Demo_AM01", 1, 14000, 10, 10)])
+    df["$ Net"] = -14000.0
+    traffic = site.answer(df)
+    traffic["rows"][0].update(currency=currency, budget_day=1400.0)
+    page = home(width=width, traffic=traffic)
+    site.open_accounts(page)
+    sign = "$" if currency == "USD" else "EUR "
+    cells = page.locator("#ct-body tr.ct-row td")
+    assert [" ".join(cells.nth(i).inner_text().split()) for i in (2, 5, 6, 8, 9, 10)] == [
+        f"{sign}14,000", f"{sign}1,400", f"{sign}1,400", f"-{sign}14,000", f"-{sign}1,400", f"{sign}1,400"]
+    cut = page.evaluate("""() => [...document.querySelectorAll('.ct-table td')]
+      .filter(e => e.scrollWidth > e.clientWidth).map(e => e.innerText)""")
+    assert not cut, cut
+
+
+def test_cr_is_a_dash_without_leads_and_zero_without_ftds(home):
+    page = home(traffic=site.answer(site.frame([(0, "Peru", "Demo_AM01", 1, 240, 0, 2), (0, "Peru", "Demo_AM02", 2, 200, 12, 0)])))
+    site.open_accounts(page)
+    crs = page.locator("#ct-body tr.ct-row td:nth-child(8)")
+    assert crs.all_inner_texts() == ["—", "0.0%"]
+
+
 def test_a_phone_shows_the_numbers_under_the_name_without_scrolling(home):
     page = home(width=390)
     site.open_accounts(page)
