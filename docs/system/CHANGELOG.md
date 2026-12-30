@@ -1,5 +1,53 @@
 # System history
 
+## ACL-3623 — Hub searches JCloudFront landings through the direct API — 2026-12-30
+
+ACM Hub reads stocks, landings and landing cards from the JCloudFront API itself and no longer calls
+the MCP server. Search rules, grouping and the answer format are unchanged. Large searches continue
+over several requests and keep their progress in the Hub database. The search stays off until the
+Hub gets its own read-only JCloudFront access.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2623).
+
+## ACL-3619 — Expand all and Collapse all in My campaigns — 2026-12-30
+
+My campaigns on Home opened with the campaigns of every account shown, and they could only be closed one account at a
+time. Expand all and Collapse all next to the account filters now do it for every account. Collapse all also closes the
+lists opened with Ads; Expand all does not open them, so it never asks Meta for a read. The last choice is kept in the
+browser, and one account still opens and closes by itself.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2619).
+
+## ACL-3614 — Four tests no longer fail at random — 2026-12-30
+
+Only tests changed; the product behaved correctly. The drag test waits for the delayed redraw of the
+builder tree before it takes a handle. The log out test records whether the other tab is already covered
+when the log out message reaches it, because that state ends when the tab reloads. The LP duplication polling tests move the fake clock only after the
+previous answer is in. The upload helper tests wait for the job to finish, with an upper limit.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2614).
+
+## ACL-3613 — Builder: the archive refusal stays after the tree is redrawn — 2026-12-30
+
+The archive message lived only in the DOM of the Builder's bottom block, so a redraw
+of the tree (120 ms after a change) could replace the block and wipe the progress or
+the refusal. The message is now kept for the workspace buyer and the campaigns of the
+attempt and put back after every redraw. A new attempt replaces it; it is dropped for
+another buyer, once all of them are gone, or when they are no longer in the state the
+message describes (changed from another tab). The "Archive selected" button of a block
+rebuilt during the request is enabled again after the answer.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2613).
+
+## ACL-3612 — Company traffic shows Leads, CR, Net Deposit and PV instead of Result — 2026-12-30
+
+The Result column was empty on most rows. The list now shows, on the total, country, account and campaign rows, the
+leads, the conversion rate (FTDs / Leads), the net deposit of the period and PV (net deposit / FTDs). A missing divisor
+gives a dash, amounts in different currencies are not added up, and no amount is cut on narrow screens.
+A stopped campaign without spend and FTDs stays out of the list and the number of campaigns, but its late leads and the
+money its players pay in or take out are in the sums of its account, country and the total. An account or a country with
+only such campaigns has its own row marked "stopped", so the rows add up. An advice filter leaves them out. CPL of the
+tiles counts the late leads too, so it equals CPL of the list.
+`GET /api/company-traffic` now returns `net` for every row: the net deposit of the period in the currency of the row.
+Amounts and buttons also fit at 1366 and 1440 with a font wider than Segoe UI, as on Linux.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2612).
+
 ## ACL-3603 — Accounts follow the signed-in person, not the computer — 2026-12-29
 
 The application no longer remembers who used a computer first. After any sign-in the accounts, countries, removed

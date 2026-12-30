@@ -662,11 +662,30 @@ def _until(page, ready):
     raise AssertionError("the fake API did not see the expected requests in time")
 
 
+def _track_reads(page):
+    """Count the request reads the page has not taken in yet, in window.__reads."""
+    page.evaluate("""() => { const real = window.fetch; window.__reads = 0;
+      window.fetch = function (url, opts) {
+        const answer = real.apply(this, arguments);
+        if ((opts && opts.method) || !String(url).startsWith('/api/limited-qa/requests')) return answer;
+        window.__reads += 1;
+        return answer.then((r) => { const json = r.json.bind(r);
+          r.json = () => json().finally(() => { window.__reads -= 1; });
+          return r; }, (e) => { window.__reads -= 1; throw e; });
+      }; }""")
+
+
+def _answered(page):
+    """The next poll is scheduled only once the previous answer is in: wait before moving the clock."""
+    _settle(page, "window.__reads === 0", tries=500)
+
+
 def test_polling_is_15s_aligned_and_stops_on_close_and_finish_acl3081():
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = Panel([_run()])
     with sync_api.sync_playwright() as pw:
         browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, clock_time=T0)
+        _track_reads(page)
         page.get_by_role("button", name="Generate").click()
         _settle(page, f"{RESULT}.includes('elapsed')")
         assert fake.count() == 1                    # on opening (:00)
@@ -677,6 +696,7 @@ def test_polling_is_15s_aligned_and_stops_on_close_and_finish_acl3081():
         _settle(page, "true")
         page.wait_for_timeout(100)
         _until(page, lambda: fake.count() >= 2)
+        _answered(page)
         assert fake.count() == 2
         page.clock.run_for(14800)
         page.wait_for_timeout(100)
@@ -684,6 +704,7 @@ def test_polling_is_15s_aligned_and_stops_on_close_and_finish_acl3081():
         page.clock.run_for(200)                     # :22
         page.wait_for_timeout(100)
         _until(page, lambda: fake.count() >= 3)
+        _answered(page)
         assert fake.count() == 3
         # closed: no more reads and no tick
         page.click("[data-lqa-close]")
@@ -741,6 +762,7 @@ def test_two_account_panels_and_rehydrated_block_stop_their_own_polling_acl3081(
         browser, page, errors = _panel_page(
             sync_api, pw, fake.route, scripts=PROD, clock_time=T0,
             body=f"<div id='builder'>{ROW}</div><div>{second}</div>")
+        _track_reads(page)
         page.get_by_role("button", name="Generate").nth(0).click()
         page.get_by_role("button", name="Generate").nth(1).click()
         _settle(page, "document.querySelectorAll('[data-lqa-steps]:not([hidden])').length === 2")
@@ -749,11 +771,15 @@ def test_two_account_panels_and_rehydrated_block_stop_their_own_polling_acl3081(
         _settle(page, "true")
         page.wait_for_timeout(100)
         _until(page, lambda: fake.count(RID) >= 2 and fake.count(other) >= 2)
+        _answered(page)
         assert (fake.count(RID), fake.count(other)) == (2, 2)
         # the lazy builder rebuilds the first account: the old block is detached
         page.evaluate("(row) => { document.getElementById('builder').innerHTML = row;"
                       " document.dispatchEvent(new Event('acl:builder-hydrated')); }", ROW)
-        page.clock.run_for(60000)
+        for reads in (3, 4, 5, 6):                  # a minute in four polls, each after the previous answer
+            page.clock.run_for(15000)
+            _until(page, lambda: fake.count(other) >= reads)
+            _answered(page)
         page.wait_for_timeout(200)
         assert fake.count(RID) == 2                 # nothing from the detached block
         _until(page, lambda: fake.count(other) >= 6)
