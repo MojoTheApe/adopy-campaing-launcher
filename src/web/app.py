@@ -1841,7 +1841,8 @@ ACCOUNTS_UNAVAILABLE = "Accounts can't be loaded, try again."
 def _web_role(request=None) -> str:
     """ACL-3526: whose view the page is. "" on Desktop; in Web the role the gateway set, an unknown one counts as buyer.
 
-    Display only: what a person may do is decided by the server checks, not by this value.
+    Display only: what a person may do is decided by the server checks, not by this value
+    (`/multilogin-signin` also reads it, behind the guard that already refused an unknown role, ACL-3600).
     """
     if not _web_child.is_web_child():
         return ""
@@ -11184,9 +11185,16 @@ async def multilogin_token_status(instance: str = "A") -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"ok": True, "has_token": True, "alive": False,
                              "reason": f"network: {exc}", "expires_at": expires_at})
+    from src.fb_api import mlx_session
+
     if r.status_code == 401:
+        mlx_session.mark_refused(instance)  # ACL-3600: the banner and the renewal rule see it
         return JSONResponse({"ok": True, "has_token": True, "alive": False,
                              "reason": "expired", "expires_at": expires_at})
+    if r.status_code == 200:
+        mlx_session.clear_refused(instance)
+    if _web_child.is_web_child():
+        email = None  # ACL-3600: it is somebody's Multilogin login, and the connection is shared
     return JSONResponse({"ok": True, "has_token": True, "alive": r.status_code == 200,
                          "expires_at": expires_at, "email": email,
                          # ACL-1441: в каком пространстве выдан токен слота.
@@ -11202,8 +11210,9 @@ async def multilogin_token_expiry() -> JSONResponse:
     Страница рисует по этому плашку за час до срока и после него.
     """
     from src.fb_api import mlx_session
+    from src.web import mlx_renewal
 
-    slots = [mlx_session.token_expiry(inst) for inst in ("A", "B")]
+    slots = [mlx_renewal.connection_state(inst) for inst in ("A", "B")]
     return JSONResponse({"ok": True, "warn_seconds": int(mlx_session.EXPIRY_WARN_S),
                          "slots": [s for s in slots if s["has_token"]]},
                         headers={"Cache-Control": "no-store"})
@@ -11452,6 +11461,70 @@ async def multilogin_logout(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "instance": instance})
 
 
+def _hide_typed(signed, email: str, password: str) -> None:
+    """ACL-3600: Multilogin's error texts may repeat what was sent; never pass that on."""
+    import hashlib
+
+    typed = [v for v in (email, password, hashlib.md5(password.encode("utf-8")).hexdigest()) if v]
+    for field in ("error", "token_error"):
+        text = str(getattr(signed, field, "") or "")
+        for value in typed:
+            text = re.sub(re.escape(value), "***", text, flags=re.IGNORECASE)
+        setattr(signed, field, text)
+
+
+def _log_renewal(instance: str, role: str) -> None:
+    from datetime import datetime, timezone
+
+    from src.web import mlx_slots
+
+    logging.getLogger(__name__).warning(
+        "Multilogin connection %s (workspace %s) renewed on the Web by %s (%s) at %s",
+        mlx_instance_labels().get(instance, instance), mlx_slots.workspace_name(instance) or "?",
+        _web_child.web_user(), role, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
+
+def _multilogin_renewal(email, password, instance, role, sign_in, requests_module) -> JSONResponse:
+    """ACL-3600: a buyer or team lead renews the shared sign-in of one slot.
+
+    The workspace is the saved one, whatever the page sent; only the token changes. No folders,
+    profiles or workspace list in the answer.
+    """
+    from config.paths import SharedEnvRefused
+    from src.web import mlx_renewal
+
+    def refused(reason: str) -> JSONResponse:
+        return JSONResponse({"ok": False, "error": reason})
+
+    reason = mlx_renewal.why_not(instance)
+    if reason:
+        return refused(reason)
+    signed = sign_in(email, password, only_workspace=mlx_renewal.saved_workspace(instance),
+                     requests_module=requests_module)
+    _hide_typed(signed, email, password)
+    if not signed.ok:
+        return refused(signed.error)
+    if signed.other_workspace:
+        return refused(mlx_renewal.other_workspace(instance))
+    if signed.unconfirmed:
+        return refused(mlx_renewal.UNCONFIRMED)
+    token = signed.automation_token
+    if not token:
+        return refused(f"{signed.token_error} Nothing was changed.")
+    try:
+        update_machine_env({f"MULTILOGIN_AUTOMATION_TOKEN_{instance}": token},
+                           only_if=lambda now: mlx_renewal.why_not_save(instance, token, now))
+    except SharedEnvRefused as exc:
+        return refused(str(exc))
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Signed in, but failed to save machine settings: {exc}"},
+                            status_code=500)
+    _log_renewal(instance, role)
+    return JSONResponse({"ok": True, "instance": instance, "token_saved": True, "token_error": "",
+                         "workspace": os.environ.get(f"MULTILOGIN_WORKSPACE_{instance}") or "",
+                         "workspace_role": "", "workspaces": [], "folders": [], "profiles": []})
+
+
 @app.post("/multilogin-signin")
 async def multilogin_signin(request: Request) -> JSONResponse:
     """Sign in to Multilogin, return folders + profiles list.
@@ -11462,14 +11535,18 @@ async def multilogin_signin(request: Request) -> JSONResponse:
     is chosen or remembered, answers {choose_workspace: true, workspaces} and
     the page re-sends with workspace_id.
     If save_token is true, updates the token in machine-local settings.
+
+    ACL-3600: on the Web a buyer or team lead only renews, see `_multilogin_renewal`.
     """
     try:
         data = await request.json()
     except Exception:
+        data = None
+    if not isinstance(data, dict):
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
 
-    email = (data.get("email") or "").strip()
-    password = (data.get("password") or "").strip()
+    email = str(data.get("email") or "").strip()
+    password = str(data.get("password") or "").strip()
     save_token = bool(data.get("save_token", True))
     instance = (data.get("instance") or "A").strip().upper()
     if instance not in ("A", "B"):
@@ -11481,6 +11558,16 @@ async def multilogin_signin(request: Request) -> JSONResponse:
     import requests as _req
 
     from src.web.multilogin_auth import MLX_API, sign_in
+
+    role = _web_role(request)
+    try:
+        if role not in ("", "admin"):
+            return _multilogin_renewal(email, password, instance, role, sign_in, _req)
+    except Exception as exc:
+        # Nothing of the exception text: it could carry what was typed.
+        logging.getLogger(__name__).error("Multilogin renewal failed: %s", type(exc).__name__)
+        return JSONResponse({"ok": False, "error": "Sign-in failed. Nothing was changed - try again."},
+                            status_code=500)
 
     # Вход живёт одним местом на дешборд и мастер установки (ACL-1303):
     # мастер работает до того, как дешборд существует, а две копии одного
@@ -11533,6 +11620,8 @@ async def multilogin_signin(request: Request) -> JSONResponse:
                 },
                 status_code=500,
             )
+        if role:
+            _log_renewal(instance, role)
 
     auth_h2 = {**H, "Authorization": f"Bearer {working_token}"}
 
