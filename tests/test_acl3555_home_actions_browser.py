@@ -106,6 +106,7 @@ def home(browser, monkeypatch, tmp_path):  # noqa: F811
         page.route("**/*", served.route)
         page.goto("https://acl.test/")
         expect(page.locator("#ct-body .ct-tiles")).to_have_count(1)
+        site.open_accounts(page)
         return page
     yield make
     for context in contexts:
@@ -128,6 +129,7 @@ def mine(page):
 
 def duplicate_their_mexico_launch(page):
     page.locator('#ct-body [data-ct-country="Mexico"]').click()
+    site.open_accounts(page)
     page.locator('#ct-body tr.ct-row .ct-actions[data-mine="0"][data-country="Mexico"]').first.get_by_role("button").click()
     return page.locator("dialog[open]")
 

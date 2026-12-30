@@ -78,7 +78,14 @@
 .ct-table .ct-mine td { background: var(--adopy-selected-bg); } .ct-table .ct-mine td:first-child { box-shadow: inset 4px 0 var(--adopy-primary); }
 #ct-root .ct-x, #aov .ct-x { border: 0; background: none; padding: 2px 0; min-height: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
 .ct-flag { width: 19px; height: 14px; object-fit: cover; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
-.ct-acc { color: var(--adopy-text-muted); font-size: 13px; margin-left: 7px; }
+/* ACL-3596: country, account, campaign. A long account name is cut; its full text is the title and the button's name. */
+.ct-acct td { background: color-mix(in srgb, var(--adopy-surface-subtle) 55%, var(--adopy-surface)); }
+#ct-root .ct-acct .ct-x { display: flex; align-items: baseline; gap: 6px; max-width: 100%; text-align: left; outline-offset: -2px; }
+.ct-acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* An account name stands further in than the country name (which follows its arrow and flag), campaigns further still. */
+.ct-table .ct-acct .ct-in { padding-left: 52px; }
+.ct-table .ct-row .ct-in, .ct-table .ct-deep .ct-in { padding-left: 74px; }
+.ct-table .ct-deep .ct-more { margin-left: 0; }
 .ct-res, .ct-mres { color: var(--k); font-weight: 600; }
 #aov .ct-actions:not(:empty) { justify-content: flex-end; }
 .ct-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
