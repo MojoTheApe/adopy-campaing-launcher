@@ -1,5 +1,70 @@
 # System history
 
+## ACL-3603 — Accounts follow the signed-in person, not the computer — 2026-12-29
+
+The application no longer remembers who used a computer first. After any sign-in the accounts, countries, removed
+accounts, drafts, publish history and jobs on screen are those of the signed-in person; signed out there is no list. Each
+further person has an own folder `people/<hash>` in the settings folder, and the first person's files stay where they are.
+A running job keeps the files of the person who started it and is not shown to another one.
+Every account change goes to the Hub at once: a new account with its Multilogin profile, folder, slot and ad account
+number, and a change of an existing one through `POST /v1/my-accounts/binding`. Without the Hub the person's own last list
+stays, the change waits, and the account is marked "not saved to the Hub yet".
+On an existing computer the first sync saves the accounts nobody has in the Hub. Accounts of other people are not moved:
+their rows go to `accounts_not_moved.json` and the person sees who has them. Replaces the ACL-2901 upload of the whole map.
+When the Hub has an account without its connection details and this computer knows them, only the empty fields are sent;
+a different Hub value is never replaced and is reported. An empty Hub value erases nothing on the computer.
+Before its first change the new version keeps a copy of the old work files in `people/before` (no credentials), and
+everybody except the owner of the settings folder gets their part from it, so the order of sign-ins does not matter.
+Accounts nobody has are saved in the Hub for the person who was signed in at the update, and on a computer nobody was ever
+signed in on for the first person who signs in (ACL-2901): one line names them. If somebody worked there before and it is
+not known who, a person gets the details of the accounts the Hub already gives them, and the free ones stand in one line
+with "Add to my accounts", which saves them with their profile, ad account, proxy and tracking link; the line stays until
+the person adds or dismisses it. Accounts waiting in another person's queue stay theirs. Drafts, publish history, statuses, goals, rules and landing page requests come too.
+The report in memory belongs to one person. A page of somebody who is not signed in any more cannot change anything: the
+app says so and offers to reload, so typed text can be copied first. Jobs are stopped only by the person who started them.
+Signed out, accounts cannot be added or changed: the control says "Sign in with Google to add accounts." with a Sign in
+button, and nothing is stored. A computer without the Hub works as before. Accounts an earlier version stored while signed
+out go to nobody: they are kept in `accounts_not_moved.json` and stand in the same line. When Google signed the person in
+and the Hub did not, the app says "Could not reach the ACL Hub. Try again." and asks the Hub again without a new sign-in.
+The one-time change does not bring back a country the person removed on another computer. While the Hub does not
+answer about those countries, the person sees the accounts the Hub gives them and one line that some accounts of this
+computer are still waiting. A dismissed line does not come
+back for the person who dismissed it. When the old files cannot be copied (a locked file, a full disk), nothing changes,
+one line at the bottom of the page names the reason and what to do, and every sync tries again. The support bundle hides
+the account details of everybody who used the computer; if one of those files cannot be read, it has no logs and says so.
+Rollback: an older version ignores `people/` and shows the first person's list in the settings folder to whoever signs in.
+After the next update the other people have their own lists again. What the older version wrote into the settings folder
+for another person stays in the first person's list on that computer until it is removed there. An older version also
+uploads that folder's list for a person who has nothing in the Hub yet. So on a computer used by several people, sign in
+as the first person before a rollback.
+No Hub change or migration. Web is unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2603).
+
+## ACL-3596 — Company traffic groups campaigns by account — 2026-12-29
+
+A long campaign name hid the account after it. In each country the campaigns now stand under an account row per account
+and buyer, with its spend, FTDs, CPL, CPA and campaigns to raise and stop; own accounts come first. Accounts start
+closed and open by click or keyboard; a chosen result shows its accounts opened. 25 accounts and 25 campaigns are shown
+before "Show N more", and the rows of a long table follow the first screen in idle portions. Ticking the only team in Teams now filters to its buyers.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2596).
+
+## ACL-3555 — Raise budget, stop and duplicate on Home — 2026-12-28
+
+- Every launch row and card of Home has its actions. Own campaigns: Raise budget, Stop, Duplicate. Other buyers': only
+  Duplicate; the server refuses budget and stop for them.
+- Raise budget and Stop use the existing campaign commands with their preview, confirmation and result. A row is matched
+  to Meta only when the saved campaign list of the account has exactly one ad set of that name; otherwise nothing changes
+  and the row offers to open the account.
+- Duplicate asks for one of your own accounts and opens a Builder card from the saved ACM build, else the composition
+  collected from Meta, else the statistics. Missing fields are highlighted and listed. A creative file is chosen only on
+  an exact library match; otherwise the field shows the original name and the file is picked from the list.
+- Review fixes: an unsure account or a renamed object is not changed; a raise is checked against the budget Meta reports;
+  both parts of Home and the campaign tree follow the same saved state; a failed read of saved builds says so.
+- Owner feedback: the Builder covers Company traffic and never rearranges it; countries and campaigns with neither spend
+  nor FTDs are left out; "$-0" is "$0".
+- Speed: moving the Builder no longer restyles and repaints the whole page, and a country shows its first 25 campaigns
+  (own ones first) with "Show N more".
+
 ## ACL-3600 — Web: any buyer can renew an expired Multilogin sign-in into the same workspace — 2026-12-29
 
 On the Web every active person can now use "Sign in again" when the Multilogin sign-in is expired, about to

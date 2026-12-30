@@ -321,6 +321,7 @@ def load_morning_report(
                         "and sections 6-9 list every CM's accounts.")
 
     account_rows: List[Dict[str, Any]] = []
+    sheet_rows: List[Dict[str, Any]] | None = None
     fallback_mode = False
     gsheet_error: Exception | None = None
 
@@ -357,6 +358,9 @@ def load_morning_report(
             f"GSheet unavailable: {type(gsheet_error).__name__}: {gsheet_error}. "
             f"Sections 6-9 will be empty or limited."
         )
+
+    if account_rows_cached is None and not skip_gsheet and gsheet_error is None and account_rows:
+        sheet_rows = list(account_rows)          # as the sheet gave them, before this computer's accounts are added
 
     # If GSheet returned no accounts for this CM, fetch ALL accounts from the same
     # tab (no CM filter) so the campaign builder shows every available account.
@@ -413,6 +417,7 @@ def load_morning_report(
         country_filter=country_filter,
     )
     report["is_fallback_mode"] = fallback_mode
+    report["_sheet_rows"] = sheet_rows
 
     if with_news:
         sections = report.get("countries", [])

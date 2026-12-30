@@ -96,6 +96,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
        заливка кнопки — `--accent` (primary) с текстом `--on-accent`;
        синий текст на карточке — `--accent-text` (link); кольцо фокуса —
        `--focus-ring`. */
+    /* Ширина ящика не наследуется: иначе каждый шаг протяжки пересчитывал бы стили всей страницы. Её получают
+       только те, кому она нужна, - см. setWidth ящика. */
+    @property --cbd-w { syntax: '<length>'; inherits: false; initial-value: 480px; }
     :root {
       --bg: var(--adopy-bg);
       --bg-elev: var(--adopy-surface);
@@ -2116,7 +2119,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-gl { display: none; }
     .aov-fnote, .aov-live { font-size: var(--adopy-text-sm); color: var(--adopy-text-muted); }
     .aov-live { margin: -6px 0 8px; min-height: 0; }
-    .aov-block { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 16px; overflow: hidden; }
+    .aov-block { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 16px; overflow: hidden;
+      contain: layout paint; }   /* как .ct-scroll: движение ящика не перерисовывает таблицу */
     .aov-bh { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 14px; background: var(--adopy-surface-subtle); border-bottom: 1px solid var(--adopy-border); }
     .aov-bh > b { font-size: var(--adopy-text-section); }
     .aov-sp { flex: 1; }
@@ -6589,7 +6593,9 @@ window.ACL_BUILDER_BUYER = {{ (builder_buyer|default({}))|tojson }};
 window.ACL_BSFX = window.ACL_BUILDER_BUYER.suffix || '';
 window.cbSrv = (function () {
   var BUYER = (window.ACL_BUILDER_BUYER || {}).name || '';
-  var URL = '/api/builder-state' + (BUYER ? '?buyer=' + encodeURIComponent(BUYER) : '');
+  /* ACL-3603: чья страница. Вошёл другой человек — сервер не примет от неё черновики и не отдаст ей чужие. */
+  var PERSON = (window.ACL_BUILDER_BUYER || {}).person || '';
+  var URL = '/api/builder-state' + (BUYER || PERSON ? '?' + new URLSearchParams(Object.assign(BUYER ? { buyer: BUYER } : {}, PERSON ? { person: PERSON } : {})) : '');
   var SYNC_KEY = 'acl.builder.sync' + (window.ACL_BSFX || '');
   var DEBOUNCE_MS = 800;
   var RETRY_MS = 3000, RETRY_MAX_MS = 60000, retries = 0;   // ACL-3526: сервер ответил 503 — повторяем сами, всё реже
@@ -6631,7 +6637,7 @@ window.cbSrv = (function () {
     var reg = regs[name];
     var at = stamp(name);
     var generation = generations[name] || 0;
-    var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
+    var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, PERSON ? { person: PERSON } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
     var request = { controller: new AbortController() };
     inFlight[name] = request;
     dirty[name] = false;
@@ -6942,11 +6948,18 @@ window.cbDrawer = (function () {
   }
 
   function pressed(btn, on) { if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+  function mark(name, value) { if (root.getAttribute(name) !== value) root.setAttribute(name, value); }
+  /* Каждое правило с --cbd-w - про один из этих элементов; новому правилу нужен его элемент здесь. */
+  function setWidth(value) {
+    document.querySelectorAll('html, body, #cbd-root, #cbd-root > .cbd-panel, .head-top, #ct-root').forEach(function (el) {
+      if (el.style.getPropertyValue('--cbd-w') !== value) el.style.setProperty('--cbd-w', value);
+    });
+  }
   function applySize() {
     var w = width(), wide = w >= WIDE_AT;
-    document.documentElement.style.setProperty('--cbd-w', w + 'px');
-    root.setAttribute('data-expanded', wide ? '1' : '0');
-    root.setAttribute('data-cover', viewport() - w - HANDLE_W <= EDGE ? '1' : '0');
+    setWidth(w + 'px');
+    mark('data-expanded', wide ? '1' : '0');
+    mark('data-cover', viewport() - w - HANDLE_W <= EDGE ? '1' : '0');
     document.body.classList.toggle('cbd-expanded', wide);
     document.body.classList.toggle('cbd-overlay', w > NORMAL_W && viewport() - w - HANDLE_W < MIN_PAGE);
     syncHeaderTop();
@@ -7712,7 +7725,7 @@ window.cbKeep = (function () {
         return { key: ref.key, id: ref.id, revision: life ? life.revision : 0 };
       });
       return fetch('/api/builder-lifecycle', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', campaigns: campaigns, state: target }) });
+        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', person: (window.ACL_BUILDER_BUYER || {}).person || '', campaigns: campaigns, state: target }) });
     }).then(function (r) { return r.json(); }).then(function (j) {
       if (!j || !j.ok || !j.doc) throw new Error((j && j.error) || 'Could not change archive state. Try again.');
       window.cbSrv.apply('keep', j.doc);
@@ -18754,6 +18767,7 @@ async function amapOpenFoundProfile(box, p, inst, btn, row) {
   if ((box.querySelector('.amap-inst').value || 'A') !== inst) return false;
   msg.textContent = (d && (d.message || d.error)) || '';
   msg.className = 'amap-msg' + (d && d.ok ? '' : ' bad');
+  if (d && d.sign_in_required) return null;    /* ACL-3603: без входа подключать некуда */
   if (!d || !d.ok) return false;
   delete p._details;
   try {
@@ -18783,6 +18797,7 @@ async function amapOpenAndConnect(box, p, inst, btn, row) {
   };
   try {
     var opened = await amapOpenFoundProfile(box, p, inst, btn, row);
+    if (opened === null) return;
     if ((box.querySelector('.amap-inst').value || 'A') !== inst) return;
     await amapConnect(box, p, inst, btn, opened);
   } finally {
@@ -20546,9 +20561,15 @@ function driveCatalog(data, tag) {
   window.cbCreativeTyped = function(input, ev) {
     var wrap = input.closest('.cb-creative-sel-wrap');
     var hidden = wrap && wrap.querySelector('input[type="hidden"]');
+    /* ACL-3555: a duplicate shows the original file name as text, which may name a file that was refused. While the
+       text is that name, only a paste, drop or replacement picks it, or an undo back to a choice the person made. */
+    var bb = input.dataset.bbName, said = input.value.trim(), kind = (ev && ev.inputType) || '';
+    var original = !!bb && said === bb;
+    var may = !original || /^insert(FromPaste|FromDrop|FromYank|ReplacementText)/.test(kind)
+              || (/^history/.test(kind) && !!input.dataset.bbPicked);
     /* Ctrl+Z / Ctrl+Y возвращают в окно прежний текст без выбора: окно полное, в плане пусто.
        Если возвращённый текст — ровно имя одного файла из папки, выбор возвращается вместе с ним. */
-    if (hidden && !hidden.value && ev && /^history/.test(ev.inputType || '')) {
+    if (hidden && !hidden.value && may && /^history/.test(kind)) {
       var t = input.value.trim();
       var hits = t ? CREATIVES.filter(function(f) { return cbCreativeMatches(f, t); }) : [];
       var isVert = wrap.classList.contains('cb-vertical-sel-wrap');
@@ -20561,11 +20582,29 @@ function driveCatalog(data, tag) {
         return;
       }
     }
+    /* ACL-3555: on a duplicated card a typed or pasted name of exactly one file picks it, also over a chosen one. */
+    if (bb && hidden && kind && may && (!hidden.value || /^insert/.test(kind))) {
+      var vert = wrap.classList.contains('cb-vertical-sel-wrap');
+      var one = CREATIVES.filter(function(f) { return f.filename === said || f.rel_path === said || f.selection === said; });
+      if (one.length === 1 && (!vert || one[0].type === (wrap.dataset.ctype || 'Image'))
+          && (one[0].selection || said) !== hidden.value) {
+        if (window.cbDropOldMainFromVertical) cbDropOldMainFromVertical(wrap, hidden.value, one[0].selection || said);
+        hidden.value = one[0].selection || said;
+        wrap.querySelector('.cb-sel-dropdown').hidden = true;
+        if (!vert) cbSetAdType(wrap.closest('.cb-ad-row'), one[0].type);
+        var slot1 = wrap.closest('.cb-slot');
+        if (slot1 && window.cbUpdateName) cbUpdateName(slot1);
+        cbPrefillVertical(wrap, hidden.value);
+        cbMarkMissingCreatives(slot1);
+        return;
+      }
+    }
     var selected = hidden && CREATIVES.find(function(f) { return cbCreativeMatches(f, hidden.value); });
     var heldText = selected && selected.selection ? selected.rel_path : hidden && hidden.value;
     if (hidden && hidden.value && input.value.trim() !== hidden.value && input.value.trim() !== heldText) {
       /* ACL-2084: основной файл снят поиском - его копия в Stories / Reels снимается тоже. */
       if (window.cbDropOldMainFromVertical) cbDropOldMainFromVertical(wrap, hidden.value, '');
+      if (bb && (heldText === bb || hidden.value === bb)) input.dataset.bbPicked = '1';   // ACL-3555: chosen once
       hidden.value = '';
       var slot = wrap.closest('.cb-slot');
       if (slot && window.cbUpdateName) cbUpdateName(slot);
@@ -20579,6 +20618,7 @@ function driveCatalog(data, tag) {
     var dropdown = wrap.querySelector('.cb-sel-dropdown');
     var hidden   = wrap.querySelector('input[type="hidden"]');
     var query    = input.value.trim().toLowerCase();
+    if (input.dataset.bbName === input.value.trim() && hidden && !hidden.value) query = '';   // ACL-3555: the whole list
     /* ACL-3527: основной файл ищется среди картинок и видео сразу, Stories / Reels - только того же типа. */
     var vertical = wrap.classList.contains('cb-vertical-sel-wrap');
     var ctype    = wrap.dataset.ctype || 'Image';
@@ -20881,7 +20921,7 @@ function driveCatalog(data, tag) {
       var isFirstInSet = setFirstRow[rowSet(row)] === row;
       var fileHidden = row.querySelector('input[type="hidden"][name$="_creative_file"]');
       var fileSearch = row.querySelector('.cb-creative-search');
-      var fileVal = ((fileHidden && fileHidden.value) || (fileSearch && fileSearch.value) || '').trim();
+      var fileVal = ((fileHidden && fileHidden.value) || (fileSearch && !fileSearch.dataset.bbName && fileSearch.value) || '').trim();
       var copyHidden = row.querySelector('input[type="hidden"][name$="_copy"]');
       var copySearch = row.querySelector('.cb-adtitle-search');
       var copyVal = ((copyHidden && copyHidden.value) || (copySearch && copySearch.value) || '').trim();
@@ -29149,6 +29189,7 @@ function aclPickerSearchAll(text, insts) {
         + '" aria-label="select ' + esc(a.label) + '">' + '</td>'
         + '<td><div class="acc-name">' + esc(a.label) + '</div>'
         + '<div class="acc-meta">' + pill + local
+        + (a.not_saved ? ' <span class="acc-pill todo" title="ACL sends it again on the next sync.">not saved to the Hub yet</span>' : '')
         + amapOwnerHint(a, esc)
         + '</div></td>'
         + '<td>' + countryCell(a) + '</td>'
