@@ -1,7 +1,7 @@
 {#- ACL-3217 (ACL-3098 M7a): web mode is one public address for every employee, so the browser's
     localStorage is shared by address, not by person. In an employee process, page keys get that
     employee's own prefix (a hash, never the email). Old keys without a prefix are not shown.
-    Desktop: empty namespace, nothing is rendered, keys stay byte-identical. First thing in <head>:
+    Desktop: empty namespace, keys stay byte-identical (only the person mark of ACL-3603 is rendered). First thing in <head>:
     before any other script touches localStorage. Supported: getItem/setItem/removeItem/key/length/clear
     (a test guards against other ways of using it). -#}
 {%- set _acl_ns = web_storage_ns() -%}
@@ -48,4 +48,5 @@
       }
     })({{ _acl_ns | tojson }});
   </script>
+{%- else %}{% include "_page_person.html" %}
 {%- endif %}

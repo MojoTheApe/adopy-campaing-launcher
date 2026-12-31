@@ -49,6 +49,7 @@ def source(request, config, approval, baseline, *, phases=('approved',), pending
             or not frozen and (rules.tree(request, root, pr['base']['sha']) != rules.tree(request, root, baseline)
                                if compatible else pr['base']['sha'] != approval.get('base_sha'))
             or approval.get('main_sha') != baseline and not compatible
+            or not frozen and approval.get('compatibility') and not compatible
             or approval.get('policy') != rules.fingerprint(config)):
         raise ValueError(f'#{number}: source approval is stale for its PR, main or policy')
     # GitHub auto-marks main-targeted sources merged when promotion contains their
@@ -71,6 +72,21 @@ def source(request, config, approval, baseline, *, phases=('approved',), pending
         raise ValueError(f'#{number}: independent source review does not match the frozen baseline')
     if not completed:
         rules.checked(request, root, pr['head']['sha'], rules.policy(config)['required_checks'])
+        if compatible and included_in:
+            # The source PR may be closed. Check the retained test merge by
+            # exact SHA, alongside the actual inclusion proof above.
+            latest = approval['compatibility'][-1]
+            rules.context_module().verify_merge(request, root, latest.get('combined_head_sha'), baseline,
+                                                approval['head_sha'], latest.get('combined_tree_sha'), test_merge=True)
+            rules.checked(request, root, latest['combined_head_sha'], rules.policy(config)['required_checks'])
+        elif compatible:
+            if pr.get('number') != approval['pr']:
+                raise ValueError('Compatibility requires the exact approved source PR')
+            rules.context_module().combined_candidate(request, config, pr, baseline, approval['head_sha'],
+                                                       expected=approval['compatibility'][-1])
+            latest = request(root + f'/issues/{number}')
+            if not rules.scope_matches(latest, approval['scope'], config):
+                raise ValueError('Compatibility task scope changed during admission')
     return pr
 
 
@@ -225,6 +241,9 @@ def validate_candidate(request, config, pr, numbers, batch, shared, *, completed
     carried = rules.partial_members(shared.get('delivery_workflow', {}), batch)
     for member in batch['members']:
         partial = str(member['issue']) in carried
+        if not completed and member.get('compatibility') and 'task_context_policy' in config:
+            proof = member['compatibility'][-1]
+            rules.context_module().independent(shared['execution'], member, proof['reviewer'], proof['review_session'])
         phases = ('approved', 'stage', 'merged', 'review') if partial else ('approved', 'stage', 'merged')
         source(request, config, member, baseline, phases=phases,
                pending=bool(pr.get('merged')), completed=completed, frozen=True,
@@ -248,6 +267,31 @@ def validate_candidate(request, config, pr, numbers, batch, shared, *, completed
                     and not ('process_instructions' in config and rules.process_module().stage_base_compatible(request, config, base, baseline, shared))):
                 raise ValueError('Stage must start with current main or an exactly receipted instruction-only gap')
     return direction
+
+
+def check_compatible_promotion(request, config, pr, batch, reviewed, receipt):
+    root = 'repos/' + config['project']['repository']
+    staging = rules.policy(config)['staging']
+    stage = receipt.get('source_sha')
+    main = batch['main_sha']
+    source = request(root + f'/pulls/{batch["pr"]}')
+    verification = receipt.get('verification') or {}
+    if (receipt.get('pr') != batch['pr'] or not batch.get('entered_stage')
+            or source.get('number') != batch['pr'] or source.get('merged') is not True
+            or source.get('merge_commit_sha') != stage or pr['head']['sha'] != stage
+            or reviewed.get('base_sha') != main or source['head']['ref'] != batch['branch']
+            or not rules.review_matches(reviewed, config, source, receipt['tree_sha'], batch['issues'])
+            or verification.get('result') != 'passed' or verification.get('target') != staging['target']
+            or verification.get('source_sha') != stage or verification.get('tree_sha') != receipt['tree_sha']):
+        raise ValueError('Promotion has stale compatibility evidence for this reviewed batch')
+    context = rules.context_module()
+    context.verify_merge(request, root, stage, main, reviewed['head_sha'], reviewed['tree_sha'])
+    if pr.get('merged'):
+        context.verify_merge(request, root, pr['merge_commit_sha'], main, stage, reviewed['tree_sha'])
+    elif (request(root + '/git/ref/heads/' + quote(staging['branch'], safe=''))['object']['sha'] != stage
+          or request(root + '/git/ref/heads/' + quote(config['project']['base_branch'], safe=''))['object']['sha'] != main):
+        raise ValueError('Promotion branches changed after batch review')
+    rules.checked(request, root, reviewed['head_sha'], rules.policy(config)['required_checks'])
 
 
 def admit(request, config, pr, numbers, shared):
@@ -278,12 +322,23 @@ def admit(request, config, pr, numbers, shared):
             or reviewed.get('batch_id') != batch['id']
             or reviewed.get('source_heads') != [m['head_sha'] for m in batch['members']]):
         raise ValueError('Combined content requires the current independent integration review')
+    retained = not archived and any(member.get('compatibility') for member in batch['members'])
+    if retained and pr.get('merged') and direction != 'stage':
+        current = request(root + '/git/ref/heads/' + quote(config['project']['base_branch'], safe=''))['object']['sha']
+        rules.context_module().verify_inclusion(request, root, batch['main_sha'], pr['merge_commit_sha'], current)
     if direction in ('stage', 'batch'):
         require_fold_review(request, config, pr, reviewed)
         if batch.get('pr') != pr['number'] or not rules.review_matches(reviewed, config, pr, content, numbers):
             raise ValueError('Combined candidate review is missing or stale')
         if pr.get('merged') and rules.merge_base(request, root, pr) != reviewed['base_sha']:
             raise ValueError('Actual integration merge differs from the reviewed base')
+        if retained:
+            if reviewed.get('base_sha') != batch['main_sha']:
+                raise ValueError('Compatibility requires the exact batch main baseline')
+            if pr.get('merged'):
+                branch = rules.policy(config)['staging']['branch'] if direction == 'stage' else None
+                rules.context_module().verify_merge(request, root, pr['merge_commit_sha'], batch['main_sha'],
+                                                    reviewed['head_sha'], reviewed['tree_sha'], stage_branch=branch)
     else:
         receipt = shared.get('delivery_workflow', {}).get('promotions', {}).get(str(pr['number']), {}) if pr.get('merged') else {}
         receipt = receipt or shared.get('delivery_workflow', {}).get('stage', {})
@@ -294,6 +349,8 @@ def admit(request, config, pr, numbers, shared):
         baseline = rules.merge_base(request, root, pr) if pr.get('merged') else pr['base']['sha']
         if baseline != batch['main_sha'] or rules.tree(request, root, baseline) != receipt.get('main_tree'):
             raise ValueError('Main changed after staging; rebuild and verify the held batch')
+        if retained:
+            check_compatible_promotion(request, config, pr, batch, reviewed, receipt)
     rules.checked(request, root, pr['head']['sha'], rules.policy(config)['required_checks'])
     for page in range(1, 101):
         rows = request(root + f'/pulls/{pr["number"]}/commits?per_page=100&page={page}')

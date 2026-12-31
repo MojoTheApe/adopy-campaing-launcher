@@ -58,14 +58,14 @@ def no_sideways_scroll(page):
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_home_shows_six_tiles_above_the_account_map_without_overflow(browser, html, theme):
+def test_home_shows_company_traffic_above_my_campaigns_without_overflow(browser, html, theme):
+    # ACL-3554: Company traffic took the place of the six My Goals tiles.
     ctx, page, errors = open_page(browser, html, theme)
     try:
-        tiles = page.locator("#home-kpis .hk-tile")
-        assert tiles.count() == 6
-        kpi_bottom = page.evaluate("document.getElementById('home-kpis').getBoundingClientRect().bottom")
+        assert page.locator("#home-kpis").count() == 0
+        traffic_bottom = page.evaluate("document.getElementById('ct-root').getBoundingClientRect().bottom")
         amap_top = page.evaluate("document.getElementById('amap-slot').getBoundingClientRect().top")
-        assert kpi_bottom <= amap_top + 1
+        assert traffic_bottom <= amap_top + 1
         no_sideways_scroll(page)
         assert not errors, errors
     finally:
