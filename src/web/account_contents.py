@@ -304,6 +304,14 @@ def forget() -> None:
         _history.clear()
 
 
+def country_history(country: str, key: str) -> dict:
+    """The build history of a country, one answer for the tabs of its accounts and for Duplicate (ACL-3652).
+    Raises ``home_actions._Unread`` when the Hub did not answer."""
+    names = dict.fromkeys([country.casefold(), link_country_key(country).casefold()])
+    return _country_history("/v1/build-history?" + urlencode(
+        [("country", n) for n in names] + [("from", "2024-01-01"), ("to", "2099-12-31")]), key)
+
+
 def _country_history(path: str, key: str) -> dict:
     """The Hub answer, kept for a minute. Requests of one country wait for each other, so opening all accounts asks once."""
     kept = hashlib.sha256(f"{key}\n{path}".encode("utf-8")).hexdigest()
@@ -344,9 +352,7 @@ def _history_names(df, account: str, places: dict[str, set[str]]) -> tuple[dict[
 
     history: dict[str, tuple[list[bb.Launch], list[bb.Row], bool]] = {}
     for code, country in {link_country_key(c): c.strip() for found in places.values() for c in sorted(found)}.items():
-        data = _country_history("/v1/build-history?" + urlencode(
-            [("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
-            + [("from", "2024-01-01"), ("to", "2099-12-31")]), key)
+        data = country_history(country, key)
         launches = page._launches(data, local, email, code)  # noqa: SLF001
         # Only rows that can decide: of this account, or with the id of one of these campaigns.
         keep = of_account if ids is None else of_account | df[ids].astype(str).isin({x.campaign_id for x in launches})

@@ -30,6 +30,9 @@ _STATS_ONLY = "Only statistics are known. "
 MORE_AFTER_THEIRS = _STATS_ONLY + "More appears after the owner of the account refreshes it."
 MORE_AFTER_MINE = _STATS_ONLY + "More appears after you refresh the account."
 SEVERAL = _STATS_ONLY + "Several campaigns have this name, so none was copied."
+#: ACL-3652: the tabs of an account say the same first sentence (static/company_traffic.js).
+INCOMPLETE = "The campaign history is incomplete: older campaigns are not loaded."
+NOT_FOUND_IN_PART = INCOMPLETE + " This campaign was not found in the loaded part. " + _STATS_ONLY.strip()
 NOT_LOADED = "The saved composition could not be loaded. " + _STATS_ONLY.strip().rstrip(".") + "."
 
 _GONE = ("DELETED", "ARCHIVED")
@@ -229,12 +232,13 @@ def _hub(path: str, key: str) -> dict:
     return data
 
 
-def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> tuple[list[bb.Launch], bool]:
+def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> tuple[list[bb.Launch], bool, bool]:
     """(saved compositions that have an ad set of this name in this account, one per campaign; whether the read
-    failed). Which record stands for a campaign is the rule of Best builds (ACL-3559): a collected one only of the
+    failed; whether nothing was found and the Hub gave only a part of its history). The history is the one the tabs of
+    the account are drawn from (ACL-3652). Which record stands for a campaign is the rule of Best builds (ACL-3559): a collected one only of the
     account that has its statistics."""
     from src.analysis_agent import account_names, campaign_inventory as ci
-    from src.web import best_builds as page, user_accounts
+    from src.web import account_contents, best_builds as page, user_accounts
 
     key = user_accounts.load_key()
     code = link_country_key(country)
@@ -245,8 +249,7 @@ def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: li
 
     failed, data = False, {}
     try:
-        data = _hub("/v1/build-history?" + urlencode([("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
-                                                     + [("from", "2024-01-01"), ("to", "2099-12-31")]), key)
+        data = account_contents.country_history(country, key)
     except _Unread:
         failed = True
     email = user_accounts._email_of(key)  # noqa: SLF001
@@ -265,7 +268,7 @@ def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: li
             except _Unread:
                 failed = True
     standing = [x for x in bb.merge(found, rows) if same(x)]
-    return standing, failed and not standing
+    return standing, failed and not standing, data.get("truncated") is True and not standing
 
 
 def _the_only_campaign(x: bb.Launch, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> bool:
@@ -308,21 +311,21 @@ def _duplicate(country: str, account: str, adset: str, to: str) -> dict:
     row = _row(country, account, adset)
     _require_own_account(to.strip())
     account = account.strip()
-    found, failed, several = [], False, False
+    found, failed, cut, several = [], False, False, False
     try:
         rows = page.rows_of(cache.loaded_statistics(), link_country_key(country.strip()))
-        found, failed = _saved_launches(country.strip(), account, adset, row["mine"], rows)
+        found, failed, cut = _saved_launches(country.strip(), account, adset, row["mine"], rows)
         several = len(found) > 1 or bool(found) and not _the_only_campaign(found[0], account, adset, row["mine"], rows)
     except Exception:  # noqa: BLE001 - the card still opens from the statistics
         log.warning("Home duplicate: saved compositions were not read", exc_info=True)
-        found, failed = [], True
+        found, failed, cut = [], True, False
     check: list[str] = []
     if found and not several:
         x = found[0]
         source = FROM_META if x.collected else FROM_ACM
     else:
         x = _from_name(account, adset, row["creative"])
-        source = NOT_LOADED if failed else SEVERAL if several else MORE_AFTER_MINE if row["mine"] else MORE_AFTER_THEIRS
+        source = NOT_LOADED if failed else NOT_FOUND_IN_PART if cut else SEVERAL if several else MORE_AFTER_MINE if row["mine"] else MORE_AFTER_THEIRS
     files = page.library()
     if files is not None:
         files.left = float("inf")
