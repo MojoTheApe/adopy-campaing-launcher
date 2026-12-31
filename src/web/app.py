@@ -1824,21 +1824,20 @@ def _flag_code(name: object) -> str:
 
 
 templates.env.filters["flag_code"] = _flag_code
-# ACL-3554: по этому ключу Home кладёт запуски в строку аккаунта (тот же ключ, что у чисел статистики).
-templates.env.filters["account_key"] = _account_names.account_key
 
 
 def _ct_own_accounts(amap):
     """ACL-3627: the accounts of the map for the Company traffic feed."""
     from src.web import company_traffic
 
-    return company_traffic.own_accounts(amap)
+    out = company_traffic.own_accounts(amap)
+    for row in out["items"] + out.get("countries", []):
+        row["slug"] = _anchor_slug(row["country"])     # ACL-3636: the id of the country's Builder block and Manage
+    return out
 
 
 templates.env.filters["ct_own_accounts"] = _ct_own_accounts
 templates.env.globals["flag_codes"] = _FLAG_CODES
-from src.web.account_state import AOV_ROWS_COLLAPSED as _AOV_ROWS_COLLAPSED  # noqa: E402
-templates.env.globals["aov_rows_collapsed"] = _AOV_ROWS_COLLAPSED
 
 
 def _campaign_table_api() -> bool:
@@ -6513,25 +6512,6 @@ async def _best_builds_answer(fn, *args) -> JSONResponse:
         logging.getLogger(__name__).exception("best builds were not read")
         status, data = 500, {"error": "Best builds could not be read. Try again in a minute."}
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
-
-
-# ACL-3252 (T7): a team lead's watched buyers under each country on Home. Read-only proxies to the hub (T5) with the
-# user key; buyers' accounts are never written to the local map.
-@app.get("/api/buyer-groups/overview")
-async def api_buyer_groups_overview(request: Request) -> JSONResponse:
-    from src.web import buyer_groups
-
-    q = request.query_params
-    status, data = await asyncio.to_thread(buyer_groups.read_overview, q.get("from", ""), q.get("to", ""))
-    return JSONResponse(data, status_code=status)
-
-
-@app.get("/api/buyer-groups/campaigns")
-async def api_buyer_groups_campaigns(request: Request) -> JSONResponse:
-    from src.web import buyer_groups
-
-    status, data = await asyncio.to_thread(buyer_groups.read_campaigns, request.query_params.get("user_email", ""))
-    return JSONResponse(data, status_code=status)
 
 
 @app.post("/api/my-buyers/role")

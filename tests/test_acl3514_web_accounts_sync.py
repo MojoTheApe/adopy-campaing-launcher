@@ -591,13 +591,19 @@ def home_page(monkeypatch, report=None):
     return client_call("GET", "/account-map").text
 
 
+def window_numbers(page):
+    """What the "Remove country" window of the feed is given, per country: accounts, and how many stay elsewhere."""
+    island = page.split('id="ct-own-accounts">', 1)[1].split("</script>", 1)[0]
+    return {c["country"]: (c["count"], c["elsewhere"]) for c in json.loads(island)["countries"]}
+
+
 @pytest.mark.parametrize("names", [["KLD B1"], ["KLD B1", "KLD B2"]])
 def test_remove_country_takes_every_account_home_shows(monkeypatch, names):
     person_has(monkeypatch, *names)
     not_ready(monkeypatch, "KLD B1")
     for name in [*names, "Someone else's"]:
         links.link(name, "country", "Chile")
-    assert f"&#34;Chile&#34;,{len(names)},0,this)" in home_page(monkeypatch), "the number the window shows"
+    assert window_numbers(home_page(monkeypatch))["Chile"] == (len(names), 0), "the number the window shows"
     answer = client_call("POST", "/account-links", json={"action": "close", "kind": "country", "value": "Chile"}).json()
     assert answer == {"ok": True, "changed": True, "freed": names}
     assert on_home() == {"Chile": ["Someone else's"]}, "an account out of the person's scope is not touched or named"
@@ -609,8 +615,8 @@ def test_an_account_of_two_countries_is_counted_as_staying(monkeypatch):
     person_has(monkeypatch, "KLD B1", "KLD B2")
     for name, country in (("KLD B1", "Chile"), ("KLD B2", "Chile"), ("KLD B2", "Peru")):
         links.link(name, "country", country)
-    page = home_page(monkeypatch)
-    assert "&#34;Chile&#34;,2,1,this)" in page and "&#34;Peru&#34;,1,1,this)" in page
+    numbers = window_numbers(home_page(monkeypatch))
+    assert numbers["Chile"] == (2, 1) and numbers["Peru"] == (1, 1)
 
 
 def available(monkeypatch):
@@ -660,7 +666,7 @@ def test_an_account_under_both_spellings_does_not_stay_in_another_country(monkey
     for country in ("CL", "Chile"):
         links.link("KLD B1", "country", country)
     page = home_page(monkeypatch)
-    assert ",1,1,this)" in page and "in another country" not in page
+    assert window_numbers(page)["Chile"] == (1, 1) and "in another country" not in page
     assert client_call("POST", "/account-links", json={"action": "close", "kind": "country", "value": "CL"}).json()["changed"]
     assert on_home() == {"Chile": ["KLD B1"]}, "it stays elsewhere on Home, as the window says"
 

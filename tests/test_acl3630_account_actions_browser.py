@@ -216,7 +216,7 @@ def test_a_name_that_fits_two_own_accounts_and_an_account_off_the_map_get_no_act
     expect(off.locator(".ct-own-acts, .ct-ic")).to_have_count(0)
 
 
-def test_a_saved_note_shows_in_the_feed_and_below_and_after_a_reload(feed):
+def test_a_saved_note_shows_in_every_line_of_the_account_and_after_a_reload(feed):
     page = feed()
     field = acts(page, "Demo_AM01", "Peru").locator(".ct-notef")
     field.click()
@@ -224,12 +224,9 @@ def test_a_saved_note_shows_in_the_feed_and_below_and_after_a_reload(feed):
     note_box(page).press("Enter")
     expect(field).to_have_text(EVIL)
     assert page.served.ops == [("POST", "/api/account-notes", {"account": "Demo_AM01", "text": EVIL, "was": ""})]
-    below = page.locator('#aov td.aov-note[data-account="Demo_AM01"]')
-    expect(below.first.locator(".amap-note-box")).to_have_text(EVIL)
     expect(acts(page, "Demo_AM01", "Chile").locator(".ct-notef")).to_have_text(EVIL)    # the same account, other country
     page.reload()
     expect(acts(page, "Demo_AM01", "Peru").locator(".ct-notef")).to_have_text(EVIL)
-    expect(page.locator('#aov td.aov-note[data-account="Demo_AM01"] .amap-note-box').first).to_have_text(EVIL)
     assert page.evaluate("window.__pwned") is None and not page.errors, page.errors
 
 
@@ -273,7 +270,6 @@ def test_a_refused_note_shows_why_in_the_row_and_keeps_the_text(feed, answer, wh
     field = acts(page, "Demo_AM01", "Peru").locator(".ct-notef")
     expect(field).to_have_text("keep me")
     expect(acts(page, "Demo_AM01", "Peru").locator(".ct-nerr")).to_have_text(f"Note not saved: {why}")
-    expect(page.locator('#aov td.aov-note[data-account="Demo_AM01"] .amap-note-box').first).to_have_text("")
     del page.served.fail["/api/account-notes"]
     field.click()
     expect(note_box(page)).to_have_value("keep me")

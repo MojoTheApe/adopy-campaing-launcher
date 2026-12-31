@@ -86,6 +86,11 @@ def page_of(browser, monkeypatch, tmp_path):
         context.close()
 
 
+def manage(page):
+    """The Manage page of the country, by its sidebar link (the feed's country menu presses the same one)."""
+    page.locator('.sidebar-link[data-view="country-mexico-manage"]').dispatch_event("click")
+
+
 @pytest.mark.parametrize("role", ["", "buyer", "team_lead", "admin"])
 def test_what_each_person_sees_in_the_header_and_on_accounts(page_of, role):
     page = page_of(role)
@@ -132,36 +137,6 @@ def test_the_header_stays_in_two_rows_beside_the_open_builder(page_of, role, are
     assert LONG in who.get_attribute("title")
     same_row = abs((seen["report"]["top"] + seen["report"]["bottom"]) - (seen["refresh"]["top"] + seen["refresh"]["bottom"])) < 12
     assert same_row and seen["refresh"]["left"] - seen["report"]["right"] < 260, seen
-
-
-def test_expanding_an_account_keeps_the_column_widths(page_of):
-    page = page_of("buyer")
-    widths = "() => [...document.querySelectorAll('#aov tr.aov-row td')].filter(c => c.offsetWidth).map(c => Math.round(c.getBoundingClientRect().width))"
-    row = page.locator("#aov tr.aov-row")
-    expect(row.locator("button.amap-caret")).to_be_visible()
-    before = page.evaluate(widths)
-    row.locator("button.amap-caret").click()
-    opened = page.locator("#aov tr.aov-row + tr > td[colspan]").first
-    expect(opened).to_be_visible()
-    assert page.evaluate(widths) == before
-    assert int(opened.get_attribute("colspan")) == len(before)
-
-
-def test_remove_country_is_grey_and_says_where_the_accounts_go(page_of):
-    page = page_of("buyer")
-    button = page.locator("#aov-expanded .aov-rm")
-    expect(button).to_have_text("Remove country")
-    assert "danger" not in button.get_attribute("class")
-    button.click()
-    box = page.locator("dialog[open], .acl-dialog").first
-    expect(box).to_contain_text("Remove Mexico?")
-    expect(box).to_contain_text("1 account goes to Available accounts. Nothing is deleted")
-    assert page.posts == []
-    box.get_by_role("button", name="Remove country").click()
-    page.wait_for_timeout(200)
-    assert page.posts == [{"action": "close", "kind": "country", "value": "Mexico"}]
-    expect(page.locator("#aov-expanded .aov-bh")).to_contain_text("refused")     # the reason stands next to the button
-    expect(button).to_be_enabled()
 
 
 @pytest.mark.parametrize("count, stay, text", [
@@ -276,7 +251,7 @@ def test_the_question_about_hand_opened_windows_is_only_on_desktop(page_of, role
     page = page_of(role)
     page.route("**/warm/state*", lambda r: r.fulfill(json={"available": True, "accounts": {}}))
     page.reload()
-    page.locator("#aov [data-aov-go]").first.click()
+    manage(page)
     expect(page.locator(".view-panel.active .warm-open-all").first).to_be_visible()
     assert bool(page.locator(".warm-auto-reopen").count()) == bool(shown)
 
@@ -284,7 +259,7 @@ def test_the_question_about_hand_opened_windows_is_only_on_desktop(page_of, role
 @pytest.mark.parametrize("role, text", [("buyer", "stays assigned and moves to Available accounts"), ("", "on this computer")])
 def test_remove_from_acl_says_what_happens_there(page_of, role, text):
     page = page_of(role)
-    page.locator("#aov [data-aov-go]").first.click()
+    manage(page)
     button = page.locator(".view-panel.active .amap-x-acl").first
     button.click()
     for said in (button.get_attribute("title"), page.get_by_role("dialog").inner_text()):
@@ -293,7 +268,7 @@ def test_remove_from_acl_says_what_happens_there(page_of, role, text):
 
 def test_the_remove_buttons_of_a_country_are_on_the_screen(page_of):
     page = page_of("buyer")
-    page.locator("#aov [data-aov-go]").first.click()
+    manage(page)
     cells = page.locator(".view-panel.active td.amap-actions")
     expect(cells.first).to_be_visible()
     for cell in cells.all():

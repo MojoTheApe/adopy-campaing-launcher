@@ -244,7 +244,7 @@ def test_the_row_retry_is_not_gated_on_a_failed_read_and_shows_on_home():
     assert "h.readBtn.dataset.hold = '1'" in table
     assert "S.holds[account].at" in table                       # since-when beside the reason
     report = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
-    assert ".aov .hc-rc:not([data-hold])" in report and ".aov .hc-rc, " not in report
+    assert ".hc-rc" not in report                      # ACL-3636: nothing on Home hides Retry any more
 
 
 BANNER_JS = r"""

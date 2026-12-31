@@ -150,14 +150,11 @@ def test_colours_results_budgets_and_advice_buttons(home):
     expect(rows).to_have_count(sum(x[1] == "Peru" for x in site.LAUNCHES))
 
 
-def test_results_on_the_board_and_in_my_campaigns_keep_their_words_and_colours(home):
+def test_results_on_the_board_keep_their_words_and_colours(home):
     launches = [*site.LAUNCHES, (0, "Peru", "Demo_AM05", 3, 360, 12, 0)]
     page = home(traffic=site.answer(site.frame(launches)))
     read = """box => [...document.querySelectorAll(box)].map(e => {
       const r = e.querySelector('.ct-res'); return [e.querySelector('.ct-actions').dataset.account, r.textContent, r.dataset.tone]; })"""
-    assert sorted(page.evaluate(read, "#aov tr.ct-launch")) == [
-        ["Demo_AM01", "17% above goal", "y"], ["Demo_AM01", "35% below goal", "g"], ["Demo_AM02", "117% above goal", "r"],
-        ["Demo_AM03", "Too early", "e"], ["Demo_AM04", "16% below goal", "g"], ["Demo_AM05", "No FTDs", "r"]]
     page.locator('[data-ct-view="board"]').click()
     assert sorted(page.evaluate(read, '#ct-body [data-column="raise"] .ct-item')) == [
         ["Demo_AM01", "35% below goal", "g"], ["Demo_AM04", "16% below goal", "g"]]
@@ -360,10 +357,10 @@ def test_board_has_my_raise_and_stop_and_others_to_duplicate(home):
     assert len(seen[3]) == sum(r["advice"] == "raise" and not r["mine"] for r in rows)
 
 
-def test_my_campaigns_never_changes_with_the_top_of_the_page(home):
+def test_the_blocks_below_never_change_with_the_top_of_the_page(home):
     page = home()
-    expect(page.locator("#aov tr.ct-launch")).to_have_count(5)
-    page.wait_for_timeout(500)                                       # the campaign tree has mounted
+    expect(page.locator("#amap-slot .amap")).to_have_count(1)
+    page.wait_for_timeout(500)                                       # the profile states have come
     before = page.locator("#amap-slot").inner_html()
     actions = [lambda: market(page, "GCC"), lambda: market(page, "Latam"), lambda: choose(page, "t", ["B"]),
                lambda: choose(page, "b", ["ivy lund"]), lambda: page.locator('.ct-tile[data-ct-who=""]').click(),
@@ -377,30 +374,6 @@ def test_my_campaigns_never_changes_with_the_top_of_the_page(home):
     assert not page.errors, page.errors
 
 
-def test_my_campaigns_has_own_launches_under_each_account(home):
-    page = home()
-    row = page.locator('#aov tr.aov-row[data-search^="demo_am01"]')
-    expect(row.locator(".ct-result")).to_have_text("1 raise")
-    expect(row.locator(".ct-budget")).to_have_text("$70")
-    launches = page.locator("#aov tr.ct-launch")
-    expect(launches.filter(has_text="PE_Demo_Offer_")).to_have_count(2)
-    expect(page.locator('#aov tr.aov-row[data-search^="demo_am05"] .ct-result')).to_have_text("No campaigns yet")
-    expect(page.locator('#aov tr.aov-row[data-search^="demo_am03"] .ct-budget')).to_have_text("")
-    toggle = row.locator(".ct-toggle")
-    expect(toggle).to_have_attribute("aria-expanded", "true")
-    toggle.focus()
-    page.keyboard.press("Enter")
-    expect(toggle).to_have_attribute("aria-expanded", "false")
-    expect(toggle).to_be_focused()
-    expect(launches.filter(has_text="PE_Demo_Offer_").first).to_be_hidden()
-    expect(page.locator("#aov .ct-goal").first).to_contain_text("CPA goal $")
-    expect(row.locator("button.amap-caret")).to_be_visible()          # the saved campaigns list stays
-    expect(row.locator("[data-note-kind='account']")).to_be_visible()
-    expect(row.locator("[data-aov-takeout]")).to_be_visible()
-    expect(page.locator("#amap-new-country")).to_be_visible()
-    expect(page.locator("#aov-expanded .aov-rm").first).to_be_visible()
-
-
 @pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
 def test_every_role_gets_the_same_screen(home, role):
     page = home(role)
@@ -408,7 +381,8 @@ def test_every_role_gets_the_same_screen(home, role):
         expect(page.locator(gone)).to_have_count(0)
     expect(page.locator("#view-home")).not_to_contain_text("You vs Others")
     expect(page.locator("#ct-body .ct-tile")).to_have_count(1 + len(site.BUYERS))
-    expect(page.locator("#aov tr.ct-launch")).to_have_count(5)
+    expect(page.locator("#aov, #amap-new-country")).to_have_count(0)      # ACL-3636: one feed
+    expect(page.locator("#view-home")).not_to_contain_text("My campaigns")
     expect(page.locator("#shared-goals")).to_be_hidden()
     page.get_by_role("button", name="Edit goals").click()
     expect(page.locator("#shared-goals .sg-pill").first).to_be_visible()
@@ -436,7 +410,6 @@ def test_the_page_never_scrolls_sideways_and_the_tables_do(home, width):
         assert box["x"] >= 0 and box["x"] + box["width"] <= width, (name, box)
         page.keyboard.press("Escape")
         expect(page.locator(f'[data-ct-pop="{name}"]')).to_be_focused()
-    assert page.locator("#aov .aov-sheet").evaluate("e => e.scrollWidth >= 1040")
 
 
 @pytest.mark.parametrize("font", FONTS)
@@ -492,14 +465,6 @@ def test_a_phone_shows_the_numbers_under_the_name_without_scrolling(home):
     expect(wide.locator("#ct-body tr.ct-row .ct-nums").first).to_be_hidden()
 
 
-def test_an_account_with_a_profile_has_open_at_the_end_of_its_row(home):
-    page = home()
-    button = page.locator('#aov [data-aov-open="Demo_AM01"]:visible')
-    expect(button).to_have_text("Open")
-    assert button.evaluate("b => b.closest('td') === [...b.closest('tr').cells].filter(c => !c.hidden).pop()")
-    expect(page.locator(f'#aov [data-aov-open="{site.NO_PROFILE}"]')).to_have_count(0)
-
-
 def test_names_are_text_and_never_markup(home):
     df = site.frame()
     df.loc[df.index[0], "Adset Name"] = site.EVIL
@@ -520,14 +485,17 @@ def test_missing_statistics_are_explained_and_come_with_the_next_report(home):
     expect(page.locator("#ct-body .ct-tile")).to_have_count(1 + len(site.BUYERS))
     expect(page.locator('#ct-body .ct-tile:not([data-tone="n"])')).to_have_count(0)
     assert "$0" not in page.locator("#ct-body").inner_text()
-    expect(page.locator("#aov tr.aov-row")).to_have_count(len(site.MY_ACCOUNTS))
+    page.locator('#ct-body [data-ct-fold="open"]').click()
+    expect(page.locator("#ct-body tr.ct-acct.ct-mine")).to_have_count(len(site.MY_ACCOUNTS))
     asked = len(page.served.asked)
     page.wait_for_timeout(600)
     assert len(page.served.asked) == asked, "no polling"
     page.served.traffic = site.answer()
     page.evaluate("document.dispatchEvent(new CustomEvent('acl:report-refreshed'))")
-    expect(page.locator("#aov tr.ct-launch")).to_have_count(5)
     expect(page.locator("#ct-body")).not_to_contain_text("Statistics are not loaded")
+    site.open_accounts(page)
+    page.locator('#ct-body [data-ct-fold="open"]').click()
+    expect(page.locator('#ct-body tr.ct-row .ct-actions[data-mine="1"]')).to_have_count(5)
 
 
 def test_no_teams_and_no_accounts(home):
@@ -543,7 +511,7 @@ def test_no_teams_and_no_accounts(home):
 def test_a_failed_read_says_why_and_can_be_retried(home):
     page = home(traffic={"error": "Sign in to see company traffic."}, status=401)
     expect(page.locator("#ct-body .ct-bad")).to_contain_text("Sign in to see company traffic.")
-    expect(page.locator("#aov tr.aov-row")).to_have_count(len(site.MY_ACCOUNTS))
+    expect(page.locator("#amap-slot .amap")).to_have_count(1)             # the blocks below do not depend on the read
     page.served.status, page.served.traffic = 200, site.answer()
     page.get_by_role("button", name="Try again").click()
     expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
@@ -556,7 +524,6 @@ def test_the_action_boxes_can_be_filled_and_stay_filled(home):
     page.evaluate("""() => window.aclCompanyTraffic.setActions((box, row) => {
       const b = document.createElement('button'); b.textContent = 'Go ' + row.adset; box.append(b); })""")
     expect(page.locator("#ct-body tr.ct-row .ct-actions button").first).to_be_visible()
-    expect(page.locator("#aov tr.ct-launch .ct-actions button")).to_have_count(5)
     market(page, "GCC")
     page.locator('[data-ct-view="board"]').click()
     expect(page.locator("#ct-body .ct-item .ct-actions button").first).to_be_visible()
@@ -576,24 +543,6 @@ def test_forty_buyers_and_1500_launches_stay_quick(home):
       document.querySelector('[data-ct-view="board"]').click(); return performance.now() - t; }""")
     assert took < 2500, took
     assert page.locator("#ct-body .ct-item").count() <= 150
-
-
-def test_launches_stay_when_the_account_map_is_redrawn_in_place(home):
-    page = home()
-    state = """() => ({launches: document.querySelectorAll('#aov tr.ct-launch').length,
-      cells: [...document.querySelectorAll('#aov .ct-result, #aov .ct-budget')].map(c => c.textContent),
-      goals: document.querySelectorAll('#aov .ct-goal').length,
-      open: [...document.querySelectorAll('#aov [data-aov-open]')].filter(b => !b.hidden).length})"""
-    expect(page.locator('#aov [data-aov-open="Demo_AM01"]:visible')).to_have_count(1)
-    before = page.evaluate(state)
-    assert before["launches"] and any(before["cells"]) and before["open"]
-    fragment = page.evaluate("""html => new DOMParser().parseFromString(html, 'text/html')
-      .getElementById('amap-slot').innerHTML""", page.served.html)
-    page.route("**/account-map*", lambda r: r.fulfill(content_type="text/html", body=fragment))
-    page.evaluate("document.querySelector('#aov').dataset.old = '1'")
-    assert page.evaluate("window.aclRefreshHomeMap()")
-    expect(page.locator("#aov[data-old]")).to_have_count(0)
-    assert page.evaluate(state) == before
 
 
 BOXES = """() => [...document.querySelectorAll('#ct-root, #ct-root :is(.ct-tile, .ct-filters, [data-ct-pop], .ct-adv button, th, .ct-card, .ct-col, .ct-item)')].map(e => {
@@ -624,7 +573,7 @@ def test_the_builder_covers_company_traffic_and_never_rearranges_it(home, width,
 
 def test_countries_and_campaigns_without_any_numbers_are_left_out(home):
     before = home()
-    mine_before, tiles_before = before.locator("#aov").inner_text(), before.evaluate(TILES)
+    tiles_before = before.evaluate(TILES)
     traffic = site.answer()
     for row in traffic["rows"]:
         if row["country"] in ("Kuwait", "Chile"):
@@ -640,7 +589,7 @@ def test_countries_and_campaigns_without_any_numbers_are_left_out(home):
     expect(page.locator('[data-ct-advice=""]')).to_have_text(f"All campaigns {left}")
     assert total_row(page)[1] == f"{left} campaigns"
     assert sorted(t["who"] for t in page.evaluate(TILES)) == sorted(t["who"] for t in tiles_before)   # every buyer keeps a tile
-    assert "Chile" in page.locator("#aov").inner_text() and "Chile" in mine_before
+    assert "Chile" in top
     assert not page.errors, page.errors
 
 
@@ -665,7 +614,7 @@ def test_moving_the_builder_does_not_restyle_the_whole_page(home):
     widths = page.evaluate("""() => [document.getElementById('cbd-panel').getBoundingClientRect().width,
       parseFloat(getComputedStyle(document.body).paddingRight) - 40]""")
     assert abs(widths[0] - widths[1]) <= 1 and widths[0] > 480, widths
-    for name in (".ct-scroll", "#aov .aov-block"):
+    for name in (".ct-scroll",):
         assert page.locator(name).first.evaluate("e => getComputedStyle(e).contain") in ("layout paint", "content"), name
 
 

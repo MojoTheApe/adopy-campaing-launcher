@@ -1,17 +1,15 @@
-/* ACL-3554: Home — «Company traffic» (top) and the launches inside «My campaigns» (below).
+/* ACL-3554: Home — «Company traffic».
 
    One answer of /api/company-traffic is loaded; market, teams, buyers, tiles, advice buttons and List/Board/Compact
    filter it here. ACL-3627: the viewer's own accounts and their states come from the account map (the JSON island
    #ct-own-accounts in _account_map.html), other buyers' accounts without spend from the answer.
-   The account map below is filled from the viewer's own rows only and never follows the top filters.
 
    ACL-3629: an account the person opens shows its campaigns, ad sets and ads in tabs, read from
    /api/company-traffic/account. Accounts opened by Expand all or a chosen advice show the feed's rows and ask nothing.
    Names come from people: every one goes through esc().
 
    ACL-3630: an own account line has a note, "Open" / a green dot and icons; a country line has a menu; search, Add
-   account and Add country stand above the list. All of them call the handlers of the list below (warm_sessions.js and
-   report.html). The controls of a line are kept as elements of their own and put back after every redraw, so that a
+   account and Add country stand above the list. All of them call the handlers of warm_sessions.js and report.html. The controls of a line are kept as elements of their own and put back after every redraw, so that a
    running "Open", an error and the focus stay.
 
    Actions (ACL-3555): every launch row and card has <div class="ct-actions" data-account data-adset data-country
@@ -36,7 +34,7 @@
   var S = {
     data: null, error: '', seq: 0,
     market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
-    open: new Set(), openSet: false, allClosed: savedClosed(), flipped: new Set(), more: {}, fill: null,
+    open: new Set(), openSet: false, more: {}, fill: null,
     openAccounts: new Map(), shut: new Set(), reopened: new Set(), later: [], pending: 0,
     /* ACL-3629: `openAccounts` and, under an advice, `shut` / `reopened` say how an account is open; `got` keeps the
        answers of one data set, `queue` and `busy` limit the reading, `tab` is the chosen tab of an account. */
@@ -47,20 +45,6 @@
     acts: new Map(), cnodes: new Map(), menu: '',
     team: { asked: false, seq: 0, items: [], error: '' }        // ACL-3635: a lead's team accounts, asked once and on fresh statistics
   };
-
-  /* My campaigns: `allClosed` is the last Expand all / Collapse all, kept in this browser; `flipped` holds the
-     accounts opened or closed one by one since then. */
-  function savedClosed() { try { return localStorage.getItem('acl.home.campaigns') === 'closed'; } catch (e) { return false; } }
-  function isClosed(id) { return S.allClosed !== S.flipped.has(id); }
-
-  function foldAll(closed) {
-    S.allClosed = closed;
-    S.flipped.clear();
-    try { localStorage.setItem('acl.home.campaigns', closed ? 'closed' : 'open'); } catch (e) { /* no storage */ }
-    // Collapse all also closes the lists opened with «Ads». Expand all leaves them: opening one asks Meta to read it.
-    if (closed) document.querySelectorAll('#aov .hc').forEach(function (host) { if (host._hc) host._hc.closeAccounts(); });
-    mine();
-  }
 
   function root() { return document.getElementById('ct-root'); }
   function body() { return document.getElementById('ct-body'); }
@@ -132,7 +116,7 @@
     judged.forEach(function (r) { spend += r.spend; goals += goalOf(r) * r.ftds; });
     return ratioTone(spend, goals);
   }
-  /* The words of My campaigns and of a Raise or Stop card. */
+  /* The words of a Raise or Stop card. */
   function result(row) {
     if (!row.judged) {
       var why = !row.matched ? 'Not matched to an ad set' : goalOf(row) == null ? 'No CPA goal for this country'
@@ -148,7 +132,7 @@
     };
   }
   function count(rows, advice) { return rows.filter(function (r) { return r.advice === advice; }).length; }
-  /* My campaigns counts raise and stop; a buyer card counts check too. */
+  /* A country counts raise and stop; a buyer card counts check too. */
   function counts(rows, withCheck) {
     var up = count(rows, 'raise'), down = count(rows, 'stop'), check = withCheck ? count(rows, 'check') : 0;
     return (up ? '<span class="ct-up">' + up + ' raise</span>' : '') + (down ? (withCheck ? ' ' : '') + '<span class="ct-down">' + down + ' stop</span>' : '') +
@@ -173,7 +157,7 @@
     return (S.data.teams.members[key] || []).some(function (t) { return S.teams.has(t); });
   }
   function inMarket(row) { return S.market === 'All' || (S.countries[row.country] || {}).market === S.market; }
-  /* A launch with neither spend nor FTDs in the period says nothing here; My campaigns still lists it. */
+  /* A launch with neither spend nor FTDs in the period says nothing here. */
   function ran(r) { return r.spend > 0 || r.ftds > 0; }
   function inFilters(r) { return inMarket(r) && inTeams(r.buyer); }
   function isPicked(r) { return !S.picked.size || S.picked.has(r.buyer); }
@@ -199,7 +183,7 @@
   function sameCountry(x, name) { return (x.code ? x.code.toUpperCase() : fold(x.country)) === countryId(name); }
 
   /* Every account of the feed per country and buyer, before any filter: `rows` run, `late` are its stopped campaigns.
-     Own accounts are the ones of the account map, matched to the traffic as My campaigns below does. */
+     Own accounts are the ones of the account map, matched to the traffic by name or key. */
   function buildAccounts() {
     var countries = {}, ids = {}, map = new Map(), own = {}, states = {};
     var meKey = (S.data.buyers.find(function (b) { return b.me; }) || {}).key || '';
@@ -433,11 +417,6 @@
       '" data-country="' + esc(row.country) + '" data-mine="' + (row.mine ? '1' : '0') + '" data-advice="' + esc(row.advice || '') + '"></div>';
   }
   function launchName(row) { return row.matched ? row.adset : 'Not matched to an ad set'; }
-  function resultCell(row) {
-    var r = result(row);
-    return '<td class="ct-l ct-res" data-tone="' + r.tone + '"' + (r.why ? ' title="' + esc(r.why) + '"' : '') + '>' + r.text;
-  }
-
   /* The line under a name on a phone, where the number columns do not fit. */
   function phoneLine(who, rows, late) {
     if (!rows.length && !(late && late.length)) return '<span class="ct-nums"><span class="ct-muted">' + who + '</span></span>';
@@ -614,7 +593,7 @@
     });
   }
 
-  /* Green dot when the profile is open, "Open" otherwise: the same local state as the list below. */
+  /* Green dot when the profile is open, "Open" otherwise: the local state of warm_sessions.js. */
   function paintWarm(avail) {
     var on = !!(avail && avail.available);
     S.acts.forEach(function (node) {
@@ -645,7 +624,7 @@
   }
   function unlinkAccount(node, button) {
     var here = node._here;
-    window.amapUnlink(here.account, 'country', here.key, button, function () { return window.aclWarmHome.afterTakeOut(here.key); }, here.country);
+    window.amapUnlink(here.account, 'country', here.key, button, function () { return window.aclWarmHome.afterTakeOut(); }, here.country);
   }
   function removeAccount(node, button) {
     window.amapRemoveFromAcl(node._account, button, { spending: runningBudget(node._account) });
@@ -715,8 +694,7 @@
       out.push({ label: 'Close profiles', why: why, run: function (sink) { window.aclWarmHome.closeProfiles(profiles, sink); } });
     }
     if (!info) return out;
-    var slug = fold(info.country).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    var link = document.querySelector('.sidebar-link[data-view="country-' + slug + '-manage"]');
+    var link = document.querySelector('.sidebar-link[data-view="country-' + info.slug + '-manage"]');
     if (link && !S.ownMap.other_buyer) out.push({ label: 'Manage', why: '', run: function () { link.click(); } });
     out.push({ label: 'Remove country', danger: true,
       why: S.ownMap.other_buyer ? OTHER_BUYER + ' to remove a country' : '',
@@ -1322,6 +1300,19 @@
     at.focus({ preventScroll: true });
   }
 
+  /* ACL-3636: an own account, in its country of `country`; the filters that hide it are taken off. False = not in the feed. */
+  function openAccount(account, country) {
+    var want = fold(account);
+    var own = S.data ? S.accounts.filter(function (e) { return e.mine && !e.fits.length && (fold(e.account) === want || fold(e.alias) === want); }) : [];
+    var e = own.find(function (x) { return fold(x.country) === fold(country); }) || own[0];
+    if (!e) return false;
+    if (!accountsShown().some(function (x) { return x.key === e.key; })) {
+      S.market = 'All'; S.teams.clear(); S.picked.clear(); S.advice = ''; S.own = '';
+    }
+    openInList(e.key);
+    return true;
+  }
+
   /* -- a long table in portions (ACL-3596) --------------------------------- */
 
   /* A chosen result opens every account: thousands of rows. The first screen comes with the click, the rest in idle
@@ -1398,7 +1389,7 @@
 
   function focusKey() {
     var at = document.activeElement;
-    return at && at.closest && at.closest('#ct-root, #aov') ? at.getAttribute('data-f') : '';
+    return at && at.closest && at.closest('#ct-root') ? at.getAttribute('data-f') : '';
   }
   function keepFocus(draw) {
     var at = document.activeElement, key = focusKey();
@@ -1472,74 +1463,6 @@
     }
   }
 
-  /* -- My campaigns: the viewer's launches inside the account map ----------- */
-
-  function accountLaunches(row) {
-    var block = row.closest('.aov-block'), table = row.closest('table');
-    var names = [fold(table && table.getAttribute('data-country-name')), fold(block && block.getAttribute('data-aov-country'))];
-    var keys = JSON.parse(row.getAttribute('data-ct-keys') || '[]');
-    return S.data.rows.filter(function (r) {
-      var c = S.countries[r.country] || {};
-      return r.mine && keys.indexOf(r.account_key) !== -1 && (names.indexOf(fold(r.country)) !== -1 || names.indexOf(fold(c.code)) !== -1);
-    }).sort(function (a, b) { return b.spend - a.spend; });
-  }
-
-  function cells(html) { var t = document.createElement('tbody'); t.innerHTML = html; return Array.from(t.children); }
-
-  function syncLaunches() {
-    document.querySelectorAll('#aov tr.ct-launch').forEach(function (tr) {
-      var own = tr._account;
-      tr.hidden = !own || own.hidden || isClosed(own._ctId);
-    });
-  }
-
-  function mine() {
-    var aov = document.getElementById('aov');
-    if (!aov || !S.data) return;
-    keepFocus(function () {
-      aov.querySelectorAll('tr.ct-launch').forEach(function (tr) { tr.remove(); });
-      aov.querySelectorAll('.ct-goal').forEach(function (n) { n.remove(); });
-      aov.querySelectorAll('.aov-block').forEach(function (block) {
-        var table = block.querySelector('table'), head = block.querySelector('.aov-bh > b');
-        var name = fold(table && table.getAttribute('data-country-name'));
-        var c = S.data.countries.find(function (x) { return fold(x.name) === name; });
-        if (head && c && c.goal != null) {
-          var goal = document.createElement('span');
-          goal.className = 'ct-goal'; goal.textContent = 'CPA goal $' + Math.round(c.goal).toLocaleString('en-US');
-          head.after(goal);
-        }
-      });
-      aov.querySelectorAll('tr.aov-row[data-ct-keys]').forEach(function (row) {
-        var rows = accountLaunches(row), res = row.querySelector('.ct-result'), bud = row.querySelector('.ct-budget');
-        var name = row.querySelector('.aov-nm'), old = row.querySelector('.ct-toggle');
-        row._ctId = row.closest('.aov-block').getAttribute('data-aov-country') + '|' + (name ? name.textContent : '');
-        var open = !isClosed(row._ctId);
-        if (res) res.innerHTML = !S.data.stats_available ? '' : rows.length ? counts(rows) : '<span class="ct-muted">No campaigns yet</span>';
-        if (bud) bud.textContent = budget(rows).replace(/&[a-z#0-9]+;/g, '');
-        if (old) { old.before(name); old.remove(); }
-        if (!rows.length || !name) return;
-        var toggle = document.createElement('button');
-        toggle.type = 'button'; toggle.className = 'ct-x ct-toggle'; toggle.setAttribute('data-f', 'acc:' + row._ctId);
-        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        toggle.title = (open ? 'Hide' : 'Show') + ' campaigns';
-        toggle.innerHTML = '<span aria-hidden="true">' + (open ? '▾' : '▸') + '</span>';
-        name.before(toggle);
-        toggle.appendChild(name);
-        var after = row.nextElementSibling && row.nextElementSibling.classList.contains('hc-acct-child') ? row.nextElementSibling : row;
-        var made = cells(rows.map(function (r) {
-          return '<tr class="ct-launch"><td class="ct-in" title="' + esc(launchName(r)) + '">' + esc(launchName(r)) + '<td>' +
-            '<td class="num">' + money(r.spend, r.currency) + '<td class="num">' + r.ftds + '<td class="num">' + per(sum([r]), r.leads) +
-            '<td class="num">' + per(sum([r]), r.ftds) + resultCell(r) + '<td class="num">' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) +
-            '<td colspan="2">' + actions(r) + '</tr>';
-        }).join(''));
-        made.forEach(function (tr) { tr._account = row; });
-        after.after.apply(after, made);
-      });
-      syncLaunches();
-      fillActions(aov);
-    });
-  }
-
   /* -- loading ------------------------------------------------------------- */
 
   function load() {
@@ -1569,7 +1492,7 @@
         data.countries.forEach(function (c) { S.countries[c.name] = c; });
         var known = new Set(data.teams.items.map(function (t) { return t.id; }));
         S.teams.forEach(function (t) { if (!known.has(t)) S.teams.delete(t); });
-        draw(); mine();
+        draw();
         if (!S.team.asked || !data.lead) loadTeam();
       })
       .catch(function (e) {
@@ -1611,12 +1534,7 @@
     var closed = false;
     if (S.menu && !(e.target.closest && e.target.closest('#ct-menu, [data-ct-menu]'))) closeMenu(false);
     if (S.popup && !(e.target.closest && e.target.closest('.ct-dd'))) { S.popup = ''; closed = true; }
-    if (t && t.classList.contains('ct-toggle')) {
-      flip(S.flipped, t.closest('tr')._ctId);
-      mine();
-    } else if (t && t.dataset.aovFold) {
-      foldAll(t.dataset.aovFold === 'closed');
-    } else if (t && t.closest('#ct-root') && !t.closest('.ct-actions') && !t.closest('#ct-goals')) {
+    if (t && t.closest('#ct-root') && !t.closest('.ct-actions') && !t.closest('#ct-goals')) {
       var d = t.dataset, node = t.closest('.ct-own-acts');
       if ('ctLaptop' in d) { openOnLaptop(node, t); return; }
       if ('ctUnlink' in d) { unlinkAccount(node, t); return; }
@@ -1708,7 +1626,6 @@
   });
 
   window.addEventListener('beforeprint', function () { never(S.pending); drawRows(S.later.length); });
-  document.addEventListener('acl:aov-applied', syncLaunches);
   /* The account map was redrawn: the feed follows when its accounts or their states changed. */
   function accountsChanged() { if (S.data && islandText() !== S.island) draw(); }
   /* A part of the map was redrawn from the fragment `fresh`: its accounts come with it. */
@@ -1717,7 +1634,7 @@
     if (now && cur) cur.textContent = now.textContent;
     accountsChanged();
   }
-  document.addEventListener('acl:home-swapped', function () { accountsChanged(); mine(); });   // a country block was redrawn from the server
+  document.addEventListener('acl:home-swapped', accountsChanged);     // the account map was redrawn from the server
   document.addEventListener('acl:note-state', noteChanged);                     // a note was saved, or could not be
   // fresh statistics arrived without a page reload: the team accounts are read again too, not after a command (the question is heavy)
   document.addEventListener('acl:report-refreshed', function () { S.team.asked = false; load(); });
@@ -1740,8 +1657,6 @@
     setActions: function (fill) {
       S.fill = fill;
       if (body()) fillActions(body());
-      var aov = document.getElementById('aov');
-      if (aov) fillActions(aov);
     },
     reload: load,
     takeAccounts: takeAccounts,
@@ -1749,8 +1664,13 @@
       return S.accounts.filter(function (e) { return e.map.length; })
         .map(function (e) { return { account: e.account, country: e.country, state: e.state, note: e.tips[0] || '' }; });
     },
-    /* Why nothing opens in Builder: its blocks are of the buyer chosen in Workspace (until ACL-3636). */
+    /* Why nothing opens in Builder: its blocks are of the buyer chosen in Workspace. */
     otherBuyer: function () { return S.ownMap.other_buyer ? OTHER_BUYER : ''; },
+    builderSlug: function (account, country) {     // ACL-3636: of this country when the account stands there
+      var found = mapItems(account), same = found.find(function (a) { return sameCountry(a, country); }) || found[0];
+      return same ? same.slug : '';
+    },
+    openAccount: openAccount,
     paintWarm: paintWarm,                 // ACL-3630: called by warm_sessions.js
     profileAccounts: profileAccounts
   };

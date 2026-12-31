@@ -18,11 +18,15 @@ import pytest
 from playwright.sync_api import sync_playwright
 from starlette.datastructures import QueryParams
 
+from src.web.period_compare import PeriodCompare
 from src.analysis_agent import campaign_inventory as ci
 from src.analysis_agent import account_spend_api
 from src.web import app as web
 from tests.test_acl1798_campaign_inventory import D, snapshot
 from tests.test_web_drill import _MOCK_REPORT
+
+# ACL-3636: Home draws its account list only in a period comparison; an empty earlier period here.
+EARLIER = PeriodCompare({"mode": "prev", "date_from": "2026-01-01", "date_to": "2026-01-02"}, {}, None)
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = ("Synthetic account with a long descriptive identity " * 3).strip()
@@ -67,7 +71,7 @@ def integrated(browser, monkeypatch, tmp_path):
             request=MagicMock(), report=report, mlx_labels={"A": "Synthetic workspace"}, warnings=[],
             built_at=D, upload_errors={}, account_preflight={}, account_preflight_json={},
             ref_options={}, ref_options_json={}, account_alias_map_json={}, draft_status={},
-            account_map=amap, period={"date_from": D, "date_to": D, "span": ""},
+            account_map=amap, compare=EARLIER if route == "home" else None, compare_note="", compare_pick={}, period={"date_from": D, "date_to": D, "span": ""},
             sidebar_countries=web._sidebar_countries(report, amap), fb_backend="api")
         context = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme)
         page = context.new_page()

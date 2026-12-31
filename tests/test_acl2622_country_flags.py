@@ -30,7 +30,7 @@ def test_flag_code_unknown_is_empty_not_a_guess():
 def test_flags_are_local_files_not_a_cdn():
     # CSP дешборда: img-src 'self' data: blob: — внешние картинки не грузятся.
     html = (ROOT / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
-    home = (ROOT / "src" / "web" / "templates" / "_home_accounts.html").read_text(encoding="utf-8")
-    for text in (html, home):
+    feed = (ROOT / "src" / "web" / "static" / "company_traffic.js").read_text(encoding="utf-8")
+    for text in (html, feed):
         assert "flagcdn" not in text
         assert "/static/flags/" in text

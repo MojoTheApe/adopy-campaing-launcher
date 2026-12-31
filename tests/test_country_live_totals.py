@@ -3,7 +3,11 @@ from unittest.mock import Mock
 
 import pytest
 
+from src.web.period_compare import PeriodCompare
 from src.web import app, account_links as links
+
+# ACL-3636: Home draws its account list only in a period comparison; an empty earlier period here.
+EARLIER = PeriodCompare({"mode": "prev", "date_from": "2026-01-01", "date_to": "2026-01-02"}, {}, None)
 
 
 @pytest.fixture
@@ -40,7 +44,7 @@ def test_sums_use_only_successful_finite_readings_and_do_not_mix_units(monkeypat
         {'currency':'','spend':2,'account':'F'}, {'currency':'?','spend':3,'account':'G'},
         {'currency':'$','spend':1044.82,'account':'J'},
     ]
-    html=app.templates.env.get_template('_account_map.html').render(amap=view,mlx={'A':'A','B':'B'})
+    html=app.templates.env.get_template('_account_map.html').render(amap=view,compare=EARLIER,mlx={'A':'A','B':'B'})
     # Список кампаний с Home переехал в Manage страны (тот же partial).
     html+=''.join(app.templates.env.get_template('_account_map_country.html').render(mc=mc,amap=view,mlx={'A':'A','B':'B'}) for mc in view['countries'])
     # ACL-2063 supersedes the Meta totals display, not the finite/unit model above.
@@ -57,7 +61,7 @@ def test_maximum_does_not_include_dated_readings(monkeypatch, setup_map):
     view=app._build_account_map_view({'countries':[]},span='all')
     country=view['countries'][0]
     assert country['live_read']==0 and country['live_sums']==[]
-    html=app.templates.env.get_template('_account_map.html').render(amap=view,mlx={'A':'A','B':'B'})
+    html=app.templates.env.get_template('_account_map.html').render(amap=view,compare=EARLIER,mlx={'A':'A','B':'B'})
     # Список кампаний с Home переехал в Manage страны (тот же partial).
     html+=''.join(app.templates.env.get_template('_account_map_country.html').render(mc=mc,amap=view,mlx={'A':'A','B':'B'}) for mc in view['countries'])
     assert 'spend read' not in html and 'Campaign list' in html

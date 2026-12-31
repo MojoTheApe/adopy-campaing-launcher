@@ -665,13 +665,10 @@ or an unknown size, gives no role, so the file behaves exactly as before (name-o
 
 ### Web Home account map
 
-The account map shows current Hub assignments by country, including assignments
-without a country. Buyers see their own rows. Leads can expand their teams and
-buyers. Administrators also see admin accounts and people without a team.
-Search and current status filters narrow the same rows in Expanded and Compact.
-Country, team and buyer summaries include only matching accounts. Spending
-stays grouped by currency. Daily snapshots cover the selected dates for ranges
-of up to 31 days. Missing metrics or an empty workbook do not block Open.
+Home lists accounts once, in the Company traffic feed below (ACL-3636). The
+account map under it holds Available accounts, the assignment blocks, My buyers
+and Campaign managers, and carries the feed's own accounts. Its list of countries
+and accounts, with totals and search, is drawn only in a period comparison.
 
 Open, Prepare Builder and device transfers require the current assignment.
 [Status details](OPERATIONAL_STATUS.md) distinguish the last successful Hub
@@ -727,7 +724,7 @@ one line per account and buyer: own accounts first, then the others, each part b
 spend, accounts without spend last, then by name. Own accounts and their states
 come from the account map of the page (the JSON island `#ct-own-accounts`, also
 in every `/account-map` fragment, so a redraw of the map updates the feed);
-their traffic is matched as My campaigns matches it. Own traffic of an account
+an own account matches traffic by its name or statistics name. Own traffic of an account
 the map does not have is listed too. Other buyers' accounts without spend come
 from `accounts_without_spend`. When one of the two could not be loaded, a line
 says so.
@@ -795,8 +792,7 @@ Ticking the only team in Teams filters to its buyers; ticking all of several
 teams means no team filter.
 
 Own account actions and list tools (ACL-3630). A line of an own account has a
-note, "Open" or a green dot when its profile is open (the same local state as
-My campaigns), and "Open on my laptop" (Web, the buyer hold of "Open on my PC"),
+note, "Open" or a green dot when its profile is open (a local state), and "Open on my laptop" (Web, the buyer hold of "Open on my PC"),
 "Remove from <country>" and "Remove from ACM". Other buyers' lines and "could be"
 lines have none; an account the map does not have says "Not on your map". A note
 that was not saved stays in the line with the reason. "Remove from <country>"
@@ -808,7 +804,8 @@ offers "Show all". A country with own accounts has a menu: Open profiles for
 today, Close profiles, Manage, Remove country, as far as each is available. With
 another Workspace buyer chosen, Manage is absent and Remove country, Add account
 and Add country are disabled, because the server would act on the chosen buyer.
-All of them call the same handlers and endpoints as My campaigns and Manage.
+All of them call the same handlers and endpoints as Manage. "Open account" after
+a refused Raise or Stop goes to the account's line in the feed.
 Whether profiles are open is asked once per account, never on a redraw.
 
 Managing an own account in the feed (ACL-3631). Rows of an opened own account

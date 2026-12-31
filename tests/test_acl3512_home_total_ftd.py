@@ -55,7 +55,7 @@ def test_only_countries_with_own_results_are_added():
     assert shown == {"Kuwait": False, "Chile": True, "Peru": True}
 
 
-@pytest.mark.parametrize("name", ["_home_accounts.html", "_account_map.html"])
+@pytest.mark.parametrize("name", ["_account_map.html"])
 def test_the_note_does_not_speak_of_money(name):
     source = templates.env.loader.get_source(templates.env, name)[0]
     note = source.index("has leads or FTDs for this period but no spend")

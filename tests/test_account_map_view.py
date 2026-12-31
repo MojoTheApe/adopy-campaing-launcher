@@ -12,8 +12,12 @@ import json
 import httpx
 import pytest
 
+from src.web.period_compare import PeriodCompare
 from src.web import account_links as links
 from src.web.app import _build_account_map_view, app
+
+# ACL-3636: Home draws its account list only in a period comparison; an empty earlier period here.
+EARLIER = PeriodCompare({"mode": "prev", "date_from": "2026-01-01", "date_to": "2026-01-02"}, {}, None)
 
 
 @pytest.fixture(autouse=True)
@@ -205,7 +209,7 @@ def test_the_country_attributed_part_shows_only_amounts(splits):
         report["source_info"] = bi_compare.provenance(frame=pd.DataFrame({"_stats_source": sources})) if sources else None
         view = _build_account_map_view(report, date_from="2026-09-01", date_to="2026-09-15")
         assert view["source_info"] == report["source_info"]
-        html = templates.env.get_template("_account_map.html").render(amap=view, mlx={})
+        html = templates.env.get_template("_account_map.html").render(amap=view, compare=EARLIER, mlx={})
         # Список кампаний с Home переехал в Manage страны (тот же partial) — проверяем обе страницы.
         html += "".join(templates.env.get_template("_account_map_country.html").render(mc=mc, amap=view, mlx={}) for mc in view["countries"])
         # Keep historical amounts in the model without showing Meta spend as BI.

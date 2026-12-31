@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from src.analysis_agent import bi_stats, cm_map, connection_settings
+from src.analysis_agent import account_names, bi_stats, cm_map, connection_settings
 from src.analysis_agent.analyze_fb_stats import compute_metrics, enrich_structure
 from src.analysis_agent.morning_report import build_morning_report
 from src.web import cache, company_traffic as ct, goals, my_buyers, user_accounts, web_child
@@ -446,7 +446,7 @@ def test_the_page_matches_accounts_by_the_key_the_statistics_use(env):
     from src.web.app import templates
 
     data = read()[1]
-    assert row(data, "set-1")["account_key"] == templates.env.filters["account_key"]("AccA")
+    assert row(data, "set-1")["account_key"] == account_names.account_key("AccA")
 
 
 # -- ACL-3633: accounts without spend ------------------------------------------

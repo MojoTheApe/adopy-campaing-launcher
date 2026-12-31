@@ -109,11 +109,12 @@ def test_real_period_navigation_keeps_source_and_unknown_metadata_visible(browse
         geometry = info.evaluate("e => {const r=e.getBoundingClientRect();return {left:r.left,right:r.right,scroll:e.scrollWidth,client:e.clientWidth,viewport:innerWidth}}")
         assert geometry["left"] >= 0 and geometry["right"] <= width + 1, geometry
         assert geometry["scroll"] <= geometry["client"] + 1, geometry
-        assert "numbers from the selected source data" in page.locator(".amap-head").inner_text()
+        expect_name = lambda: info.get_attribute("data-source-name")
+        assert expect_name() == "the selected source data"
         # Pure-BI selection proves real server cells and the JS twin use the retained unit.
         page.evaluate("amapApply('2026-10-18','2026-10-18','')")
         page.wait_for_url("**date_from=2026-10-18&date_to=2026-10-18*")
-        assert "numbers from the BI data" in page.locator(".amap-head").inner_text()
+        assert expect_name() == "the BI data"
         assert page.evaluate("AMAP_SOURCE") == "the BI data"
         assert page.evaluate("typeof AMAP_BOOK_SOURCE") == "undefined"  # ACL-3094
         assert page.evaluate("AMAP_SHARED_TIP").startswith("The source data")
@@ -121,12 +122,6 @@ def test_real_period_navigation_keeps_source_and_unknown_metadata_visible(browse
         assert page.evaluate("acl6Metrics(12.5,5,1)[0]") == expected
         # ACL-2204: подпись суммы с Meta без валюты не меняется (только BI / книга получают USD).
         assert page.evaluate("amapMoney(5, '')") == "currency unknown 5.00"
-        # Home shows the accounts overview open (no country expansion); amounts keep the retained unit.
-        assert expected in page.locator("#amap-slot").inner_text()
-        if not currency:
-            # ACL-3554: the My Goals tiles left Home; the own total under «My campaigns» is in dollars.
-            totals = page.locator("#amap-totals").inner_text()
-            assert "currency unknown" not in totals and "$" in totals
         artifacts = Path(os.environ.get("ACL_REVIEW_ARTIFACT_DIR", str(tmp_path)))
         artifacts.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(artifacts / f"source-{width}-{theme}.png"))
@@ -136,8 +131,7 @@ def test_real_period_navigation_keeps_source_and_unknown_metadata_visible(browse
         assert "Saved history" in info.inner_text() and "BI +" not in info.inner_text()
         assert page.evaluate("AMAP_SOURCE") == "the saved history"
         assert page.evaluate("AMAP_SHARED_TIP").startswith("The source data")
-        assert "numbers from the saved history" in page.locator(".amap-head").inner_text()
-        assert "2026-01-05" in page.locator(".amap-head").inner_text()
+        assert expect_name() == "the saved history"
         assert "USD" in info.inner_text() and "incomplete metadata" not in info.inner_text()
         assert "unknown" not in info.inner_text()  # книга без валюты — USD, не unknown
         assert not errors, errors

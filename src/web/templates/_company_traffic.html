@@ -1,5 +1,5 @@
 {#- ACL-3554: «Company traffic» на Home, на месте My Goals. Данные — GET /api/company-traffic, вся фильтрация и запуски
-    в «My campaigns» ниже — static/company_traffic.js. `ct_goals` — прежний редактор целей, открывается кнопкой Edit goals. -#}
+    — static/company_traffic.js. `ct_goals` — прежний редактор целей, открывается кнопкой Edit goals. -#}
 <section id="ct-root" aria-label="Company traffic">
   <div class="ct-top">
     <h2>Company traffic</h2>
@@ -16,16 +16,16 @@
 </section>
 <style>
 /* Tile and result colours as on the approved prototype; --ct-*k is text on its own background and on the surface. */
-#ct-root, #aov, .dp { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
+#ct-root, .dp { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
   --ct-t: #6d3fc4; --ct-ts: #f4effd; --ct-tk: #fff; --ct-n: #e6eaef; --ct-nk: #4d5765; --ct-soft: #3d4654; }
-:root[data-theme="dark"] :is(#ct-root, #aov, .dp) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
+:root[data-theme="dark"] :is(#ct-root, .dp) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
   --ct-t: #c3a6ff; --ct-ts: #2f2748; --ct-tk: #241a3c; --ct-n: #2c333e; --ct-nk: #b9c2cf; --ct-soft: #d3d9e2; }
 #ct-root { margin-bottom: 8px; font-variant-numeric: tabular-nums lining-nums; }
 #ct-root [hidden] { display: none !important; }
 #ct-root button, #ct-root input { font: inherit; color: inherit; }
 #ct-root button { cursor: pointer; background: var(--adopy-surface); border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 6px 12px; min-height: 34px; }
 #ct-root button:disabled { opacity: .55; cursor: default; }
-#ct-root :is(button, input, [tabindex]):focus-visible, #aov .ct-toggle:focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: var(--adopy-focus-offset); }
+#ct-root :is(button, input, [tabindex]):focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: var(--adopy-focus-offset); }
 .ct-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
 .ct-top h2 { font-size: 18px; margin: 0; }
 .ct-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }
@@ -112,7 +112,7 @@
 }
 .ct-none { padding: 14px; color: var(--adopy-text-muted); }
 /* The columns are sized for Segoe UI. A wider font (Linux, Mac, one's own) is drawn smaller until its digits are as wide. */
-.ct-table, #aov .ct-actions { font-size-adjust: ch-width 0.539; }
+.ct-table { font-size-adjust: ch-width 0.539; }
 .ct-table { width: 100%; min-width: 1040px; table-layout: fixed; border-collapse: collapse; margin: 0; font-size: var(--adopy-text-table); }
 .ct-table th, .ct-table td { padding: 8px 6px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; border-top: 1px solid var(--adopy-border); }
 .ct-table th { font-weight: 400; color: var(--adopy-text-muted); font-size: 13px; background: var(--adopy-surface-subtle); border-top: 0; text-transform: none; letter-spacing: normal; white-space: normal; }
@@ -125,7 +125,7 @@
 .ct-table .ct-in { padding-left: 28px; }
 .ct-table .ct-mine td { background: var(--adopy-selected-bg); } .ct-table .ct-mine td:first-child { box-shadow: inset 4px 0 var(--adopy-primary); }
 .ct-table .ct-team td { background: var(--ct-ts); } .ct-table .ct-team td:first-child { box-shadow: inset 4px 0 var(--ct-t); }
-#ct-root .ct-x, #aov .ct-x { border: 0; background: none; padding: 2px 0; min-height: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+#ct-root .ct-x { border: 0; background: none; padding: 2px 0; min-height: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
 .ct-flag { width: 19px; height: 14px; object-fit: cover; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
 /* ACL-3596: country, account, campaign. A long account name is cut; its full text is the title and the button's name. */
 .ct-acct td { background: color-mix(in srgb, var(--adopy-surface-subtle) 55%, var(--adopy-surface)); }
@@ -140,7 +140,6 @@
 .ct-table .ct-row .ct-in, .ct-table .ct-deep .ct-in { padding-left: 74px; }
 .ct-table .ct-deep .ct-more { margin-left: 0; }
 .ct-res { color: var(--k); font-weight: 600; }
-#aov .ct-actions:not(:empty) { justify-content: flex-end; }
 .ct-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
 .ct-actions:empty { display: none; }
 /* "Check CPL" stands before the buttons; where both do not fit, the buttons go under it. */
