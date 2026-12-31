@@ -101,6 +101,28 @@ def ui(browser):
     context.close()
 
 
+def wait_for_drawer(p):
+    """A change of a form redraws the drawer's tree 120 ms later and starts its check 350 ms later, and the
+    answer redraws the tree once more. Each redraw replaces rows, buttons and drag handles. Wait until no
+    campaign is being checked and the tree has been quiet for longer than the redraw delay: that timer was
+    set earlier and is shorter, so it has fired however busy the machine is."""
+    p.evaluate(
+        """() => new Promise((done, fail) => {
+          let timer = null, checking = true;
+          const limit = setTimeout(() => { watch.disconnect(); clearTimeout(timer); fail(new Error('the drawer did not settle')); }, 15000);
+          const again = () => { clearTimeout(timer); timer = setTimeout(look, 250); };
+          const look = () => {
+            const now = Array.from(document.querySelectorAll('.cb-slot')).some(s => s._drawerResult && s._drawerResult.state === 'wait');
+            if (now || checking) { checking = now; again(); return; }
+            watch.disconnect(); clearTimeout(limit); done();
+          };
+          const watch = new MutationObserver(again);
+          watch.observe(document.getElementById('cbd-body'), { childList: true, subtree: true });
+          again();
+        })"""
+    )
+
+
 def add(page, account=0, count=1, valid=True):
     page.evaluate('''([account,count,valid]) => {
       const f=document.querySelectorAll('form.open-account-form')[account];

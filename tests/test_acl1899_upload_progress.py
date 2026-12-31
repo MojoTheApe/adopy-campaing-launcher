@@ -442,6 +442,12 @@ new Function('globalThis','location','document','performance','fetch','URL','URL
   G, loc, doc, perf, fakeFetch, URL, URLSearchParams);
 const h = G[NAME];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Задание заканчивается не за заданное время (хеш, таймеры, загруженная машина): ждём конца, но не бесконечно.
+const settled = async (job, limitMs = 10000) => {
+  const end = Date.now() + limitMs;
+  while (h.poll(job).state === 'running' && Date.now() < end) await sleep(10);
+  return h.poll(job);
+};
 const hello = Buffer.from('hello');
 const sha = require('crypto').createHash('sha256').update(hello).digest('hex');
 const spec = (extra) => Object.assign({ method: 'POST', path: '/' + ACT + '/advideos',
@@ -456,19 +462,16 @@ _MAIN_OK = r"""
   out.start = h.startCall(spec());
   await sleep(20);
   out.mid = h.poll(out.start.job);
-  await sleep(150);
-  out.end = h.poll(out.start.job);
+  out.end = await settled(out.start.job);
   out.no_job = h.poll('j999');
   out.nofile = h.startCall({ method: 'POST', path: '/' + ACT + '/campaigns', files: {},
     params: { name: 'C', objective: 'OUTCOME_LEADS', status: 'PAUSED', special_ad_categories: [] } });
   h.stage('fy', hello.toString('base64'));
   const bad = h.startCall(spec({ files: { source: 'fy' }, expect: { bytes: 5, sha256: 'ff' } }));
-  await sleep(30);
-  out.badsha = h.poll(bad.job);
+  out.badsha = await settled(bad.job);
   h.stage('fz', hello.toString('base64'));
   const wrong = h.startCall(spec({ path: '/' + ACT + '/adcreatives', files: { source: 'fz' } }));
-  await sleep(30);
-  out.wrongedge = h.poll(wrong.job);
+  out.wrongedge = await settled(wrong.job);
   out.aborts = FakeXhr.aborts || 0;
   out.upload_listeners = FakeXhr.upload_listeners;
   out.with_credentials = FakeXhr.last_cred;
@@ -489,8 +492,7 @@ _MAIN_HANG = r"""
   out.long_wait = h.poll(st.job).state;            // ответа нет - задание идёт, срока нет
   out.second = h.startCall(spec());                 // одновременно - только одно задание
   out.abort = h.abort(st.job);
-  await sleep(40);
-  const end = h.poll(st.job);
+  const end = await settled(st.job, 1000);                // abort рвёт отправку сразу, а не когда-нибудь
   out.after_abort = { state: end.state, error: end.result && end.result.error };
   process.stdout.write(JSON.stringify(out));
 })();

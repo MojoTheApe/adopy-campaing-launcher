@@ -70,6 +70,9 @@ class SignIn:
     workspaces: list = field(default_factory=list)
     #: Пространств с автоматизацией несколько, и какое нужно — решает человек.
     needs_choice: bool = False
+    #: ACL-3600 (`only_workspace`): the login does not have that workspace / it could not be listed.
+    other_workspace: bool = False
+    unconfirmed: bool = False
 
     @property
     def working_token(self) -> str:
@@ -78,7 +81,7 @@ class SignIn:
 
 def sign_in(email: str, password: str, *, workspace_id: str = "",
             remembered_workspace: str = "", requests_module=None,
-            timeout: int = 20) -> SignIn:
+            timeout: int = 20, only_workspace: str = "") -> SignIn:
     """Почта и пароль -> токен автоматизации в нужном рабочем пространстве.
 
     1. `POST /user/signin` — вход. Пароль Multilogin требует **хешированным
@@ -101,6 +104,8 @@ def sign_in(email: str, password: str, *, workspace_id: str = "",
     человека: без токена автоматизации робот не откроет ни одного профиля.
     Если список пространств не получен — по-старому, в пространстве по
     умолчанию: лучше прежнее поведение, чем отказ на ровном месте.
+
+    ACL-3600: `only_workspace` — токен выпускается в этом пространстве или нигде.
     """
     email = (email or "").strip()
     password = (password or "").strip()
@@ -132,6 +137,15 @@ def sign_in(email: str, password: str, *, workspace_id: str = "",
 
     out = SignIn(ok=True, bearer=bearer)
     workspaces = _list_workspaces(req, bearer, timeout)
+    if only_workspace:
+        if not workspaces or not refresh:
+            out.unconfirmed = True
+            return out
+        found = [w for w in workspaces if w["workspace_id"].casefold() == only_workspace.casefold()]
+        if not found:
+            out.other_workspace = True
+            return out
+        workspace_id = found[0]["workspace_id"]
     if not workspaces or not refresh:
         # Нет списка — нечего выбирать: токен в пространстве по умолчанию.
         _issue(req, out, bearer, timeout, automation=None)
