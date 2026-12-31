@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 from src.fb_api import creator as cr, error_catalog as ec, graph as g, plain_errors as pe  # noqa: E402
 from src.web import publish_review  # noqa: E402
 from tests.test_acl1761_api_create import ACT, ScriptedTransport, _draft, _publisher, _run  # noqa: E402
+from tests.test_acl2105_profile_pages import ProfileMeta, _advertise  # noqa: E402
 from tests.test_acl1776_create_forms import _saved, _seeded, _tpl_draft  # noqa: E402
 from tests.test_acl2814_definite_refusal import PixelGoneMeta  # noqa: E402
 
@@ -139,3 +140,34 @@ def test_the_note_names_the_skipped_page_and_the_used_one():
     note = cr.resolve_page(plan, facts)[0]
     assert '"Alpha" (111)' in note and "restricted from advertising" in note and '"Beta" (222)' in note
     assert "first available" not in note
+
+
+def test_a_profile_page_refused_at_the_check_is_remembered(tmp_path):
+    class Meta(ProfileMeta):
+        def validate_page(self, act, page_id, link):
+            got = super().validate_page(act, page_id, link)
+            return _restricted() if page_id == "777" else got
+
+    meta = Meta(pages=(), profile=[_advertise("777", name="Alpha"), _advertise("888", name="Beta")])
+    client = g.GraphClient(meta, allow_writes=True, sleep=lambda s: None, min_interval_s=0.0, max_calls=200)
+    creator = cr.CampaignCreator(client, cr.preflight_account(client, ACT), cr.TargetingResolver(client),
+                                 sleep=lambda s: None)
+    outs = []
+    for name in ("Profile one", "Profile two"):
+        draft = _draft(tmp_path, ads=1)
+        draft.name, draft.page_id = name, ""
+        outs.append(creator.run(cr.plan_from_draft(draft)))
+    first, second = outs
+    assert not first.campaign_id and client.stopped is None
+    assert first.failure.key == "page_restricted"
+    for text in (first.error, first.failure.text()):
+        assert '"Alpha" (777)' in text and "https://fb.me/PageAdRestricted" in text
+        assert "to the ad account" not in text
+    assert meta.validations[-1][1] == "888" and second.campaign_id and not second.error, second.error
+    assert any('"Alpha" (777) skipped' in w and '"Beta" (888) is used' in w for w in second.warnings)
+
+    chosen = _draft(tmp_path, ads=1)             # a Page chosen by hand is never switched
+    chosen.name, chosen.page_id = "By hand", "777"
+    out = creator.run(cr.plan_from_draft(chosen))
+    assert not out.campaign_id and out.failure.key == "page_restricted"
+    assert [v[1] for v in meta.validations].count("777") == 2

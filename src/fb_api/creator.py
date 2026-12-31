@@ -5822,8 +5822,17 @@ class CampaignCreator:
         cache = self.__dict__.setdefault("_profile_page_checks", {})
         key = (plan.act, pid, plan.link)
         if key not in cache:
-            cache[key] = _pg.check_usable(self.client, pid, self.facts.page_names.get(pid, ""),
-                                          act=plan.act, link=plan.link)
+            try:
+                cache[key] = _pg.check_usable(self.client, pid, self.facts.page_names.get(pid, ""),
+                                              act=plan.act, link=plan.link, raise_restricted=True)
+            except GraphError as exc:       # ACL-3135: only the restricted Page is raised
+                cache[key] = exc
+        if isinstance(cache[key], GraphError):
+            self._note_restricted_page(plan, cache[key])
+            err = PlanError(f"The Facebook Page {cache[key].page_label} is restricted from advertising. Use another "
+                            "Page or appeal for this Page: https://fb.me/PageAdRestricted. Nothing was created.")
+            err.subcode, err.page_label = PAGE_RESTRICTED_SUBCODE, cache[key].page_label
+            raise err
         if cache[key]:
             raise PlanError(f"The Page {name!r} ({pid}) belongs to the profile, not to this ad account, and "
                             f"cannot be used for ads here: {cache[key]}. Choose another Page or add this Page "
