@@ -49,6 +49,7 @@ _PROJ_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJ_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJ_ROOT))
 
+from src.analysis_agent import account_names as _account_names
 from src.analysis_agent.morning_drilldown import get_underlying_rows
 from src.analysis_agent.morning_report import _my_cm_totals
 from src.campaign_bridge.assembly import assemble_account_upload, assemble_from_form_slots
@@ -524,9 +525,11 @@ def report_for_period(report: dict, df, date_from: str, date_to: str) -> dict:
 
 
 def _period_key(report: dict, date_from: str, date_to: str) -> tuple:
+    from config import signed_in
     from src.web.buyer import get_selected_cm
 
     return (
+        signed_in.tag(),
         report.get("_cache_revision"),
         (report.get("my_cm") or get_selected_cm() or ""),
         date_from,
@@ -555,6 +558,63 @@ def _filter_by_period(df, date_from: str, date_to: str):
         return df[mask]
     except Exception:
         return df
+
+
+def _removed_by_person(allowed) -> set[str]:
+    """ACL-3592, Web: accounts the person sees but is not assigned, removed by them and in none of their countries.
+
+    They stay in the scope (a picker can put them back) and leave Available accounts and the Accounts list."""
+    if not allowed:  # Desktop, no accounts, or the Hub did not answer ({})
+        return set()
+    from src.web import account_links, hidden_accounts
+
+    who = _same_account(allowed)
+    own = {who(key) for key in getattr(allowed, "own", set(allowed))}
+    hidden = {who(name) for name in _builder_access._hidden_by_person()}
+    placed = {who(name) for name, _country in account_links.all_pairs("country")}
+    return {key for key, grant in allowed.items()
+            if who(grant.account) in hidden and who(grant.account) not in own | placed}
+
+
+async def _hub_names(labels):
+    """ACL-3592, Web: whether a name the Hub keeps is one of these accounts, as Home reads it. None on Desktop.
+
+    A name with its own map row is its own account. Asked while the rows are still there."""
+    if not _web_child.is_web_child():
+        return None
+    allowed = await asyncio.to_thread(_opauth.visible_grants)
+    if not isinstance(allowed, _opauth.Names):      # the Hub did not answer: exact and rule-equal names only
+        allowed = _opauth.Names()
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map, map_name_for
+
+    try:
+        map_names = list(load_ad_account_map(get_ad_account_map_path()))
+    except (OSError, ValueError):
+        map_names = []
+    rows = {" ".join(n.split()).casefold() for n in map_names}
+    who = _same_account(allowed)
+    keys = {_opauth.account_key(label) for label in labels}
+    accounts = {who(label) for label in labels}
+
+    def mine(name: str) -> bool:
+        if _opauth.account_key(name) in keys:
+            return True
+        if " ".join(name.split()).casefold() in rows:
+            return False
+        if not dict.__contains__(allowed, _opauth.account_key(name)):
+            # A longer name of the row settings sync wrote it into ("Elf191 - Person"), under the same number.
+            row = map_name_for(map_names, name)
+            if row and _opauth._number(row) == _opauth._number(name) and _opauth.account_key(row) in keys:
+                return True
+        return who(name) in accounts
+
+    return mine
+
+
+def _same_account(allowed):
+    """ACL-3592: which account of the scope a stored name means, as Home matches it (`Elf191 CO` is `Elf191`)."""
+    who = _opauth.Identities(allowed)
+    return lambda name: who[allowed._find(_opauth.account_key(name)) or name]
 
 
 def _build_account_map_view(
@@ -991,8 +1051,9 @@ def _build_account_map_view(
     # Окно активности меряется по всей книге, не по периоду на экране:
     # «работает ли аккаунт» не должно зависеть от выбранных дат.
     activity = _avail.workbook_activity(df)
+    removed_here = _removed_by_person(allowed)
     buckets = _avail.split_available(
-        account_links.available_accounts(all_known),
+        account_links.available_accounts([a for a in all_known if _opauth.account_key(a) not in removed_here]),
         connected=known,
         placed=[a for a, _v in account_links.all_pairs("country") if _mine(a)],
         activity=activity,
@@ -1527,7 +1588,29 @@ def _builder_buyer_scope() -> dict:
 
     name = (get_selected_cm() or "").strip()
     suffix = _bd._suffix(name)
-    return {"name": name, "suffix": suffix}
+    from config import signed_in
+
+    # ACL-3603: another person's page never shares browser drafts with this one, and cannot save into their files.
+    person = signed_in.tag()
+    return {"name": name, "suffix": suffix + (f".{person}" if person else ""), **({"person": person} if person else {})}
+
+
+def _page_of_somebody_else(person: object) -> "JSONResponse | None":
+    from config import signed_in
+
+    if signed_in.tag() == (person if isinstance(person, str) else ""):
+        return None
+    return JSONResponse({"ok": False, "error": "Another person is signed in now, so nothing was saved. Reload the page."},
+                        status_code=409, headers={"X-ACL-Person-Changed": "1"})
+
+
+def _page_person() -> str:
+    from config import signed_in
+
+    return signed_in.tag()
+
+
+templates.env.globals["page_person"] = _page_person
 
 
 def _drop_other_buyers_builder_rows(report: dict) -> None:
@@ -1716,6 +1799,8 @@ def _flag_code(name: object) -> str:
 
 
 templates.env.filters["flag_code"] = _flag_code
+# ACL-3554: по этому ключу Home кладёт запуски в строку аккаунта (тот же ключ, что у чисел статистики).
+templates.env.filters["account_key"] = _account_names.account_key
 templates.env.globals["flag_codes"] = _FLAG_CODES
 from src.web.account_state import AOV_ROWS_COLLAPSED as _AOV_ROWS_COLLAPSED  # noqa: E402
 templates.env.globals["aov_rows_collapsed"] = _AOV_ROWS_COLLAPSED
@@ -1783,7 +1868,8 @@ ACCOUNTS_UNAVAILABLE = "Accounts can't be loaded, try again."
 def _web_role(request=None) -> str:
     """ACL-3526: whose view the page is. "" on Desktop; in Web the role the gateway set, an unknown one counts as buyer.
 
-    Display only: what a person may do is decided by the server checks, not by this value.
+    Display only: what a person may do is decided by the server checks, not by this value
+    (`/multilogin-signin` also reads it, behind the guard that already refused an unknown role, ACL-3600).
     """
     if not _web_child.is_web_child():
         return ""
@@ -1995,6 +2081,14 @@ def _lqa_landing_view(record: dict, environment: str | None) -> dict:
     return {**record, "landing_check": view}
 
 
+def _lqa_landing_run_for(person: str, *args) -> None:
+    """ACL-3603: the result goes to the history of the person whose request it is, whoever is signed in by then."""
+    from config import signed_in
+
+    with signed_in.person_scope(person):
+        _lqa_landing_run(*args)
+
+
 def _lqa_landing_run(rid: str, urls: list, domain: Any) -> None:
     try:
         results = _landing_check.check_urls(urls, domain)
@@ -2038,6 +2132,8 @@ def _lqa_landing_start(record: dict, *, manual: bool = False) -> bool:
     """Start a check when one is due; never waits for it. True when one is running for this request."""
     if not _lqa_landing_on() or not _landing_check.ready(record):
         return False
+    from config import signed_in as _signed_in
+
     rid = record["request_id"]
     now = _lqa_now()
     with _LQA_LANDING_LOCK:
@@ -2045,8 +2141,8 @@ def _lqa_landing_start(record: dict, *, manual: bool = False) -> bool:
             return True
         if not _landing_check.due(record, now, manual=manual, last_attempt=_lqa_landing_last.get(rid)):
             return False
-        future = _LQA_LANDING_POOL.submit(_lqa_landing_run, rid, list(record["result_urls"]),
-                                          record.get("target_domain"))
+        future = _LQA_LANDING_POOL.submit(_lqa_landing_run_for, _signed_in.current(), rid,
+                                          list(record["result_urls"]), record.get("target_domain"))
         _lqa_landing_last[rid] = now  # only a check that really started counts for the 30 s limit
         _lqa_landing_inflight[rid] = future
         _lqa_landing_started[rid] = now
@@ -2735,6 +2831,34 @@ def _secure_headers(response: Response, *, keep_cache_control: bool = False) -> 
     return response
 
 
+#: ACL-3603: countries and removed accounts are part of the person's list in the Hub.
+_SAVED_IN_HUB = frozenset({"/account-links", "/account-map-remove", "/api/accounts-hidden"})
+
+
+#: ACL-3603: the page sends whose page it is with every request (`_page_person.html`).
+_PAGE_PERSON_HEADER = "x-acl-person"
+#: Requests a page of anybody may send: they are about the computer or about whoever is signed in at that moment.
+_ANYBODYS = frozenset({"/api/connections/sign-in", "/api/connections/check", "/api/user-accounts/sync"})
+#: ACL-3603: every route that adds or changes accounts. Without a sign-in there is no list to change. The search, the
+#: Multilogin connection and the sign-in itself are not here: they come before it.
+_NEEDS_A_PERSON = frozenset({
+    "/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch", "/api/accounts-hidden",
+    "/api/available-accounts/hidden", "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
+    "/api/user-assign/local-add", "/api/user-assign/local-ready", "/api/user-assign/send", "/api/user-assign/remove",
+    "/mlx-profile-open", "/account-probe/ad-account", "/api/user-assign/local-offered"})
+SIGN_IN_FIRST = "Sign in with Google to add accounts."
+
+
+def _sign_in_first() -> JSONResponse:
+    from src.web import user_accounts
+
+    if user_accounts.hub_did_not_answer():
+        return JSONResponse({"ok": False, "sign_in_required": True, "error": user_accounts.NO_HUB}, status_code=403,
+                            headers={"X-ACL-Sign-In": "hub"})
+    return JSONResponse({"ok": False, "sign_in_required": True, "error": SIGN_IN_FIRST}, status_code=403,
+                        headers={"X-ACL-Sign-In": "1"})
+
+
 @app.middleware("http")
 async def local_dashboard_boundary(request: Request, call_next):
     """Reject DNS-rebinding hosts and cross-site browser mutations."""
@@ -2754,7 +2878,27 @@ async def local_dashboard_boundary(request: Request, call_next):
                 JSONResponse({"error": "Cross-site request blocked"}, status_code=403)
             )
 
-    response = await call_next(request)
+    from config import signed_in
+
+    # ACL-3603: a request is about the person who was signed in when it arrived, also if that changes meanwhile.
+    # A sign-in itself and the sync are about whoever is signed in at each moment.
+    path = request.url.path
+    follows = path.startswith("/api/connections/") or path == "/api/user-accounts/sync"
+    person = signed_in.signed_in()
+    with signed_in.person_scope(None if follows else person or ("" if signed_in.tag() else None)):
+        # Every change, also through a route added later, is refused when the page shows somebody else's accounts.
+        # A page without the mark is of an older version: it shows the settings folder.
+        if (request.method.upper() not in {"GET", "HEAD", "OPTIONS"} and path not in _ANYBODYS
+                and not _web_child.is_web_child()
+                and (refused := _page_of_somebody_else(request.headers.get(_PAGE_PERSON_HEADER))) is not None):
+            return _secure_headers(refused)
+        if request.method.upper() == "POST" and path in _NEEDS_A_PERSON and signed_in.must_sign_in():
+            return _secure_headers(_sign_in_first())
+        response = await call_next(request)
+    if (request.method.upper() == "POST" and request.url.path in _SAVED_IN_HUB and response.status_code == 200):
+        from src.web import user_accounts
+
+        user_accounts.sync_soon()
     keep = (
         request.url.path == "/creative-file"
         and request.method.upper() in {"GET", "HEAD"}
@@ -4174,13 +4318,16 @@ def _warm_page(date_from: str, date_to: str, span: str, my_cm: str) -> None:
 
 
 def _start_warm(date_from: str, date_to: str, span: str) -> None:
+    from config import signed_in
     from src.web.buyer import get_selected_cm
 
-    my_cm = get_selected_cm()
-    start_background_build(
-        functools.partial(_warm_page, date_from, date_to, span, my_cm),
-        token=(date_from, date_to, span, my_cm),
-    )
+    my_cm, person = get_selected_cm(), signed_in.current()
+
+    def build() -> None:
+        with signed_in.person_scope(person):     # ACL-3603: the build thread does not inherit the request's person
+            _warm_page(date_from, date_to, span, my_cm)
+
+    start_background_build(build, token=(date_from, date_to, span, my_cm))
 
 
 # ── ACL-2207: the last finished page on disk ───────────────────────────
@@ -4261,9 +4408,12 @@ def _store_key(source) -> dict:
 
 def _store_inputs(date_from: str, date_to: str, span: str, compare: str,
                   cmp_from: str, cmp_to: str) -> dict:
+    from config import signed_in
     from src.web.buyer import get_selected_cm
 
+    person = signed_in.tag()
     return {
+        **({"person": person} if person else {}),      # ACL-3603: a saved page belongs to one person
         "cm": get_selected_cm() or "", "date_from": date_from.strip(), "date_to": date_to.strip(),
         "span": span.strip(), "compare": compare.strip(),
         "cmp_from": cmp_from.strip(), "cmp_to": cmp_to.strip(),
@@ -4874,16 +5024,21 @@ def api_creatives(request: Request = None) -> JSONResponse:
     from src.meta_campaign_agent import creative_folders
     root = Path(get_creatives_root())
     shared, unavailable, complete = creative_folders.listing()        # ACL-3517
+    mine, drive_note, drive_state = _my_drive_rows()        # ACL-3521
+    unavailable = [*unavailable, *drive_note]
     note = {"unavailable": unavailable} if unavailable else {}
-    if not complete:
+    if drive_state != "off":
+        note["my_drive"] = drive_state
+    if not complete or mine is None:
         note["shared_loading"] = True       # the page keeps the shared files it knows
+    mine = mine or []
     if not root.is_dir():
-        if not shared:
+        if not shared and drive_state == "off":
             return JSONResponse({"error": f"Creatives folder not found: {root}", "files": [], **note})
         if (os.environ.get("FB_CREATIVES_ROOT") or "").strip():
             # The page keeps the main folder's files it knows: the folder is offline, the files are not deleted.
             note = {**note, "unavailable": [f"Folder not available: {root.name}", *unavailable], "main_unavailable": True}
-        return JSONResponse({"files": _shared_creative_rows(shared), **note})
+        return JSONResponse({"files": _shared_creative_rows(shared) + mine, **note})
 
     files = []
     stats: dict[str, os.stat_result] = {}
@@ -4922,7 +5077,76 @@ def api_creatives(request: Request = None) -> JSONResponse:
             "size_bytes": size,
         })
     _add_story_labels(files, root, stats)
-    return JSONResponse({"files": files + _shared_creative_rows(shared), **note})
+    return JSONResponse({"files": files + _shared_creative_rows(shared) + mine, **note})
+
+
+def _my_drive_rows() -> tuple[list[dict] | None, list[str], str]:
+    """ACL-3521: (picker rows or None when not known now, notes for the person, state of the connection)."""
+    from src.meta_campaign_agent import my_drive
+    from src.meta_campaign_agent.drive_media import catalog_rows
+
+    state = my_drive.state()
+    if state != "on":
+        if state == "connect":
+            my_drive.drop_copies(my_drive.KEEP_AFTER_DISCONNECT_S)      # what a running publish still held
+        return [], [], state
+    catalog, problem = my_drive.listing()
+    if catalog is None:
+        return None, [problem], state
+    notes = [problem] if problem else []
+    if catalog.unverifiable:
+        notes.append("Google Drive has more folders shared with you than can be listed. Some are missing here.")
+    return catalog_rows(catalog), notes, state
+
+
+@app.post("/api/my-drive/connect")
+@_off_loop
+def api_my_drive_connect() -> JSONResponse:
+    """ACL-3521: the Google page where this person lets the site read their Drive."""
+    from src.meta_campaign_agent import my_drive
+    from src.web import drive_builder, operational_auth
+
+    try:
+        drive_builder.authorize()
+        return JSONResponse({"ok": True, "url": my_drive.sign_in_url()})
+    except operational_auth.Denied as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+    except my_drive.SignInError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+
+
+@app.post("/api/my-drive/disconnect")
+@_off_loop
+def api_my_drive_disconnect() -> JSONResponse:
+    from src.meta_campaign_agent import my_drive
+
+    if my_drive.state() == "off":
+        return JSONResponse({"ok": False, "error": "Google Drive is not set up on this site."}, status_code=409)
+    try:
+        revoked = my_drive.disconnect()
+    except OSError:
+        return JSONResponse({"ok": False, "error": "The saved access could not be removed. Try again."}, status_code=500)
+    return JSONResponse({"ok": True, "revoked": revoked})
+
+
+@app.get("/drive/callback", include_in_schema=False)
+@_off_loop
+def my_drive_callback(state: str = "", code: str = "", error: str = "") -> HTMLResponse:
+    """Google sends the person back here, in the tab opened by Connect Google Drive."""
+    import html
+
+    from src.meta_campaign_agent import my_drive
+    from src.web import drive_builder, operational_auth
+
+    title, text, status = "Google Drive is connected", "Close this tab and go back to the Builder.", 200
+    try:
+        drive_builder.authorize()
+        my_drive.finish_sign_in(state, code, error)
+    except (operational_auth.Denied, my_drive.SignInError) as exc:
+        title, text, status = "Google Drive is not connected", str(exc), 400
+    return HTMLResponse("<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                        f"<title>{title}</title></head><body style='font-family:system-ui,sans-serif;max-width:36em;"
+                        f"margin:4em auto'><h1>{title}</h1><p>{html.escape(text)}</p></body></html>", status_code=status)
 
 
 def _shared_creative_rows(shared) -> list[dict]:
@@ -5182,7 +5406,9 @@ def api_accounts_overview() -> JSONResponse:
         path = get_ad_account_map_path()
         local = load_ad_account_map(path) if os.path.isfile(path) else {}
         rows = []
-        for grant in allowed.values():
+        removed_here = _removed_by_person(allowed)
+        own = getattr(allowed, "own", set(allowed))
+        for key, grant in allowed.items():
             entry = resolve_account_entry(local, grant.account)
             connected = not grant.prepare_only and _opauth.projection_matches(grant, entry)
             missing = [name for name, value in (("ad_account_id", grant.canonical_id), ("profile_id", grant.profile_id),
@@ -5191,7 +5417,8 @@ def api_accounts_overview() -> JSONResponse:
                          "ad_account_id": grant.canonical_id, "profile_id": grant.profile_id,
                          "folder_id": grant.folder_id, "multilogin_instance": grant.instance,
                          "assignment_ref": grant.assignment, "country": str(getattr(entry, "country", "") or "") if connected else "",
-                         "missing": [] if connected else missing or ["local_projection"], "local_only": False})
+                         "missing": [] if connected else missing or ["local_projection"], "local_only": False,
+                         "assigned": key in own, "hidden": key in removed_here})
         return JSONResponse({"ok": True, "accounts": rows, "open_profiles": []}, headers={"Cache-Control": "no-store"})
     map_path = get_ad_account_map_path()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
@@ -5420,8 +5647,12 @@ def api_accounts_overview() -> JSONResponse:
     from src.web import hidden_accounts as _hidden
 
     hidden_keys = _hidden.load()
+    from src.web import user_accounts as _uacc
+
+    unsaved = _uacc.unsaved_names()
     for acc in accounts:
         acc["hidden"] = _hidden.is_hidden(acc.get("label", ""), hidden_keys)
+        acc["not_saved"] = _hidden._key(acc.get("label", "")) in unsaved
 
     return JSONResponse({
         "ok": True,
@@ -5691,6 +5922,8 @@ def _local_add_apply_hub(results: list[dict], answer: dict) -> None:
 
 def _local_add_hub_summary(results: list[dict], answer: dict) -> dict:
     """Итог для страницы: hub = sent | pending | refused | none и одна фраза, если что-то не дошло."""
+    from config import signed_in
+
     added = [r for r in results if r.get("added")]
     pending = [r for r in added if r.get("hub") == "pending"]
     refused = [r for r in added if r.get("hub") == "refused"]
@@ -5706,7 +5939,9 @@ def _local_add_hub_summary(results: list[dict], answer: dict) -> dict:
         n = len(pending)
         it = "it" if n == 1 else "them"
         if answer.get("status") == "no_key":
-            why, when = "you are not signed in to the hub on this computer", f"ACL sends {it} after you sign in."
+            why = "you are not signed in to the hub on this computer"
+            when = f"ACL sends {it} after you sign in." if signed_in.current() or _web_child.is_web_child() \
+                else f"Add {it} again after you sign in."
         else:
             why = answer.get("error") or "the hub did not confirm them"
             when = f"ACL sends {it} again on the next sync."
@@ -5777,14 +6012,80 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
         logging.getLogger(__name__).warning("Local add: could not read hub notes.", exc_info=True)
         notes = []
     lines = []
+    if claimed := [n["account_name"] for n in notes if n.get("reason") == "claimed"]:
+        lines.append(f"ACL saved {len(claimed)} account{'s' if len(claimed) > 1 else ''} from this computer to your list "
+                     f"in the hub: {', '.join(claimed)}. Remove any that {'are' if len(claimed) > 1 else 'is'} not yours.")
     for n in notes:
-        if n.get("reason") == "taken":
+        if n.get("reason") == "claimed":
+            continue
+        if n.get("reason") == "not_moved":
+            lines.append(f"{n['account_name']} belongs to {n.get('by_name') or 'another buyer'} in the hub, so it was not "
+                         "moved to your list. Its settings are kept on this computer; an admin can reassign it.")
+        elif n.get("reason") == "differs":
+            lines.append(f"{n['account_name']} was different on this computer and in the hub ({n.get('error')}). "
+                         "ACL uses the hub values and did not change them.")
+        elif n.get("reason") == "not_filled":
+            lines.append(f"{n['account_name']}: ACL could not add the missing details to the hub ({n.get('error')}). "
+                         "They stay on this computer.")
+        elif n.get("reason") == "taken":
             lines.append(f"{n['account_name']} is already at {n.get('by_name') or 'another buyer'} in the hub. "
                          "It stays on this computer; remove it if it is not yours.")
         else:
             lines.append(f"The hub refused {n['account_name']} ({n.get('error') or 'no reason given'}). "
                          "It is on this computer only.")
-    return JSONResponse({"ok": True, "notes": lines})
+    return JSONResponse({"ok": True, "notes": lines, "offer": await _in_report_pool(_offered_line)})
+
+
+def _offered_line() -> "dict | None":
+    """ACL-3603: accounts left on this computer; the line stays until the person adds or dismisses them."""
+    from src.web import user_accounts as _uacc
+
+    if not (names := _uacc.offered(_uacc._email_of(_uacc.load_key()))):
+        return None
+    it = ("it is", "it") if len(names) == 1 else ("they are", "them")
+    return {"text": f"On this computer but not in your list in the Hub: {', '.join(names)}. If {it[0]} yours, add {it[1]}.",
+            "accounts": names}
+
+
+@app.post("/api/user-assign/local-offered")
+async def api_user_assign_local_offered(request: Request) -> JSONResponse:
+    """ACL-3603: {action: add | dismiss, accounts: [names of the line]}."""
+    try:
+        data = await request.json()
+        names = [str(n) for n in data["accounts"]]
+        action = data["action"]
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    if action not in ("add", "dismiss"):
+        return JSONResponse({"ok": False, "error": "Unknown action"}, status_code=400)
+    return JSONResponse(await _in_report_pool(_answer_offered, action, names))
+
+
+def _answer_offered(action: str, names: list[str]) -> dict:
+    from src.web import account_move, user_accounts as _uacc
+
+    try:
+        if action == "dismiss":
+            _uacc.drop_offered(_uacc._email_of(_uacc.load_key()), names)
+            return {"ok": True, "added": [], "offer": _offered_line()}
+        done = account_move.add_offered(names)
+    except Exception:  # noqa: BLE001 - the line stays, a second press completes it
+        logging.getLogger(__name__).warning("The accounts of this computer were not saved.", exc_info=True)
+        return {"ok": False, "error": "Could not save this on the computer. Try again.", "offer": _offered_line()}
+    if done["status"] != "ok":
+        return {"ok": False, "error": _uacc.NO_HUB, "offer": _offered_line()}
+    if done["added"]:
+        _uacc.sync()
+    count = len(done["added"])
+    said = [f"Added {count} account{'' if count == 1 else 's'} to your list."] if count else []
+    if done["taken"]:
+        said.append("Not added: " + "; ".join(f"{t['account_name']} is already at {t['by_name'] or 'another buyer'}"
+                                               for t in done["taken"]) + ".")
+    said += [f"The Hub refused {r['account_name']} ({r['error']})." for r in done["refused"]]
+    if done["later"]:
+        said.append(f"Not added yet: {', '.join(done['later'])}. Try again.")
+    return {"ok": True, **{k: done[k] for k in ("added", "taken", "refused", "later")}, "message": " ".join(said),
+            "offer": _offered_line()}
 
 
 def _bulk_ready_row(name: str) -> "dict | None":
@@ -6100,12 +6401,16 @@ async def api_connections_sign_out() -> JSONResponse:
 
 
 @app.post("/api/user-accounts/sync")
-async def api_user_accounts_sync() -> JSONResponse:
+async def api_user_accounts_sync(request: Request) -> JSONResponse:
     """ACL-2899: аккаунты юзера с хаба в локальную карту. Зовёт страница при открытии и когда
     вкладка снова видна; без таймеров. Всегда 200 с тихим статусом, ключ и токен наружу не идут."""
     from src.web import user_accounts
 
-    result = await asyncio.to_thread(user_accounts.sync)
+    try:
+        retry = (await request.json()).get("retry") is True      # ACL-3603: "Try again" after the Hub did not answer
+    except Exception:  # noqa: BLE001 - no body: an ordinary sync
+        retry = False
+    result = await asyncio.to_thread(user_accounts.sync, **({"retry": True} if retry else {}))
     if _builder_access.enabled():
         # ACL-3514: the tab compares it with what it shows, so no change is missed, whoever fetched it.
         result = {**result, "revision": await asyncio.to_thread(_builder_access.revision)}
@@ -6615,7 +6920,7 @@ async def creative_file(path: str = "", request: Request = None) -> Response:
             )
     # Drive selections must be resolved against the current provider catalog on
     # each request, even for a cached version or a conditional/range response.
-    if path.startswith("drive:"):
+    if path.startswith(("drive:", "gdrive:")):
         response.headers["Cache-Control"] = "private, no-store"
     return response
 
@@ -6961,12 +7266,14 @@ async def select_builder_account(request: Request):
 
 
 @app.get("/api/builder-state")
-def api_builder_state_get(buyer: str | None = None) -> JSONResponse:
+def api_builder_state_get(buyer: str | None = None, person: str = "") -> JSONResponse:
     """Серверная копия черновиков билдера (ACL-1681): {name: {saved_at, data}}.
 
     ACL-2780: набор свой у каждого байера. `buyer` — тот, под кем открыта
     страница (вкладка могла остаться от прежнего байера); нет — выбранный сейчас."""
     from src.web.builder_lifecycle import Conflict
+    if (refused := _page_of_somebody_else(person)) is not None:
+        return refused
     try:
         docs = _builder_drafts.load(buyer)
         allowed = _builder_access.picker()
@@ -6987,6 +7294,8 @@ async def api_builder_lifecycle(request: Request) -> JSONResponse:
         body = await request.json()
         if not isinstance(body, dict):
             raise ValueError("Expected a JSON object.")
+        if (refused := _page_of_somebody_else(body.get("person"))) is not None:
+            return refused
         if _web_child.is_web_child():
             refs = body.get("campaigns")
             if not isinstance(refs, list):
@@ -7026,6 +7335,8 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Expected JSON"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
+    if (refused := _page_of_somebody_else(body.get("person"))) is not None:
+        return refused
     allowed = _builder_access.picker()
     if _opauth.unavailable(allowed):
         return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
@@ -7084,9 +7395,19 @@ async def api_accounts_hidden(request: Request) -> JSONResponse:
     if not isinstance(hide, bool):
         return JSONResponse({"ok": False, "error": "hidden must be a boolean"}, status_code=400)
     label = label.strip()
-    await _opauth.require_visible(label)
+    # ACL-3592: hiding is a removal from the person's own list; bringing back needs the account in scope.
+    await (_opauth.require_removable if hide else _opauth.require_visible)(label)
+    from src.web import user_settings
+
     try:
-        keys = _hidden.set_hidden(label, hide)
+        # ACL-3592: the mark may stand under other spellings of this account, here and on the Hub; Unhide takes them all.
+        mine = None if hide else await _hub_names([label])
+        with user_settings.unhiding(mine):
+            if mine is not None:
+                for name in _builder_access._hidden_by_person():
+                    if mine(name):
+                        _hidden.set_hidden(name, False)
+            keys = _hidden.set_hidden(label, hide)
     except OSError:
         return JSONResponse({"ok": False, "error": "Could not save this machine's hidden accounts. Try again."}, status_code=500)
     return JSONResponse({"ok": True, "label": label, "hidden": hide, "hidden_count": len(keys)})
@@ -7334,21 +7655,27 @@ async def account_map_patch(request: Request) -> JSONResponse:
     answer = {"ok": True, "saved": new_row["account_name"]}
     if alias_warning:
         answer["warning"] = alias_warning
-    if existing_idx is None and getattr(request, "hub_sync", True):
-        answer.update(await _hub_after_new_row(new_row))      # ACL-3245: новое подключение — и в хаб
+    if getattr(request, "hub_sync", True):
+        changed = {f: new_row[f] for f in ("ad_account_id", "page_id", "page_name", "country", "multilogin_instance",
+                                           "folder_id", "profile_id") if str(data.get(f) or "").strip()}
+        # ACL-3245: новое подключение — и в хаб; ACL-3603: и изменение тоже
+        answer.update(await _hub_after_save(new_row, changed, new=existing_idx is None))
     return JSONResponse(answer)
 
 
-async def _hub_after_new_row(row: dict) -> dict:
+async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
     """ACL-3245: одиночное подключение аккаунта создало строку карты — тот же вызов хаба, что у Add.
 
     Строка уже на машине; хаб не ответил или ключа нет — она ждёт в очереди. Занята другим байером — говорим, но
     строку не убираем: её только что создал сам юзер. Ничего здесь не роняет сохранение."""
     from src.web import user_accounts as _uacc
 
-    hub_row = {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
+    if not new and (not changed or not _uacc.signed_in.current()):
+        return {}      # nothing for the Hub, or nobody has signed in: the first sign-in sends the whole list
+    edit = not new and _uacc.is_on_hub(row["account_name"])
+    hub_row = {"account_name": row["account_name"], **changed} if edit else {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
     try:
-        answer = await _in_report_pool(_uacc.add_to_hub, [hub_row])
+        answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit))
         if answer["status"] == "ok":
             res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
             if res.get("status") == "taken":
@@ -7359,7 +7686,9 @@ async def _hub_after_new_row(row: dict) -> dict:
         if answer["status"] == "refused":
             return {"hub": "refused", "hub_message": f"The hub refused it ({answer.get('error')}): "
                     "it is on this computer only."}
-        await _in_report_pool(_uacc.remember_for_hub, answer, [hub_row])
+        await _in_report_pool(functools.partial(_uacc.remember_for_hub, answer, [hub_row], edit=edit))
+        if not _uacc.signed_in.current() and not _web_child.is_web_child():
+            return {"hub": "pending", "hub_message": "Not in the hub: add it again after you sign in."}
         when = "after you sign in to the hub" if answer["status"] == "no_key" else "on the next sync"
         return {"hub": "pending", "hub_message": f"Not in the hub yet: ACL sends it {when}."}
     except Exception:  # noqa: BLE001 — сохранение уже прошло; строку отложить не вышло — говорим прямо
@@ -8376,6 +8705,33 @@ async def api_company_traffic(date_from: str = "", date_to: str = "", span: str 
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 
+# ACL-3628: campaigns, ad sets and ads of one account of Home (src/web/account_contents.py).
+@app.get("/api/company-traffic/account")
+async def api_company_traffic_account(account: str = "", buyer: str = "", country: str = "", date_from: str = "",
+                                      date_to: str = "", span: str = "") -> JSONResponse:
+    from src.web import account_contents
+
+    status, data = await _in_report_pool(account_contents.read, account, buyer, country, date_from, date_to, span)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
+# ACL-3555: Home actions of one row (src/web/home_actions.py). Raise budget and Stop then go through /campaign-commands.
+@app.get("/api/company-traffic/target")
+async def api_home_target(country: str = "", account: str = "", adset: str = "") -> JSONResponse:
+    from src.web import home_actions
+
+    status, data = await _in_report_pool(home_actions.target, country, account, adset)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/company-traffic/duplicate")
+async def api_home_duplicate(country: str = "", account: str = "", adset: str = "", to: str = "") -> JSONResponse:
+    from src.web import home_actions
+
+    status, data = await _in_report_pool(home_actions.duplicate, country, account, adset, to)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
 @app.get("/account-map")
 @_off_loop
 def account_map_fragment(
@@ -8716,7 +9072,10 @@ async def account_links_edit(request: Request) -> JSONResponse:
     value = (data.get("value") or "").strip()
     account = (data.get("account") or "").strip()
     confirm = bool(data.get("confirm"))
-    if account:
+    outside: set[str] = set()
+    if account and action == "unlink":
+        outside = await _opauth.require_removable(account)     # ACL-3592
+    elif account:
         await _opauth.require_visible(account)
 
     if kind not in account_links.KINDS:
@@ -8780,7 +9139,8 @@ async def account_links_edit(request: Request) -> JSONResponse:
                 closing = [a for a in account_links.accounts_for(kind, value) if _opauth.account_key(a) in allowed]
             spending = await _in_report_pool(
                 _accounts_spending_today,
-                [account] if action == "unlink" else closing,
+                # ACL-3592: nothing is read about an account outside the person's scope.
+                ([] if outside else [account]) if action == "unlink" else closing,
             )
             if spending and not confirm:
                 names = ", ".join(spending[:4]) + ("…" if len(spending) > 4 else "")
@@ -8795,18 +9155,24 @@ async def account_links_edit(request: Request) -> JSONResponse:
             if action == "unlink":
                 if not account:
                     return JSONResponse({"ok": False, "error": "Pick an account first"}, status_code=400)
-                if kind == "country":
-                    _builder_access.left_home([account], value)
-                changed = account_links.unlink(account, kind, value)
+                from src.web import user_settings
+
+                with user_settings.removing(await _hub_names([account]), kind, value):
+                    if kind == "country":
+                        _builder_access.left_home([account], value)
+                    changed = account_links.unlink(account, kind, value)
                 return JSONResponse({"ok": True, "changed": changed})
 
             # «Изменилось» — про страну, а не про освобождённые аккаунты:
             # у пустой страны их нет, и ответ «ничего не поменялось» после
             # её удаления был бы неправдой.
-            if kind == "country":
-                _builder_access.left_home(closing, value)
-            freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm(),
-                                                         only=None if allowed is None else set(closing))
+            from src.web import user_settings
+
+            with user_settings.removing(await _hub_names(closing), kind, value):
+                if kind == "country":
+                    _builder_access.left_home(closing, value)
+                freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm(),
+                                                             only=None if allowed is None else set(closing))
             out = {"ok": True, "changed": bool(removed), "freed": freed}
             if not removed:
                 out["reason"] = f"{value} is no longer on your Home, so there was nothing to remove. Reload the page."
@@ -8940,8 +9306,8 @@ async def account_map_remove(request: Request) -> JSONResponse:
     else:
         one = (data.get("account_name") or "").strip()
         wanted = [one] if one else []
-    if wanted:
-        await _opauth.require_visible(*wanted)
+    # ACL-3592: an account outside the scope leaves only the person's countries and list: its map row and stop stay.
+    outside = await _opauth.require_removable(*wanted) if wanted else set()
 
     if not wanted:
         return JSONResponse(
@@ -8951,7 +9317,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
 
     also_unlink = data.get("also_unlink") is True
     map_path = Path(get_ad_account_map_path())
-    if not map_path.is_file() and not also_unlink:
+    if not map_path.is_file() and not also_unlink and not (outside and outside.issuperset(wanted)):
         return JSONResponse({"ok": False, "error": "Account map not found"}, status_code=404)
 
     removed: list[str] = []
@@ -8968,51 +9334,58 @@ async def account_map_remove(request: Request) -> JSONResponse:
     try:
         from src.analysis_agent import account_refresh as _refresh
 
-        _removal = _refresh.removal_keys(list(dict.fromkeys(wanted)))
+        _removal = _refresh.removal_keys([name for name in dict.fromkeys(wanted) if name not in outside])
     except Exception:  # noqa: BLE001 - a key problem never blocks the removal
         _removal = {}
 
+    from src.web import user_settings
+
+    # ACL-3592: what the Hub keeps for these accounts is worked out before their map rows go.
+    leaving = [name for name in dict.fromkeys(wanted) if also_unlink or name in outside]
+    hub_names = await _hub_names(leaving) if leaving else None
+
     try:
-        if map_path.is_file():
-            with open(map_path, encoding="utf-8-sig", newline="") as f:
-                reader = _csv.DictReader(f)
-                fieldnames = reader.fieldnames or []
-                rows = list(reader)
+        with user_settings.removing(hub_names):
+            if map_path.is_file():
+                with open(map_path, encoding="utf-8-sig", newline="") as f:
+                    reader = _csv.DictReader(f)
+                    fieldnames = reader.fieldnames or []
+                    rows = list(reader)
 
-            target = {account_key(name) for name in wanted}
-            kept = [r for r in rows if account_key((r.get("account_name") or "").strip()) not in target]
-            removed = [
-                (r.get("account_name") or "").strip() for r in rows
-                if account_key((r.get("account_name") or "").strip()) in target
-            ]
-            if removed:
-                write_csv_atomic(map_path, fieldnames, kept)
+                target = {account_key(name) for name in wanted if name not in outside}
+                kept = [r for r in rows if account_key((r.get("account_name") or "").strip()) not in target]
+                removed = [
+                    (r.get("account_name") or "").strip() for r in rows
+                    if account_key((r.get("account_name") or "").strip()) in target
+                ]
+                if removed:
+                    write_csv_atomic(map_path, fieldnames, kept)
 
-        # "Remove from ACL" must not depend on a map row: country rows come
-        # from the placements, and an account can be placed with no row (a
-        # workbook-only account, one already removed in the Accounts tab, or a
-        # different letter case). Doing this independently also lets a retry
-        # finish a removal whose placement write failed after the row was gone.
-        if also_unlink:
-            from src.web import account_links
+            # "Remove from ACL" must not depend on a map row: country rows come
+            # from the placements, and an account can be placed with no row (a
+            # workbook-only account, one already removed in the Accounts tab, or a
+            # different letter case). Doing this independently also lets a retry
+            # finish a removal whose placement write failed after the row was gone.
+            if leaving:
+                from src.web import account_links
 
-            _builder_access.left_home(wanted)
+                _builder_access.left_home(leaving)
+                for name in leaving:
+                    for kind in account_links.KINDS:
+                        for place in account_links.values_for(name, kind):
+                            if account_links.unlink(name, kind, place):
+                                unlinked.append({"account": name, "kind": kind, "value": place})
+
+            # Remove means "remove from ACL": the account must also leave the
+            # Accounts list. A row that comes from the shared sheet has nothing in
+            # the map to delete, so every removed name gets the same per-machine
+            # hidden flag that /api/accounts-hidden sets. The shared sheet is
+            # never touched; saving the account again (/account-map-patch) clears
+            # the flag.
+            from src.web import hidden_accounts as _hidden
+
             for name in dict.fromkeys(wanted):
-                for kind in account_links.KINDS:
-                    for place in account_links.values_for(name, kind):
-                        if account_links.unlink(name, kind, place):
-                            unlinked.append({"account": name, "kind": kind, "value": place})
-
-        # Remove means "remove from ACL": the account must also leave the
-        # Accounts list. A row that comes from the shared sheet has nothing in
-        # the map to delete, so every removed name gets the same per-machine
-        # hidden flag that /api/accounts-hidden sets. The shared sheet is
-        # never touched; saving the account again (/account-map-patch) clears
-        # the flag.
-        from src.web import hidden_accounts as _hidden
-
-        for name in dict.fromkeys(wanted):
-            _hidden.set_hidden(name, True)
+                _hidden.set_hidden(name, True)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
@@ -9230,6 +9603,8 @@ def _teach_with_accounts(teach: dict) -> dict:
 
     jobs = []
     for item in teach.get("jobs") or []:
+        if not publish_jobs.is_mine(item["job_id"]):     # ACL-3603
+            continue
         job = publish_jobs.get_job(item["job_id"]) or {}
         jobs.append({**item, "account_label": job.get("account_label") or ""})
     return {**teach, "jobs": jobs}
@@ -10672,9 +11047,14 @@ async def publish_jobs_slots() -> JSONResponse:
     Объявлен до `/publish-jobs/{job_id}`: иначе «slots» ушло бы туда номером
     задания. Решение — по свободной памяти или по `ACL_MAX_PARALLEL_PROFILES`.
     """
+    from src.web import publish_jobs
     from src.web.publish_jobs import slots_snapshot
 
     snap = slots_snapshot()
+    theirs = {a.get("job_id") for a in snap["accounts"] if not publish_jobs.is_mine(a.get("job_id"))}
+    if theirs:      # ACL-3603: a job another person started keeps running; it is not shown
+        snap = {**snap, "accounts": [a for a in snap["accounts"] if a.get("job_id") not in theirs],
+                **{k: [j for j in snap.get(k) or [] if j.get("job_id") not in theirs] for k in ("running", "waiting")}}
     allowed = await asyncio.to_thread(_opauth.allowed_labels)
     if allowed is not None:
         # A reassigned account leaves the list even while its last job is still ending.
@@ -10797,12 +11177,16 @@ async def publish_jobs_close_kept(request: Request) -> JSONResponse:
 @app.post("/publish-jobs/{job_id}/cancel")
 async def publish_jobs_cancel(job_id: str) -> JSONResponse:
     """Stop a running publish/RPA job; Multilogin window stays open."""
+    from src.web import publish_jobs
+
     if _web_child.is_web_child():
         from src.web.publish_jobs import authorize_job
         try:
             await asyncio.to_thread(authorize_job, job_id)
         except _opauth.Denied as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    if not publish_jobs.is_mine(job_id):         # ACL-3603
+        return JSONResponse({"error": "Job not found"}, status_code=404)
     result = cancel_job(job_id)
     if not result.get("ok"):
         return JSONResponse(result, status_code=404 if result.get("error") == "Job not found" else 400)
@@ -10819,8 +11203,10 @@ async def publish_jobs_close_profile(job_id: str) -> JSONResponse:
     """
     from starlette.concurrency import run_in_threadpool
 
-    from src.web.publish_jobs import close_profile
+    from src.web.publish_jobs import close_profile, is_mine
 
+    if not is_mine(job_id):                      # ACL-3603
+        return JSONResponse({"error": "Job not found"}, status_code=404)
     if _web_child.is_web_child():
         from src.web.publish_jobs import authorize_job
 
@@ -10855,7 +11241,8 @@ async def publish_jobs_status(job_id: str) -> JSONResponse:
             else:
                 job = await asyncio.to_thread(find_job, job_id, web=True)
         else:
-            job = get_job(job_id) or find_job(job_id)
+            from src.web.publish_jobs import is_mine
+            job = (get_job(job_id) if is_mine(job_id) else None) or find_job(job_id)
     except _opauth.Denied as exc:
         return JSONResponse({"error": str(exc)}, status_code=exc.status)
     if job is None:
@@ -10879,7 +11266,9 @@ async def publish_jobs_progress(job_id: str) -> JSONResponse:
             await asyncio.to_thread(authorize_job, job_id)
         except _opauth.Denied as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
-    job = get_job(job_id)
+    from src.web.publish_jobs import is_mine
+
+    job = get_job(job_id) if is_mine(job_id) else None
     if job is None:
         return JSONResponse({"error": "Job not found."}, status_code=404)
     return JSONResponse(job_progress(job))
@@ -11022,9 +11411,16 @@ async def multilogin_token_status(instance: str = "A") -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"ok": True, "has_token": True, "alive": False,
                              "reason": f"network: {exc}", "expires_at": expires_at})
+    from src.fb_api import mlx_session
+
     if r.status_code == 401:
+        mlx_session.mark_refused(instance)  # ACL-3600: the banner and the renewal rule see it
         return JSONResponse({"ok": True, "has_token": True, "alive": False,
                              "reason": "expired", "expires_at": expires_at})
+    if r.status_code == 200:
+        mlx_session.clear_refused(instance)
+    if _web_child.is_web_child():
+        email = None  # ACL-3600: it is somebody's Multilogin login, and the connection is shared
     return JSONResponse({"ok": True, "has_token": True, "alive": r.status_code == 200,
                          "expires_at": expires_at, "email": email,
                          # ACL-1441: в каком пространстве выдан токен слота.
@@ -11040,8 +11436,9 @@ async def multilogin_token_expiry() -> JSONResponse:
     Страница рисует по этому плашку за час до срока и после него.
     """
     from src.fb_api import mlx_session
+    from src.web import mlx_renewal
 
-    slots = [mlx_session.token_expiry(inst) for inst in ("A", "B")]
+    slots = [mlx_renewal.connection_state(inst) for inst in ("A", "B")]
     return JSONResponse({"ok": True, "warn_seconds": int(mlx_session.EXPIRY_WARN_S),
                          "slots": [s for s in slots if s["has_token"]]},
                         headers={"Cache-Control": "no-store"})
@@ -11290,6 +11687,70 @@ async def multilogin_logout(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "instance": instance})
 
 
+def _hide_typed(signed, email: str, password: str) -> None:
+    """ACL-3600: Multilogin's error texts may repeat what was sent; never pass that on."""
+    import hashlib
+
+    typed = [v for v in (email, password, hashlib.md5(password.encode("utf-8")).hexdigest()) if v]
+    for field in ("error", "token_error"):
+        text = str(getattr(signed, field, "") or "")
+        for value in typed:
+            text = re.sub(re.escape(value), "***", text, flags=re.IGNORECASE)
+        setattr(signed, field, text)
+
+
+def _log_renewal(instance: str, role: str) -> None:
+    from datetime import datetime, timezone
+
+    from src.web import mlx_slots
+
+    logging.getLogger(__name__).warning(
+        "Multilogin connection %s (workspace %s) renewed on the Web by %s (%s) at %s",
+        mlx_instance_labels().get(instance, instance), mlx_slots.workspace_name(instance) or "?",
+        _web_child.web_user(), role, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
+
+def _multilogin_renewal(email, password, instance, role, sign_in, requests_module) -> JSONResponse:
+    """ACL-3600: a buyer or team lead renews the shared sign-in of one slot.
+
+    The workspace is the saved one, whatever the page sent; only the token changes. No folders,
+    profiles or workspace list in the answer.
+    """
+    from config.paths import SharedEnvRefused
+    from src.web import mlx_renewal
+
+    def refused(reason: str) -> JSONResponse:
+        return JSONResponse({"ok": False, "error": reason})
+
+    reason = mlx_renewal.why_not(instance)
+    if reason:
+        return refused(reason)
+    signed = sign_in(email, password, only_workspace=mlx_renewal.saved_workspace(instance),
+                     requests_module=requests_module)
+    _hide_typed(signed, email, password)
+    if not signed.ok:
+        return refused(signed.error)
+    if signed.other_workspace:
+        return refused(mlx_renewal.other_workspace(instance))
+    if signed.unconfirmed:
+        return refused(mlx_renewal.UNCONFIRMED)
+    token = signed.automation_token
+    if not token:
+        return refused(f"{signed.token_error} Nothing was changed.")
+    try:
+        update_machine_env({f"MULTILOGIN_AUTOMATION_TOKEN_{instance}": token},
+                           only_if=lambda now: mlx_renewal.why_not_save(instance, token, now))
+    except SharedEnvRefused as exc:
+        return refused(str(exc))
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Signed in, but failed to save machine settings: {exc}"},
+                            status_code=500)
+    _log_renewal(instance, role)
+    return JSONResponse({"ok": True, "instance": instance, "token_saved": True, "token_error": "",
+                         "workspace": os.environ.get(f"MULTILOGIN_WORKSPACE_{instance}") or "",
+                         "workspace_role": "", "workspaces": [], "folders": [], "profiles": []})
+
+
 @app.post("/multilogin-signin")
 async def multilogin_signin(request: Request) -> JSONResponse:
     """Sign in to Multilogin, return folders + profiles list.
@@ -11300,14 +11761,18 @@ async def multilogin_signin(request: Request) -> JSONResponse:
     is chosen or remembered, answers {choose_workspace: true, workspaces} and
     the page re-sends with workspace_id.
     If save_token is true, updates the token in machine-local settings.
+
+    ACL-3600: on the Web a buyer or team lead only renews, see `_multilogin_renewal`.
     """
     try:
         data = await request.json()
     except Exception:
+        data = None
+    if not isinstance(data, dict):
         return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
 
-    email = (data.get("email") or "").strip()
-    password = (data.get("password") or "").strip()
+    email = str(data.get("email") or "").strip()
+    password = str(data.get("password") or "").strip()
     save_token = bool(data.get("save_token", True))
     instance = (data.get("instance") or "A").strip().upper()
     if instance not in ("A", "B"):
@@ -11319,6 +11784,16 @@ async def multilogin_signin(request: Request) -> JSONResponse:
     import requests as _req
 
     from src.web.multilogin_auth import MLX_API, sign_in
+
+    role = _web_role(request)
+    try:
+        if role not in ("", "admin"):
+            return _multilogin_renewal(email, password, instance, role, sign_in, _req)
+    except Exception as exc:
+        # Nothing of the exception text: it could carry what was typed.
+        logging.getLogger(__name__).error("Multilogin renewal failed: %s", type(exc).__name__)
+        return JSONResponse({"ok": False, "error": "Sign-in failed. Nothing was changed - try again."},
+                            status_code=500)
 
     # Вход живёт одним местом на дешборд и мастер установки (ACL-1303):
     # мастер работает до того, как дешборд существует, а две копии одного
@@ -11371,6 +11846,8 @@ async def multilogin_signin(request: Request) -> JSONResponse:
                 },
                 status_code=500,
             )
+        if role:
+            _log_renewal(instance, role)
 
     auth_h2 = {**H, "Authorization": f"Bearer {working_token}"}
 

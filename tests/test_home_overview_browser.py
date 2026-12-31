@@ -73,8 +73,10 @@ def test_default_is_expanded_and_countries_with_active_first(open_page):
     assert not pg.errors
 
 
-def test_narrow_default_is_compact_and_explicit_choice_wins(open_page):
-    assert view(open_page(width=390)) == "compact"
+def test_narrow_default_is_the_table_and_explicit_choice_wins(open_page):
+    # ACL-3554: на телефоне та же таблица с запусками, она прокручивается вбок (утверждённый макет).
+    assert view(open_page(width=390)) == "expanded"
+    assert view(open_page(width=390, storage={"acl.aov.view": "compact"})) == "compact"
     assert view(open_page(width=390, storage={"acl.aov.view": "expanded"})) == "expanded"
     assert view(open_page(width=1280, storage={"acl.aov.view": "compact"})) == "compact"
 
@@ -228,9 +230,11 @@ def test_expanded_table_has_cpa_notes_and_campaign_cells(open_page, amap):
     amap["notes"] = {"Facebook_DQ-214": "call back on Monday"}
     pg = open_page()
     heads = pg.eval_on_selector_all('[data-aov-country="Colombia"] thead th', "els => els.map(e => e.textContent)")
-    assert heads == ["State", "Account", "Spend", "Leads", "CPL", "FTDs", "CPA", "Notes", "Take out of Colombia"]
+    # ACL-3554: колонки «My campaigns» стоят под колонками Company traffic (утверждённый макет)
+    assert heads == ["Account", "Status", "Spend", "FTDs", "CPL", "CPA", "Result", "Budget / day", "Notes",
+                     "Open, or take out of Colombia"]
     cells = pg.eval_on_selector_all('[data-aov-country="Colombia"] tr.aov-row:first-child td', "els => els.map(e => e.textContent.trim())")
-    assert "Facebook_DQ-214" in cells[1] and cells[2] == "$117" and cells[5] == "1" and cells[6] == "$117"
+    assert "Facebook_DQ-214" in cells[0] and cells[2] == "$117" and cells[3] == "1" and cells[5] == "$117"
     assert pg.inner_text('[data-note-kind=account][data-account="Facebook_DQ-214"]') == "call back on Monday"
     assert pg.get_attribute('[data-note-kind=account][data-account="Facebook_DQ-214"]', "data-note") == "call back on Monday"
     # итог страны несёт CPA тем же правилом (spend / FTD)
@@ -260,7 +264,7 @@ def test_campaign_tree_is_mounted_per_country_from_saved_data(open_page):
 def test_ftd_and_cpa_reach_row_total_and_compact(open_page):
     """Строка с FTD показывает FTD и CPA в таблице, итоге страны и плитке (Chile B95: спенд делится на FTD)."""
     pg = open_page()
-    assert pg.eval_on_selector('[data-aov-country="Colombia"] tr.tot', "e => [e.cells[4].textContent.trim(), e.cells[5].textContent.trim()]") == ["1", "$117"]
+    assert pg.eval_on_selector('[data-aov-country="Colombia"] tr.tot', "e => [e.cells[2].textContent.trim(), e.cells[4].textContent.trim()]") == ["1", "$117"]
     pg.click("[data-aov-view=compact]")
     assert pg.get_attribute('.aov-tile[data-name="Facebook_DQ-214"]', "data-cpa") == "$117"
     pg.click('.aov-tile[data-name="Facebook_DQ-214"]')

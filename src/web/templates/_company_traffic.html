@@ -1,0 +1,149 @@
+{#- ACL-3554: «Company traffic» на Home, на месте My Goals. Данные — GET /api/company-traffic, вся фильтрация и запуски
+    в «My campaigns» ниже — static/company_traffic.js. `ct_goals` — прежний редактор целей, открывается кнопкой Edit goals. -#}
+<section id="ct-root" aria-label="Company traffic">
+  <div class="ct-top">
+    <h2>Company traffic</h2>
+    <span class="ct-seg" id="ct-view" role="group" aria-label="View of company traffic" hidden>
+      <button type="button" data-ct-view="list" data-f="view:list" aria-pressed="true">List</button>
+      <button type="button" data-ct-view="board" data-f="view:board" aria-pressed="false">Board</button>
+    </span>
+    <span class="ct-filters" id="ct-filters"></span>
+    <button type="button" class="ct-btn" id="ct-edit-goals" aria-controls="ct-goals" aria-expanded="false">Edit goals</button>
+  </div>
+  <div id="ct-goals" hidden>{{ ct_goals }}</div>
+  <div id="ct-body"><p class="ct-note" role="status">Loading company traffic…</p></div>
+</section>
+<style>
+/* Tile and result colours as on the approved prototype; --ct-*k is text on its own background and on the surface. */
+#ct-root, #aov { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
+  --ct-n: #e6eaef; --ct-nk: #4d5765; --ct-soft: #3d4654; }
+:root[data-theme="dark"] :is(#ct-root, #aov) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
+  --ct-n: #2c333e; --ct-nk: #b9c2cf; --ct-soft: #d3d9e2; }
+#ct-root { margin-bottom: 8px; font-variant-numeric: tabular-nums lining-nums; }
+#ct-root [hidden] { display: none !important; }
+#ct-root button, #ct-root input { font: inherit; color: inherit; }
+#ct-root button { cursor: pointer; background: var(--adopy-surface); border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 6px 12px; min-height: 34px; }
+#ct-root button:disabled { opacity: .55; cursor: default; }
+#ct-root :is(button, input, [tabindex]):focus-visible, #aov .ct-toggle:focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: var(--adopy-focus-offset); }
+.ct-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.ct-top h2 { font-size: 18px; margin: 0; }
+.ct-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }
+.ct-seg { display: inline-flex; }
+#ct-root .ct-seg button { border-radius: 0; margin-left: -1px; }
+#ct-root .ct-seg button:first-child { border-radius: var(--adopy-radius-sm) 0 0 var(--adopy-radius-sm); margin-left: 0; }
+#ct-root .ct-seg button:last-child { border-radius: 0 var(--adopy-radius-sm) var(--adopy-radius-sm) 0; }
+#ct-root .ct-seg button[aria-pressed="true"], #ct-root .ct-dd > button.ct-chosen { background: var(--adopy-selected-bg); border-color: var(--adopy-primary); color: var(--adopy-selected-text); position: relative; font-weight: 600; }
+.ct-dd { position: relative; }
+#ct-root .ct-dd > button { max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct-dd > button::after { content: '▾'; margin-left: 8px; font-size: 12px; }
+.ct-pop { display: block; position: absolute; top: calc(100% + 5px); right: 0; z-index: var(--adopy-z-popover, 20); background: var(--adopy-surface-raised); border: 1px solid var(--adopy-border-strong); border-radius: 8px; box-shadow: var(--adopy-shadow-popover); min-width: 215px; max-width: min(320px, 90vw); max-height: 380px; overflow: auto; padding: 6px 0; }
+.ct-pop label { display: flex; gap: 9px; padding: 8px 14px; cursor: pointer; overflow-wrap: anywhere; }
+.ct-pop label:hover { background: var(--adopy-surface-hover); }
+.ct-pop label:first-child { border-bottom: 1px solid var(--adopy-border); }
+.ct-note { margin: 0 0 10px; color: var(--adopy-text-muted); }
+.ct-note.ct-bad { color: var(--adopy-danger); }
+[data-tone="g"] { --b: var(--ct-g); --k: var(--ct-gk); } [data-tone="y"] { --b: var(--ct-y); --k: var(--ct-yk); }
+[data-tone="r"] { --b: var(--ct-r); --k: var(--ct-rk); } [data-tone="e"] { --b: var(--adopy-surface); --k: var(--ct-nk); }
+[data-tone="n"] { --b: var(--ct-n); --k: var(--ct-nk); }
+.ct-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-bottom: 14px; }
+#ct-root .ct-tile { display: flex; flex-direction: column; text-align: left; padding: 9px 12px; border-radius: 8px; border-color: transparent; background: var(--b); min-width: 0; }
+#ct-root .ct-tile[data-tone="e"] { border-color: var(--adopy-border-strong); }
+#ct-root .ct-tile[data-tone="n"] { color: var(--ct-nk); }
+#ct-root .ct-tile[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
+.ct-tile b { font-size: 18px; font-weight: 600; margin: 1px 0; }
+.ct-name { display: flex; gap: 6px; align-items: center; font-weight: 600; max-width: 100%; }
+.ct-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ct-sub { font-size: 12.5px; color: var(--ct-soft); }
+.ct-tile[data-tone="n"] .ct-sub { color: var(--ct-nk); }
+.ct-nums { display: none; }
+.ct-me { background: var(--adopy-primary); color: var(--adopy-on-primary); border-radius: 9px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
+.ct-up, .ct-down, .ct-warn { font-weight: 600; font-size: 13px; } .ct-up { color: var(--ct-gk); margin-right: 10px; } .ct-down { color: var(--ct-rk); margin-right: 6px; } .ct-warn { color: var(--ct-yk); white-space: nowrap; }
+.ct-tile :is(.ct-up, .ct-down, .ct-warn) { font-size: 12.5px; margin-right: 2px; white-space: nowrap; }
+.ct-chk { display: inline-block; background: var(--ct-y); color: var(--ct-yk); border-radius: var(--adopy-radius-sm); padding: 2px 8px; font-weight: 600; font-size: 12.5px; }
+.ct-muted { color: var(--adopy-text-muted); font-size: 13px; font-weight: 400; }
+.ct-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+#ct-root .ct-act { font-weight: 600; }
+#ct-root .ct-act.raise { background: var(--adopy-success); border-color: var(--adopy-success); color: var(--adopy-surface); }
+#ct-root .ct-act.stop { background: var(--adopy-danger); border-color: var(--adopy-danger); color: var(--adopy-surface); }
+#ct-root .ct-act.check { background: var(--ct-y); border-color: transparent; color: var(--ct-yk); }
+#ct-root .ct-act[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--adopy-surface), 0 0 0 4px var(--adopy-primary); }
+.ct-card { background: var(--adopy-surface); border: 1px solid var(--adopy-border); border-radius: 8px; overflow: hidden; }
+/* contain: a long table is not laid out and painted again when something else on the page moves (the Builder). */
+.ct-scroll { overflow-x: auto; contain: layout paint; container-type: inline-size; }
+/* Every column has some room to spare. The three buttons of an own campaign stand in one line; in a narrow table they
+   take two, so that names and numbers fit. */
+.ct-table col:nth-child(1) { width: 18.9%; } .ct-table col:nth-child(2) { width: 9%; } .ct-table col:nth-child(3) { width: 7.4%; } .ct-table col:nth-child(4) { width: 4.9%; }
+.ct-table col:nth-child(5) { width: 4.9%; } .ct-table col:nth-child(6) { width: 5%; } .ct-table col:nth-child(7) { width: 5%; } .ct-table col:nth-child(8) { width: 5.5%; }
+.ct-table col:nth-child(9) { width: 7.9%; } .ct-table col:nth-child(10) { width: 5.5%; } .ct-table col:nth-child(11) { width: 5.4%; } .ct-table col:nth-child(12) { width: 20.6%; }
+@container (max-width: 1100px) {
+  .ct-table col:nth-child(1) { width: 20.3%; } .ct-table col:nth-child(2) { width: 9.7%; } .ct-table col:nth-child(3) { width: 8%; } .ct-table col:nth-child(4) { width: 5.3%; }
+  .ct-table col:nth-child(5) { width: 5.3%; } .ct-table col:nth-child(6) { width: 5.4%; } .ct-table col:nth-child(7) { width: 5.4%; } .ct-table col:nth-child(8) { width: 5.9%; }
+  .ct-table col:nth-child(9) { width: 8.4%; } .ct-table col:nth-child(10) { width: 6%; } .ct-table col:nth-child(11) { width: 5.7%; } .ct-table col:nth-child(12) { width: 14.6%; }
+}
+.ct-none { padding: 14px; color: var(--adopy-text-muted); }
+/* The columns are sized for Segoe UI. A wider font (Linux, Mac, one's own) is drawn smaller until its digits are as wide. */
+.ct-table, #aov .ct-actions { font-size-adjust: ch-width 0.539; }
+.ct-table { width: 100%; min-width: 1040px; table-layout: fixed; border-collapse: collapse; margin: 0; font-size: var(--adopy-text-table); }
+.ct-table th, .ct-table td { padding: 8px 6px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; border-top: 1px solid var(--adopy-border); }
+.ct-table th { font-weight: 400; color: var(--adopy-text-muted); font-size: 13px; background: var(--adopy-surface-subtle); border-top: 0; text-transform: none; letter-spacing: normal; white-space: normal; }
+.ct-table .ct-l { text-align: left; }
+/* An amount is never cut: seven digits of dollars fit on one line, "EUR 1,400" and longer ones go on to a second line. */
+.ct-table td:nth-child(n+3):nth-child(-n+11) { white-space: normal; overflow-wrap: anywhere; }
+.ct-group td { font-weight: 600; background: var(--adopy-surface-subtle); }
+.ct-total td { font-weight: 600; background: var(--adopy-surface-subtle); }
+.ct-table .ct-in { padding-left: 28px; }
+.ct-table .ct-mine td { background: var(--adopy-selected-bg); } .ct-table .ct-mine td:first-child { box-shadow: inset 4px 0 var(--adopy-primary); }
+#ct-root .ct-x, #aov .ct-x { border: 0; background: none; padding: 2px 0; min-height: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+.ct-flag { width: 19px; height: 14px; object-fit: cover; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
+/* ACL-3596: country, account, campaign. A long account name is cut; its full text is the title and the button's name. */
+.ct-acct td { background: color-mix(in srgb, var(--adopy-surface-subtle) 55%, var(--adopy-surface)); }
+#ct-root .ct-acct .ct-x { display: flex; align-items: baseline; gap: 6px; max-width: 100%; text-align: left; outline-offset: -2px; }
+.ct-stopped { flex: none; color: var(--adopy-text-muted); font-size: 12px; font-weight: 400; }
+/* An account of stopped campaigns has no arrow: its name stands under the names of the others. */
+.ct-still { display: flex; align-items: baseline; gap: 6px; font-weight: 600; padding-left: 16px; outline-offset: -2px; }
+.ct-group .ct-stopped { margin-left: 2px; }
+.ct-acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* An account name stands further in than the country name (which follows its arrow and flag), campaigns further still. */
+.ct-table .ct-acct .ct-in { padding-left: 52px; }
+.ct-table .ct-row .ct-in, .ct-table .ct-deep .ct-in { padding-left: 74px; }
+.ct-table .ct-deep .ct-more { margin-left: 0; }
+.ct-res { color: var(--k); font-weight: 600; }
+#aov .ct-actions:not(:empty) { justify-content: flex-end; }
+.ct-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
+.ct-actions:empty { display: none; }
+/* "Check CPL" stands before the buttons; where both do not fit, the buttons go under it. */
+.ct-table td.ct-last { white-space: normal; }
+.ct-chk + .ct-actions { display: inline-flex; vertical-align: middle; margin-left: 4px; }
+.ct-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.ct-col h3 { display: flex; justify-content: space-between; margin: 0; padding: 11px 14px; font-size: 14px; background: var(--adopy-surface-subtle); border-bottom: 1px solid var(--adopy-border); }
+.ct-col ul { list-style: none; margin: 0; padding: 0; }
+.ct-item { padding: 11px 14px; border-top: 1px solid var(--adopy-border); overflow-wrap: anywhere; }
+.ct-item:first-child { border-top: 0; }
+.ct-item.ct-mine { box-shadow: inset 4px 0 var(--adopy-primary); }
+.ct-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .ct-line + .ct-line { margin-top: 7px; }
+.ct-line .ct-actions { margin-left: auto; }
+#ct-root .ct-more { margin: 10px 14px; }
+.ct-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* A phone has room for one column: the numbers move under the name, nothing is off to the side. */
+@media (max-width: 600px) {
+  .ct-table, .ct-table tbody { display: block; min-width: 0; width: 100%; }
+  .ct-table colgroup, .ct-table thead { display: none; }
+  .ct-table tr { display: block; border-top: 1px solid var(--adopy-border); }
+  .ct-table tr:first-child { border-top: 0; }
+  .ct-table td { display: none; }
+  .ct-table td:first-child { display: block; white-space: normal; overflow-wrap: anywhere; border-top: 0; }
+  .ct-table td:last-child:has(.ct-actions:not(:empty)) { display: block; border-top: 0; padding-top: 0; background: inherit; }
+  .ct-nums { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; margin-top: 3px; font-weight: 400; font-size: 13px; }
+}
+@media (max-width: 1200px) { .ct-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .ct-board { grid-template-columns: minmax(0, 1fr); } .ct-tiles { grid-template-columns: 1fr 1fr; } .ct-filters { margin-left: 0; position: relative; width: 100%; } .ct-dd { position: static; } .ct-pop { right: auto; left: 0; } }
+/* The Builder covers this block, it never squeezes it: the width stays the one it has with the Builder closed. */
+@media (min-width: 1101px) {
+  body.cbd-open:not(.cbd-overlay) #ct-root { width: calc(100% + var(--cbd-w)); }
+  body.cbd-open.cbd-overlay #ct-root { width: calc(100% - var(--cbd-handle-w)); }
+}
+/* Narrower, the open Builder lies on top and only the room kept for its closed tab comes back. */
+@media (max-width: 1100px) { body.cbd-open #ct-root { width: calc(100% - var(--cbd-handle-w)); } }
+</style>
+<script src="/static/company_traffic.js" defer></script>
+<script src="/static/home_actions.js" defer></script>

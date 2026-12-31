@@ -210,7 +210,7 @@ def test_without_accounts_one_message_and_the_whole_menu(page_of):
     page = page_of("buyer", no_accounts=True, countries=[], available=[], all_accounts=[])
     expect(page.locator("#amap-no-accounts")).to_be_visible()
     expect(page.locator("#workbook-period-notice")).to_have_count(0)
-    expect(page.locator("#shared-goals")).to_have_count(0)
+    expect(page.locator("#shared-goals")).to_be_hidden()      # ACL-3554: the editor waits behind Edit goals
     for view in ("home", "targets", "ad-texts", "accounts", "forms"):
         expect(page.locator(f'.sidebar-link[data-view="{view}"]')).to_be_visible()
     page.get_by_role("button", name="Add account", exact=True).click()

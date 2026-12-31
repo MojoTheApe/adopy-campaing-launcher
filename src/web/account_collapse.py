@@ -179,9 +179,9 @@ def _same_label(a, b) -> bool:
 
 
 def _config_dir() -> Path:
-    from config.paths import get_local_config_dir
+    from config.paths import get_local_config_dir, person_dir
 
-    return Path(get_local_config_dir())
+    return Path(person_dir(get_local_config_dir()))
 
 
 def read_map(path: Path) -> tuple[list[str], list[dict]] | None:

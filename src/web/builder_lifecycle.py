@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from config.paths import _atomic_write, get_local_config_dir, machine_file_lock, person_dir
 from src.web import builder_drafts as drafts
 
 _lock = threading.RLock()
@@ -158,7 +158,7 @@ def check_publication(form, account: str, country: str) -> None:
         with drafts.for_buyer(buyer):
             registries.append(_read(_path()))
     else:
-        directory = Path(get_local_config_dir())
+        directory = Path(person_dir(get_local_config_dir()))
         for path in directory.glob("builder_lifecycle*.json"):
             registries.append(_read(path))
     archived = set()
