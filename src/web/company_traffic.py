@@ -38,6 +38,7 @@ FAILED = "Company traffic could not be read. Try again in a minute."
 
 _ROLES = ("buyer", "team_lead", "admin")
 _FULL_NAMES = {link_country_key(name): name.title() for name in COUNTRY_INFO}    # as benchmarks spell them
+_CODE_NAMES = {code: name.title() for name, code in reversed(COUNTRY_CODES.items())}   # the first name of a code wins
 _GCC = frozenset(link_country_key(name) for name, (_code, market) in COUNTRY_INFO.items() if market == "GCC")
 _LATAM = LATAM | {"BR"}    # form_locale.LATAM is the Spanish-speaking set
 _SUMS = {"$ Spend": "spend", "# Leads": "leads", "# FTDs": "ftds", "$ Net": "net"}
@@ -181,6 +182,16 @@ def build(df, goals: Optional[list[dict]], mapped: Iterable[str], viewer: str) -
 
 # -- teams and own budgets (ACL-3554) -----------------------------------------
 
+def _add_buyer(answer: dict, known: set, key: str, name: str) -> None:
+    """A buyer the statistics do not know still gets a buyer row, so that filters can apply."""
+    if key in known:
+        return
+    known.add(key)
+    nothing = 0 if answer["stats_available"] else None
+    answer["buyers"].append({"key": key, "name": name, "me": False,
+                             "spend": nothing, "leads": nothing, "ftds": nothing})
+
+
 def join_teams(answer: dict, teams: dict) -> None:
     """Add ``teams`` to the answer: ids, names and who is in them, by buyer key.
 
@@ -189,17 +200,84 @@ def join_teams(answer: dict, teams: dict) -> None:
     """
     members: dict[str, list[str]] = {}
     known = {b["key"] for b in answer["buyers"]}
-    nothing = 0 if answer["stats_available"] else None
     for person in teams["buyers"] if teams.get("available") else []:
         key = person["name"].casefold()
         members[key] = sorted(set(members.get(key, []) + list(person["team_ids"])))
-        if key not in known:
-            known.add(key)
-            answer["buyers"].append({"key": key, "name": person["name"], "me": False,
-                                     "spend": nothing, "leads": nothing, "ftds": nothing})
+        _add_buyer(answer, known, key, person["name"])
     answer["teams"] = {"available": bool(teams.get("available")),
                        "items": [{"id": t["id"], "name": t["name"]} for t in teams.get("teams") or []],
                        "members": members}
+
+
+# -- accounts without spend (ACL-3633) ----------------------------------------
+
+def _name_parts(account: str) -> tuple[str, str]:
+    """(the key of the account's own name, what stands after that name)."""
+    from src.analysis_agent import account_names
+
+    words = account.split()
+    return account_names.account_key(account), " ".join(words[1:]).casefold()
+
+
+def _has_row(account: str, seen: dict[str, set[str]]) -> bool:
+    """One own name by the project's rules, and the same words after it or none on one side:
+    "Elf191" is "Elf191 SA", but "Elf191 PE" is not."""
+    key, tail = _name_parts(account)
+    tails = seen.get(key)
+    return bool(tails) and (not tail or tail in tails or "" in tails)
+
+
+def _other_names(entries: list[dict], mapped_names: Iterable[str], seen: dict) -> dict[str, list[dict]]:
+    """Traffic that belongs to a buyer the mapping does not know, under the name the statistics use.
+
+    Such a buyer has only a Hub name, and the statistics can write another one. The account itself tells:
+    its traffic under a name of nobody known is this buyer's, when no other unknown buyer has the account.
+    Names are never compared by likeness.
+    """
+    taken = set(mapped_names) | {e["buyer"].casefold() for e in entries}
+    nobody = [accounts for name, accounts in seen.items() if name not in taken]
+    unknown = [(e["buyer"].casefold(), e["account"]) for e in entries
+               if not e.get("mapped", True) and e["buyer"].casefold() not in seen]
+    holders: dict[str, set[str]] = {}
+    for buyer, account in unknown:
+        holders.setdefault(_name_parts(account)[0], set()).add(buyer)
+    return {account: nobody for account, buyers in holders.items() if len(buyers) == 1}
+
+
+def add_accounts_without_spend(answer: dict, hub: dict, viewer: str) -> None:
+    """Add ``accounts_without_spend``: the buyers' accounts that have no traffic in the period.
+
+    Once per buyer: traffic of one buyer does not hide the account of another who has it too.
+    """
+    me = (viewer or "").strip().casefold()
+    seen: dict[str, dict[str, set[str]]] = {}
+    for row in answer["rows"]:
+        if not any(row.get(k) for k in ("spend", "leads", "ftds", "net")):
+            continue      # a row of zeros is not shown as traffic, so its account belongs here
+        key, tail = _name_parts(row["account"])
+        seen.setdefault(row["buyer"], {}).setdefault(key, set()).add(tail)
+    spelled = {link_country_key(c["name"]): c["name"] for c in answer["countries"]}
+    known = {b["key"] for b in answer["buyers"]}
+    items: dict[tuple[str, str, str], dict] = {}
+    entries = hub.get("accounts") or []
+    others = _other_names(entries, hub.get("mapped_names") or [], seen)
+    for entry in entries:
+        buyer, account = entry["buyer"].casefold(), entry["account"]
+        own = [seen.get(buyer, {})]
+        if not entry.get("mapped", True) and buyer not in seen:
+            own += others.get(_name_parts(account)[0], [])
+        if any(_has_row(account, names) for names in own):
+            continue
+        stored = entry["country"]
+        key = link_country_key(stored)
+        country = spelled.get(key) or _FULL_NAMES.get(key) or _CODE_NAMES.get(key) or stored
+        code, market = market_of(country)
+        _add_buyer(answer, known, buyer, entry["buyer"])
+        items.setdefault((country.casefold(), buyer, account.casefold()), {
+            "country": country, "code": code, "market": market, "buyer": buyer, "account": account,
+            "mine": buyer == me})
+    answer["accounts_without_spend"] = {"available": bool(hub.get("available")),
+                                        "items": [item for _key, item in sorted(items.items())]}
 
 
 def add_own_budgets(rows: list[dict]) -> None:
@@ -393,6 +471,7 @@ def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, d
         answer = build(_filter_by_period(df, date_from, date_to), _viewer_goals(viewer),
                        cm_map.load_cm_map().values(), viewer)
         join_teams(answer, company_teams.read())
+        add_accounts_without_spend(answer, company_teams.read_accounts(), viewer)
         add_own_budgets(answer["rows"])
         return 200, {"period": {"from": date_from, "to": date_to},
                      "stats_time": cache.cache_built_at() if df is not None else None, **answer}
