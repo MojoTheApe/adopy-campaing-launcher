@@ -26,9 +26,9 @@ _RENDER_CM: ContextVar[str | None] = ContextVar("acl_render_cm", default=None)
 
 
 def _path() -> Path:
-    from config.paths import get_local_config_dir
+    from config.paths import get_local_config_dir, person_dir
 
-    return Path(get_local_config_dir()) / _FILE
+    return Path(person_dir(get_local_config_dir())) / _FILE
 
 
 def default_cm() -> str:
