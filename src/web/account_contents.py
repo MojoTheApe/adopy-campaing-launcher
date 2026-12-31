@@ -4,7 +4,7 @@ The numbers are the statistics rows the feed sums for this buyer and account (``
 also split by ad title, so every level adds up to the account. The viewer's own account is joined with the campaign
 list saved earlier; for another buyer only campaign names are taken from the Hub build history, chosen by the rules of
 Home's Duplicate. A name that is not certain is not given: the ad set goes to the campaign without a name. ``names`` says
-"incomplete" when the Hub cut its list: only names the statistics prove by campaign id are given then.
+"incomplete" when a part of the Hub's list was not loaded: only names the statistics prove by campaign id are given then.
 ``unsure`` marks an own saved item that can have more traffic than it shows; with no traffic of its own its numbers are
 None, not 0. Traffic without an ad set or ad name stays in the unknown item and makes no other item ``unsure``.
 Only saved data is read: nothing goes to Meta, no profile is opened and nothing is written.
@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import date
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from src.analysis_agent import account_names, bi_compare, campaign_inventory as ci, metric_columns
 from src.analysis_agent import best_builds as bb
@@ -37,6 +37,8 @@ _GONE = ("DELETED", "ARCHIVED")
 HISTORY_S = 60.0            # accounts of a country are opened one after another; its history can be megabytes
 HISTORY_FAILED_S = 5.0
 HISTORY_KEPT = 4
+HISTORY_PARTS = 10          # the Hub gives a large history in parts (ACL-3653); no more parts and no new one after
+HISTORY_PARTS_S = 20.0      # this time: what was read is shown, and the answer says that the rest is not loaded
 _history_lock = threading.Lock()        # of the dictionary only
 _history: dict[str, tuple[float, Any]] = {}     # session and path -> (until, answer or None = not read), the oldest first
 _reading = [threading.Lock() for _ in range(16)]        # one answer is asked once; other countries do not wait for it
@@ -296,6 +298,28 @@ def forget() -> None:
         _history.clear()
 
 
+def _in_parts(path: str, key: str) -> tuple[dict, bool]:
+    """(the Hub answer with the lists of all its parts, whether a part failed). ``path`` ends with an empty ``cursor``;
+    a Hub that does not know it gives one part. ``truncated`` stays true when a part is missing."""
+    until = time.monotonic() + HISTORY_PARTS_S
+    data = dict(ha._hub(path, key))  # noqa: SLF001
+    place = data.pop("next", None)
+    for _ in range(HISTORY_PARTS - 1):
+        if not place or time.monotonic() >= until:
+            break
+        try:
+            part = ha._hub(path + quote(str(place), safe=""), key)  # noqa: SLF001
+        except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
+            log.warning("Account contents: a part of the build history did not answer (%s)", type(exc).__name__)
+            return {**data, "truncated": True}, True
+        for name in ("records", "specs"):
+            data[name] = [*(data.get(name) or []), *(part.get(name) or [])]
+        data["truncated"], place = part.get("truncated"), part.get("next")
+    if place:
+        log.warning("Account contents: the build history is longer than what is read at once")
+    return data, False
+
+
 def _country_history(path: str, key: str) -> dict:
     """The Hub answer, kept for a minute. Requests of one country wait for each other, so opening all accounts asks once."""
     kept = hashlib.sha256(f"{key}\n{path}".encode("utf-8")).hexdigest()
@@ -303,8 +327,9 @@ def _country_history(path: str, key: str) -> dict:
         with _history_lock:
             until, data = _history.get(kept, (0.0, None))
         if time.monotonic() >= until:
+            cut = False
             try:
-                data = ha._hub(path, key)  # noqa: SLF001
+                data, cut = _in_parts(path, key)
             except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
                 log.warning("Account contents: the build history did not answer (%s)", type(exc).__name__)
                 data = None
@@ -312,7 +337,7 @@ def _country_history(path: str, key: str) -> dict:
             with _history_lock:
                 for old in [k for k, (end, _data) in _history.items() if k == kept or end <= now]:
                     del _history[old]
-                _history[kept] = (now + (HISTORY_S if data is not None else HISTORY_FAILED_S), data)
+                _history[kept] = (now + (HISTORY_S if data is not None and not cut else HISTORY_FAILED_S), data)
                 while len(_history) > HISTORY_KEPT:
                     del _history[next(iter(_history))]
     if data is None:
@@ -338,7 +363,7 @@ def _history_names(df, account: str, places: dict[str, set[str]]) -> tuple[dict[
     for code, country in {link_country_key(c): c.strip() for found in places.values() for c in sorted(found)}.items():
         data = _country_history("/v1/build-history?" + urlencode(
             [("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
-            + [("from", "2024-01-01"), ("to", "2099-12-31")]), key)
+            + [("from", "2024-01-01"), ("to", "2099-12-31"), ("cursor", "")]), key)
         launches = page._launches(data, local, email, code)  # noqa: SLF001
         # Only rows that can decide: of this account, or with the id of one of these campaigns.
         keep = of_account if ids is None else of_account | df[ids].astype(str).isin({x.campaign_id for x in launches})
