@@ -1,4 +1,4 @@
-"""ACL-3553: traffic of the whole company for Home, one row per launch, with raise/stop advice.
+"""ACL-3553: traffic of the whole company for Home, one row per launch, with raise/stop/check advice.
 
 Reads only what the dashboard already has in memory: the statistics of all mapped buyers
 (``cache.loaded_statistics``), the viewer's CPA goals and the country benchmarks. Nothing goes to Meta.
@@ -25,8 +25,8 @@ from src.web.goals import COUNTRY_INFO
 
 log = logging.getLogger(__name__)
 
-# Advice limits (GitHub issue 2553).
-TOO_EARLY_SPEND_IN_GOALS = 2    # spend below this many goal CPAs: too early to judge
+# Advice limits (GitHub issues 2553 and 2626; the CPL limit of a country is in config/benchmarks.json).
+MIN_SPEND_IN_GOALS = 2          # spend below this many goal CPAs: neither raise nor stop
 STOP_ABOVE_GOAL_PCT = 30        # CPA more than this far above the goal: stop
 RAISE_MIN_FTDS = 3              # CPA at or below the goal with at least this many FTDs: raise
 
@@ -38,6 +38,7 @@ FAILED = "Company traffic could not be read. Try again in a minute."
 
 _ROLES = ("buyer", "team_lead", "admin")
 _FULL_NAMES = {link_country_key(name): name.title() for name in COUNTRY_INFO}    # as benchmarks spell them
+_CODE_NAMES = {code: name.title() for name, code in reversed(COUNTRY_CODES.items())}   # the first name of a code wins
 _GCC = frozenset(link_country_key(name) for name, (_code, market) in COUNTRY_INFO.items() if market == "GCC")
 _LATAM = LATAM | {"BR"}    # form_locale.LATAM is the Spanish-speaking set
 _SUMS = {"$ Spend": "spend", "# Leads": "leads", "# FTDs": "ftds", "$ Net": "net"}
@@ -46,16 +47,17 @@ _EMPTY_TOTALS = {"spend": None, "leads": None, "ftds": None, "cpl": None, "cpa":
 
 # -- pure functions -----------------------------------------------------------
 
-def advice(spend: float, ftds: int, goal: float) -> str:
-    """"too_early", "stop", "raise" or "keep". Compares money to the cent, without dividing."""
+def advice(spend: float, leads: int, ftds: int, goal: Optional[float], max_cpl: Optional[float]) -> Optional[str]:
+    """"stop", "raise", "check" (CPL above the country's limit) or None. Compares money to the cent, without dividing."""
     spend = round(float(spend), 2)
-    if spend < TOO_EARLY_SPEND_IN_GOALS * goal:
-        return "too_early"
-    if ftds <= 0 or spend * 100 > goal * (100 + STOP_ABOVE_GOAL_PCT) * ftds:
-        return "stop"
-    if ftds >= RAISE_MIN_FTDS and spend <= round(goal * ftds, 2):
-        return "raise"
-    return "keep"
+    if goal is not None and spend >= MIN_SPEND_IN_GOALS * goal:
+        if ftds <= 0 or spend * 100 > goal * (100 + STOP_ABOVE_GOAL_PCT) * ftds:
+            return "stop"
+        if ftds >= RAISE_MIN_FTDS and spend <= round(goal * ftds, 2):
+            return "raise"
+    if max_cpl is not None and leads > 0 and spend > round(max_cpl * leads, 2):
+        return "check"
+    return None
 
 
 def market_of(country: str) -> tuple[str, str]:
@@ -73,11 +75,17 @@ def goal_for(country: str, goals: Optional[Iterable[dict]]) -> tuple[Optional[fl
     for goal in goals:
         if link_country_key(goal.get("country")) == key and (goal.get("cpa") or 0) > 0:
             return float(goal["cpa"]), "mine"
-    for name in (country, _FULL_NAMES.get(key, "")):
-        cap = get_benchmark(name).get("max_cpa")
+    cap = _limit(country, "max_cpa")
+    return (cap, "benchmark") if cap else (None, None)
+
+
+def _limit(country: str, field: str) -> Optional[float]:
+    """A limit of the country in the benchmarks file, by its name or its full spelling."""
+    for name in (country, _FULL_NAMES.get(link_country_key(country), "")):
+        cap = get_benchmark(name).get(field)
         if cap and float(cap) > 0:
-            return float(cap), "benchmark"
-    return None, None
+            return float(cap)
+    return None
 
 
 def _launches(df, by_ad: bool = False):
@@ -135,19 +143,22 @@ def build(df, goals: Optional[list[dict]], mapped: Iterable[str], viewer: str) -
             code, market = market_of(country)
             goal, source = goal_for(country, goals)
             countries[country] = {"name": country, "code": code, "market": market,
-                                  "goal": goal, "goal_source": source}
-        goal = countries[country]["goal"]
+                                  "goal": goal, "goal_source": source, "max_cpl": _limit(country, "max_cpl")}
+        goal, max_cpl = countries[country]["goal"], countries[country]["max_cpl"]
         spend, leads, ftds = float(item["spend"]), int(round(item["leads"])), int(round(item["ftds"]))
         ratios = metric_columns.ratios(spend, leads, ftds)
         cpl, cpa = (ratios[k] if spend > 0 else None for k in ("cpl", "cpa"))
         matched = item["adset"].casefold() not in ("", UNKNOWN.casefold())
-        judged = matched and goal is not None and item["currency"] == bi_compare.DEFAULT_SOURCE_CURRENCY
+        comparable = matched and item["currency"] == bi_compare.DEFAULT_SOURCE_CURRENCY
+        judged = comparable and goal is not None
         names.setdefault(item["buyer"], item["name"])
         rows.append({
             "country": country, "buyer": item["buyer"], "account": item["account"], "adset": item["adset"],
             "currency": item["currency"], "spend": spend, "leads": leads, "ftds": ftds, "cpl": cpl, "cpa": cpa,
             "net": float(item["net"]),
-            "advice": advice(spend, ftds, goal) if judged else None,
+            "advice": advice(spend, leads, ftds, goal, max_cpl) if comparable else None,
+            # Compared with the CPA goal, and below the spend that raise and stop need: card colour and My campaigns.
+            "judged": judged, "early": judged and round(spend, 2) < MIN_SPEND_IN_GOALS * goal,
             "vs_goal_pct": round((cpa - goal) * 100 / goal, 1) if judged and cpa is not None else None,
             "mine": item["buyer"] == me, "matched": matched,
         })
@@ -183,6 +194,16 @@ def build(df, goals: Optional[list[dict]], mapped: Iterable[str], viewer: str) -
 
 # -- teams and own budgets (ACL-3554) -----------------------------------------
 
+def _add_buyer(answer: dict, known: set, key: str, name: str) -> None:
+    """A buyer the statistics do not know still gets a buyer row, so that filters can apply."""
+    if key in known:
+        return
+    known.add(key)
+    nothing = 0 if answer["stats_available"] else None
+    answer["buyers"].append({"key": key, "name": name, "me": False,
+                             "spend": nothing, "leads": nothing, "ftds": nothing})
+
+
 def join_teams(answer: dict, teams: dict) -> None:
     """Add ``teams`` to the answer: ids, names and who is in them, by buyer key.
 
@@ -191,17 +212,84 @@ def join_teams(answer: dict, teams: dict) -> None:
     """
     members: dict[str, list[str]] = {}
     known = {b["key"] for b in answer["buyers"]}
-    nothing = 0 if answer["stats_available"] else None
     for person in teams["buyers"] if teams.get("available") else []:
         key = person["name"].casefold()
         members[key] = sorted(set(members.get(key, []) + list(person["team_ids"])))
-        if key not in known:
-            known.add(key)
-            answer["buyers"].append({"key": key, "name": person["name"], "me": False,
-                                     "spend": nothing, "leads": nothing, "ftds": nothing})
+        _add_buyer(answer, known, key, person["name"])
     answer["teams"] = {"available": bool(teams.get("available")),
                        "items": [{"id": t["id"], "name": t["name"]} for t in teams.get("teams") or []],
                        "members": members}
+
+
+# -- accounts without spend (ACL-3633) ----------------------------------------
+
+def _name_parts(account: str) -> tuple[str, str]:
+    """(the key of the account's own name, what stands after that name)."""
+    from src.analysis_agent import account_names
+
+    words = account.split()
+    return account_names.account_key(account), " ".join(words[1:]).casefold()
+
+
+def _has_row(account: str, seen: dict[str, set[str]]) -> bool:
+    """One own name by the project's rules, and the same words after it or none on one side:
+    "Elf191" is "Elf191 SA", but "Elf191 PE" is not."""
+    key, tail = _name_parts(account)
+    tails = seen.get(key)
+    return bool(tails) and (not tail or tail in tails or "" in tails)
+
+
+def _other_names(entries: list[dict], mapped_names: Iterable[str], seen: dict) -> dict[str, list[dict]]:
+    """Traffic that belongs to a buyer the mapping does not know, under the name the statistics use.
+
+    Such a buyer has only a Hub name, and the statistics can write another one. The account itself tells:
+    its traffic under a name of nobody known is this buyer's, when no other unknown buyer has the account.
+    Names are never compared by likeness.
+    """
+    taken = set(mapped_names) | {e["buyer"].casefold() for e in entries}
+    nobody = [accounts for name, accounts in seen.items() if name not in taken]
+    unknown = [(e["buyer"].casefold(), e["account"]) for e in entries
+               if not e.get("mapped", True) and e["buyer"].casefold() not in seen]
+    holders: dict[str, set[str]] = {}
+    for buyer, account in unknown:
+        holders.setdefault(_name_parts(account)[0], set()).add(buyer)
+    return {account: nobody for account, buyers in holders.items() if len(buyers) == 1}
+
+
+def add_accounts_without_spend(answer: dict, hub: dict, viewer: str) -> None:
+    """Add ``accounts_without_spend``: the buyers' accounts that have no traffic in the period.
+
+    Once per buyer: traffic of one buyer does not hide the account of another who has it too.
+    """
+    me = (viewer or "").strip().casefold()
+    seen: dict[str, dict[str, set[str]]] = {}
+    for row in answer["rows"]:
+        if not any(row.get(k) for k in ("spend", "leads", "ftds", "net")):
+            continue      # a row of zeros is not shown as traffic, so its account belongs here
+        key, tail = _name_parts(row["account"])
+        seen.setdefault(row["buyer"], {}).setdefault(key, set()).add(tail)
+    spelled = {link_country_key(c["name"]): c["name"] for c in answer["countries"]}
+    known = {b["key"] for b in answer["buyers"]}
+    items: dict[tuple[str, str, str], dict] = {}
+    entries = hub.get("accounts") or []
+    others = _other_names(entries, hub.get("mapped_names") or [], seen)
+    for entry in entries:
+        buyer, account = entry["buyer"].casefold(), entry["account"]
+        own = [seen.get(buyer, {})]
+        if not entry.get("mapped", True) and buyer not in seen:
+            own += others.get(_name_parts(account)[0], [])
+        if any(_has_row(account, names) for names in own):
+            continue
+        stored = entry["country"]
+        key = link_country_key(stored)
+        country = spelled.get(key) or _FULL_NAMES.get(key) or _CODE_NAMES.get(key) or stored
+        code, market = market_of(country)
+        _add_buyer(answer, known, buyer, entry["buyer"])
+        items.setdefault((country.casefold(), buyer, account.casefold()), {
+            "country": country, "code": code, "market": market, "buyer": buyer, "account": account,
+            "mine": buyer == me})
+    answer["accounts_without_spend"] = {"available": bool(hub.get("available")),
+                                        "items": [item for _key, item in sorted(items.items())]}
 
 
 def add_own_budgets(rows: list[dict]) -> None:
@@ -239,6 +327,8 @@ def add_own_budgets(rows: list[dict]) -> None:
             log.warning("Company traffic: a saved campaign list was not read", exc_info=True)
         r["budget_day"] = _saved_budget(snap, r)
         r["stopped"] = _saved_stopped(snap, r)
+        if r["stopped"]:
+            r["advice"] = None
 
 
 def _own_names() -> list[str]:
@@ -395,6 +485,7 @@ def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, d
         answer = build(_filter_by_period(df, date_from, date_to), _viewer_goals(viewer),
                        cm_map.load_cm_map().values(), viewer)
         join_teams(answer, company_teams.read())
+        add_accounts_without_spend(answer, company_teams.read_accounts(), viewer)
         add_own_budgets(answer["rows"])
         return 200, {"period": {"from": date_from, "to": date_to},
                      "stats_time": cache.cache_built_at() if df is not None else None, **answer}

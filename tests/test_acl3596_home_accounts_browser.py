@@ -135,9 +135,9 @@ def test_accounts_open_and_close_by_click_and_keyboard_and_say_their_state(home)
     assert not page.errors, page.errors
 
 
-@pytest.mark.parametrize("advice", ["raise", "keep", "stop", "too_early"])
+@pytest.mark.parametrize("advice", ["raise", "stop", "check"])
 def test_a_result_button_shows_only_matching_accounts_opened(home, advice):
-    data = traffic()
+    data = traffic([*LAUNCHES, (1, "Chile", "Demo_Chile_Check", 3, 150, 2, 0)])     # CPL above the limit of Chile
     page = home(traffic=data)
     page.locator(f'[data-ct-advice="{advice}"]').click()
     want: dict = {}
@@ -200,6 +200,7 @@ def test_a_person_can_close_an_account_under_a_chosen_result_without_touching_al
     big_one.press("Enter")
     page.locator('[data-ct-market="Latam"]').click()             # another filter leaves it as the person left it
     expect(big_one).to_have_attribute("aria-expanded", "false")
+    page.locator('[data-ct-advice="stop"]').click()              # a second click shows all campaigns
     page.locator('[data-ct-advice="stop"]').click()              # a result chosen again starts opened
     expect(big_one).to_have_attribute("aria-expanded", "true")
     big_one.click()
@@ -269,12 +270,13 @@ def test_a_new_choice_or_a_refresh_while_building_keeps_the_rows_right(home):
     page.wait_for_timeout(500)
     expect(rows).to_have_count(drawn("stop"))
     assert page.evaluate(WRONG, data["rows"]) == 0
-    first = page.evaluate("""() => { document.querySelector('[data-ct-advice="stop"]').click();
+    first = page.evaluate("""() => { document.querySelector('[data-ct-advice=""]').click();
+        document.querySelector('[data-ct-advice="stop"]').click();
         const b = document.querySelector('#ct-body [data-ct-account]'); b.click(); return b.dataset.ctAccount; }""")
     page.wait_for_timeout(2000)
     expect(page.locator(f"#ct-body [data-ct-account='{first}']")).to_have_attribute("aria-expanded", "false")
     assert rows.count() < drawn("stop") and page.evaluate(WRONG, data["rows"]) == 0
-    page.evaluate("""() => { document.querySelector('[data-ct-advice="stop"]').click();
+    page.evaluate("""() => { document.querySelector('[data-ct-advice="raise"]').click();
         document.querySelector('[data-ct-advice=""]').click(); }""")
     page.wait_for_timeout(1000)
     expect(rows).to_have_count(0)                                  # nothing of the old choice arrives later
@@ -346,7 +348,8 @@ def test_row_buttons_act_on_the_campaign_of_their_row_inside_a_group(acting, but
     assert f"PE_Demo_Offer_{number}" in [c["adset"] for c in group["campaigns"]]
     row.get_by_role("button", name=button).click()
     if button == "Duplicate":
-        page.locator("dialog[open]").get_by_role("button", name="Open in Builder").click()
+        with page.expect_response(lambda r: "/api/company-traffic/duplicate" in r.url, timeout=5000):
+            page.locator("dialog[open]").get_by_role("button", name="Open in Builder").click()
     else:
         expect(page.locator("dialog[open]")).to_have_count(1)
     assert page.served.asked_for, page.errors
