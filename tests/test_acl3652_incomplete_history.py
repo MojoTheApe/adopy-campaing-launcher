@@ -32,20 +32,92 @@ def test_an_unknown_campaign_of_a_cut_history_is_not_called_missing(world, cut):
     assert len(world["hub"]) == 1                       # one reading for both
 
 
-def test_an_own_unknown_campaign_says_the_same(world, cut):  # noqa: F811
-    assert ha.duplicate(*ROW, "AccA")[1]["source"] == (ha.NOT_FOUND_IN_PART if cut else ha.MORE_AFTER_MINE)
+def own_tab(name="set-1"):
+    """(what the tab of the own account says, the campaign name above this ad set)."""
+    data = ok("AccA", "Ann", ROW[0])
+    parent = next(a["parent"] for a in data["adsets"] if a["name"] == name)
+    return data["names"], next(c["name"] for c in data["campaigns"] if c["key"] == parent)
+
+
+def test_an_own_unknown_campaign_says_the_same_in_panel_and_tab(world, cut):  # noqa: F811
+    source = ha.duplicate(*ROW, "AccA")[1]["source"]
+    assert source == (ha.MINE_NOT_FOUND_IN_PART if cut else ha.MORE_AFTER_MINE)
+    assert source.endswith(ha.MORE_AFTER_MINE)          # a refresh of the own account helps in both cases
+    assert own_tab() == ("incomplete" if cut else "ok", None)
+
+
+def test_a_campaign_of_the_saved_list_is_not_shown_twice(world, cut):  # noqa: F811
+    """Its ad set was renamed since, so only the history knows the old name."""
+    snap(world, adset(campaign="900", name="renamed"), campaigns=[{"id": "900", "name": "Own camp", "status": "ACTIVE"}])
+    world["records"] = [("Ann", {**record(account="AccA", name="set-1"), "country": ROW[0]})]
+    world["env"]["df"]["Campaign ID"] = "900"
+    data = ok("AccA", "Ann", ROW[0])
+    assert [c["name"] for c in data["campaigns"] if c["name"]] == ["Own camp"] and data["names"] == "ok"
+    assert own_tab()[1] == "Own camp"
+
+
+def test_a_silent_hub_is_said_in_the_own_tab_too(world, monkeypatch):  # noqa: F811
+    real = my_buyers._call
+    monkeypatch.setattr(my_buyers, "_call", lambda h, m, p, k, body=None:
+                        (503, {}) if p.startswith("/v1/build-history") else real(h, m, p, k, body))
+    assert ha.duplicate(*ROW, "AccA")[1]["source"] == ha.NOT_LOADED
+    assert own_tab() == ("unavailable", None)
+
+
+def test_an_own_campaign_the_hub_does_not_have_by_id_is_not_blamed_on_the_history(world, cut):  # noqa: F811
+    snap(world, adset(campaign="900"), campaigns=[{"id": "900", "name": "Own camp"}])
+    assert ha.duplicate(*ROW, "AccA")[1]["source"] == ha.MORE_AFTER_MINE
+    assert "/v1/builds?campaign_id=900" in world["hub"]
+    assert own_tab() == ("ok", "Own camp")
+
+
+def test_a_failed_lookup_by_id_is_a_failed_reading(world, cut, monkeypatch):  # noqa: F811
+    snap(world, adset(campaign="900"), campaigns=[{"id": "900", "name": "Own camp"}])
+    real = my_buyers._call
+    monkeypatch.setattr(my_buyers, "_call", lambda h, m, p, k, body=None:
+                        (503, {}) if p.startswith("/v1/builds?") else real(h, m, p, k, body))
+    data = ha.duplicate(*ROW, "AccA")[1]
+    assert data["failed"] is True and data["source"] == ha.NOT_LOADED       # with Try again
+    assert own_tab() == ("ok", "Own camp")
+
+
+def test_try_again_asks_a_silent_hub_at_once(world, monkeypatch):  # noqa: F811
+    real = my_buyers._call
+    monkeypatch.setattr(my_buyers, "_call", lambda h, m, p, k, body=None:
+                        real(h, m, p, k, body) if "operational-scope" in p else (503, {}))
+    assert ha.duplicate(*THEIRS, "AccA")[1]["failed"]
+    monkeypatch.setattr(my_buyers, "_call", real)
+    world["records"] = [("Bob", record())]
+    assert ha.duplicate(*THEIRS, "AccA")[1]["source"] == ha.FROM_ACM
+    assert len(world["hub"]) == 1
 
 
 def test_the_page_says_the_same_sentence():
     script = (Path(ha.__file__).parent / "static" / "company_traffic.js").read_text(encoding="utf-8")
     assert script.count("'" + ha.INCOMPLETE + " Some campaign names") == 1
-    assert ha.NOT_FOUND_IN_PART.startswith(ha.INCOMPLETE)
+    for text in (ha.NOT_FOUND_IN_PART, ha.MINE_NOT_FOUND_IN_PART, ha.UNSURE_IN_PART):
+        assert text.startswith(ha.INCOMPLETE)
 
 
-def test_a_found_campaign_is_copied_as_before(world, cut):  # noqa: F811
-    world["records"] = [("Bob", record())]
-    data = ha.duplicate(*THEIRS, "AccA")[1]
-    assert data["source"] == ha.FROM_ACM and data["name"] == "set-2" and data["form"]["fields"]["ad_0_tbody1"]
+@pytest.mark.parametrize("by_id", (False, True))
+@pytest.mark.parametrize("mine", (False, True))
+def test_a_found_campaign_is_certain_in_a_cut_history_only_by_its_id(world, cut, by_id, mine):  # noqa: F811
+    world["records"] = [("Ann", {**record(account="AccA", name="set-1"), "country": ROW[0]})] if mine else [("Bob", record())]
+    if by_id:
+        world["env"]["df"]["Campaign ID"] = "900"
+    data = ha.duplicate(*(ROW if mine else THEIRS), "AccA")[1]
+    if mine:
+        tab = own_tab()
+    else:
+        shown = ok("AccB", "Bob", "Kuwait")
+        tab = shown["names"], shown["campaigns"][0]["name"]
+    if cut and not by_id:
+        assert data["source"] == ha.UNSURE_IN_PART and not data["name"]
+        assert not data["form"]["fields"].get("ad_0_tbody1")
+        assert tab == ("incomplete", None)
+    else:
+        assert data["source"] == ha.FROM_ACM and data["name"] and data["form"]["fields"]["ad_0_tbody1"]
+        assert tab[1] == data["name"]
 
 
 def test_several_campaigns_of_one_name_are_said_as_before(world, cut):  # noqa: F811
