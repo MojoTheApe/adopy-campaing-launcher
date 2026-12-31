@@ -560,20 +560,23 @@ def _filter_by_period(df, date_from: str, date_to: str):
         return df
 
 
-def _removed_by_person(allowed) -> set[str]:
-    """ACL-3592, Web: accounts the person sees but is not assigned, removed by them and in none of their countries.
+def _restore_removed(account: str, allowed) -> None:
+    """ACL-3601: the person put an account they had removed into a country: it is added again.
 
-    They stay in the scope (a picker can put them back) and leave Available accounts and the Accounts list."""
-    if not allowed:  # Desktop, no accounts, or the Hub did not answer ({})
-        return set()
-    from src.web import account_links, hidden_accounts
+    Desktop also tells the Hub (queued, sent right after); in Web a removed account of one's own has left the scope
+    and comes back only through Add."""
+    from src.web import user_accounts
 
-    who = _same_account(allowed)
-    own = {who(key) for key in getattr(allowed, "own", set(allowed))}
-    hidden = {who(name) for name in _builder_access._hidden_by_person()}
-    placed = {who(name) for name, _country in account_links.all_pairs("country")}
-    return {key for key, grant in allowed.items()
-            if who(grant.account) in hidden and who(grant.account) not in own | placed}
+    who = _same_account(allowed) if allowed else user_accounts._name_key  # noqa: SLF001
+    gone = [n for n in user_accounts.load_state()["removed"] + user_accounts.pending_removals(user_accounts.me())
+            if who(n) == who(account)]
+    if not gone:
+        return
+    if _web_child.is_web_child():
+        user_accounts.restore(gone)
+    else:
+        user_accounts.queue_pending(user_accounts.me(), [{"account_name": account}])
+        user_accounts.restore(gone)
 
 
 async def _hub_names(labels):
@@ -595,6 +598,7 @@ async def _hub_names(labels):
     who = _same_account(allowed)
     keys = {_opauth.account_key(label) for label in labels}
     accounts = {who(label) for label in labels}
+    from src.analysis_agent.account_names import account_key as name_key
 
     def mine(name: str) -> bool:
         if _opauth.account_key(name) in keys:
@@ -606,6 +610,10 @@ async def _hub_names(labels):
             row = map_name_for(map_names, name)
             if row and _opauth._number(row) == _opauth._number(name) and _opauth.account_key(row) in keys:
                 return True
+        # ACL-3601: by the number alone only a name of the scope (or an explicit name rule) means this account; a
+        # similar account that stopped being the person's keeps its own countries.
+        if not dict.__contains__(allowed, _opauth.account_key(name)) and name_key(name) not in {name_key(x) for x in labels}:
+            return False
         return who(name) in accounts
 
     return mine
@@ -720,7 +728,11 @@ def _build_account_map_view(
     from src.web.buyer import get_selected_cm as _selected_cm
 
     _tags = _ab.tags()
-    _mine = lambda label: _ab.is_visible(label, tag_map=_tags) if allowed is None else _opauth.account_key(label) in allowed  # noqa: E731
+    from src.web import user_accounts as _uacc
+
+    removed = _uacc.removed_keys()     # ACL-3601: a removed account is in no list
+    _mine = lambda label: not _uacc.is_removed(label, removed) and (  # noqa: E731
+        _ab.is_visible(label, tag_map=_tags) if allowed is None else _opauth.account_key(label) in allowed)
     known = [k for k in map_entries if _mine(k)]
     candidates = set(known) | labels_in_report if allowed is None else {grant.account for grant in allowed.values()}
     all_known = sorted({a for a in candidates if _mine(a)}, key=str.casefold)
@@ -1044,20 +1056,20 @@ def _build_account_map_view(
     # счётчик; правило и его причины — в `available_accounts.py`.
     from src.web import available_accounts as _avail
 
-    try:
-        hidden = account_links.hidden_keys()
-    except Exception:  # pragma: no cover - испорченная настройка вида не гасит карту
-        hidden = set()
     # Окно активности меряется по всей книге, не по периоду на экране:
     # «работает ли аккаунт» не должно зависеть от выбранных дат.
     activity = _avail.workbook_activity(df)
-    removed_here = _removed_by_person(allowed)
+    # ACL-3601: only accounts the person added or was assigned; one the statistics alone name is offered under Add.
+    if allowed is None:
+        added = set(known)
+    else:
+        own = getattr(allowed, "own", set(allowed))
+        added = {grant.account for key, grant in allowed.items() if key in own}
     buckets = _avail.split_available(
-        account_links.available_accounts([a for a in all_known if _opauth.account_key(a) not in removed_here]),
+        account_links.available_accounts([a for a in all_known if a in added]),
         connected=known,
         placed=[a for a, _v in account_links.all_pairs("country") if _mine(a)],
         activity=activity,
-        hidden=hidden,
         who=_account_identities(allowed),
     )
 
@@ -1104,7 +1116,6 @@ def _build_account_map_view(
         "cm_section": _amap_cm_section(report),
         "available": available,
         "available_inactive": _with_assets(buckets["inactive"]),
-        "available_hidden": buckets["hidden"],
         "activity_window": (
             {"from": activity.window_from, "to": activity.window_to, "days": _avail.WINDOW_DAYS}
             if activity else None
@@ -1618,7 +1629,8 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
 
     Строки из отчёта (`open_recs`, `account_rows`) могут принадлежать другому
     байеру той же машины: убираем их из этой отрисовки (отчёт уже скопирован).
-    Аккаунт без строки в карте никому не принадлежит и остаётся, как в списке."""
+    ACL-3601: на Desktop остаются только аккаунты из списка Accounts (`_own_desktop_accounts`): тот, кого знают лишь
+    общий лист или статистика, предлагается в Add."""
     from src.web import account_buyer as _ab
     from src.web.buyer import get_selected_cm
 
@@ -1638,16 +1650,36 @@ def _drop_other_buyers_builder_rows(report: dict) -> None:
         return
     selected = (get_selected_cm() or "").strip()
     tag_map = _ab.tags()
+    own = _own_desktop_accounts()
     for country in report.get("countries", []):
         recs = country.get("open_recs")
         if isinstance(recs, dict):
-            country["open_recs"] = {k: v for k, v in recs.items() if _ab.is_visible(k, selected, tag_map)}
+            country["open_recs"] = {k: v for k, v in recs.items() if _ab.is_visible(k, selected, tag_map) and own(k)}
         rows = country.get("account_rows")
         if isinstance(rows, list):
             country["account_rows"] = [
                 r for r in rows
                 if not isinstance(r, dict)
-                or _ab.is_visible(r.get("account_label") or r.get("account") or "", selected, tag_map)]
+                or (_ab.is_visible(r.get("account_label") or r.get("account") or "", selected, tag_map)
+                    and own(r.get("account_label") or r.get("account") or ""))]
+
+
+def _own_desktop_accounts():
+    """ACL-3601: is this account in the person's list on Desktop: connected here or put into a country, not removed."""
+    from src.web import account_links, user_accounts
+
+    path = get_ad_account_map_path()
+    entries = load_ad_account_map(path) if os.path.isfile(path) else {}
+    who = _account_identities(None)
+    linked = {who(account) for account, _country in account_links.all_pairs("country")}
+    removed = user_accounts.removed_keys()
+
+    def own(label: str) -> bool:
+        if user_accounts.is_removed(label, removed) \
+                or user_accounts.is_removed(map_name_for(entries, label) or label, removed):
+            return False
+        return resolve_account_entry(entries, label) is not None or who(label) in linked
+    return own
 
 
 def _drop_builder_hidden_rows(report: dict) -> int:
@@ -2832,7 +2864,7 @@ def _secure_headers(response: Response, *, keep_cache_control: bool = False) -> 
 
 
 #: ACL-3603: countries and removed accounts are part of the person's list in the Hub.
-_SAVED_IN_HUB = frozenset({"/account-links", "/account-map-remove", "/api/accounts-hidden"})
+_SAVED_IN_HUB = frozenset({"/account-links", "/account-map-remove", "/api/builder-hidden"})
 
 
 #: ACL-3603: the page sends whose page it is with every request (`_page_person.html`).
@@ -2842,8 +2874,7 @@ _ANYBODYS = frozenset({"/api/connections/sign-in", "/api/connections/check", "/a
 #: ACL-3603: every route that adds or changes accounts. Without a sign-in there is no list to change. The search, the
 #: Multilogin connection and the sign-in itself are not here: they come before it.
 _NEEDS_A_PERSON = frozenset({
-    "/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch", "/api/accounts-hidden",
-    "/api/available-accounts/hidden", "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
+    "/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch", "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
     "/api/user-assign/local-add", "/api/user-assign/local-ready", "/api/user-assign/send", "/api/user-assign/remove",
     "/mlx-profile-open", "/account-probe/ad-account", "/api/user-assign/local-offered"})
 SIGN_IN_FIRST = "Sign in with Google to add accounts."
@@ -4380,9 +4411,9 @@ def _store_settings_key() -> dict:
 
     hidden: list[str] = []
     try:
-        from src.web import account_links, hidden_accounts
+        from src.web import user_accounts
 
-        hidden = sorted(hidden_accounts.load()) + sorted(account_links.hidden_keys())
+        hidden = sorted(user_accounts.removed_keys())
     except Exception:  # noqa: BLE001 - unreadable list: the digest below still changes
         hidden = ["unreadable"]
     try:
@@ -5406,9 +5437,14 @@ def api_accounts_overview() -> JSONResponse:
         path = get_ad_account_map_path()
         local = load_ad_account_map(path) if os.path.isfile(path) else {}
         rows = []
-        removed_here = _removed_by_person(allowed)
+        from src.web import user_accounts as _uacc
+
+        removed = _uacc.removed_keys()
         own = getattr(allowed, "own", set(allowed))
         for key, grant in allowed.items():
+            # ACL-3601: the list is what the person added or was assigned, not the rest of a lead's team scope.
+            if key not in own or _uacc.is_removed(grant.account, removed):
+                continue
             entry = resolve_account_entry(local, grant.account)
             connected = not grant.prepare_only and _opauth.projection_matches(grant, entry)
             missing = [name for name, value in (("ad_account_id", grant.canonical_id), ("profile_id", grant.profile_id),
@@ -5418,8 +5454,10 @@ def api_accounts_overview() -> JSONResponse:
                          "folder_id": grant.folder_id, "multilogin_instance": grant.instance,
                          "assignment_ref": grant.assignment, "country": str(getattr(entry, "country", "") or "") if connected else "",
                          "missing": [] if connected else missing or ["local_projection"], "local_only": False,
-                         "assigned": key in own, "hidden": key in removed_here})
-        return JSONResponse({"ok": True, "accounts": rows, "open_profiles": []}, headers={"Cache-Control": "no-store"})
+                         "assigned": True})
+        return JSONResponse({"ok": True, "accounts": rows, "open_profiles": [],
+                             "removals_waiting": _uacc.pending_removals(_uacc.me())},
+                            headers={"Cache-Control": "no-store"})
     map_path = get_ad_account_map_path()
     account_map = load_ad_account_map(map_path) if os.path.isfile(map_path) else {}
 
@@ -5496,6 +5534,7 @@ def api_accounts_overview() -> JSONResponse:
     # «Available accounts», где у строки нет ни ячейки спенда, ни кнопки Read —
     # то есть прочитать его было нельзя никак. Так вёл себя Doc19: связь на
     # диске была, обзор её не спрашивал (ACL-1196).
+    _links = None
     try:
         from src.web import account_links as _links
 
@@ -5523,11 +5562,26 @@ def api_accounts_overview() -> JSONResponse:
     accounts = []
     other_owner_labels: list[str] = []
     represented: set[str] = set()
+    from src.web import user_accounts as _uacc
+
+    removed = _uacc.removed_keys()
+    # ACL-3601: put into a country is the person's too, with a map row or without (the same rule as the Builder).
+    who = _account_identities(None)
+    placed = [name for name, _country in _links.all_pairs("country")] if _links is not None else []
+    placed_keys = {who(name) for name in placed}
     for row in sheet_rows:
         label = (row.get("account_label") or row.get("alias") or "").strip()
         entry = resolve_account_entry(account_map, label) if label else None
+        # ACL-3601: an account the sheet alone knows (or a removed one) is not the person's own: it is offered
+        # under Add.
+        if (entry is None and (not label or who(label) not in placed_keys)) or _uacc.is_removed(label, removed) \
+                or _uacc.is_removed(map_name_for(account_map, label) or label, removed):
+            other_owner_labels.append(label)
+            if entry is not None:
+                represented.add(map_name_for(account_map, label))
+            continue
         # Connected under another buyer: not on this buyer's screen.
-        if entry is not None and not _ab.is_visible(label, selected_cm, _tags):
+        if not _ab.is_visible(label, selected_cm, _tags):
             continue
         ad_id = (getattr(entry, "ad_account_id", "") or "").strip() if entry else ""
         profile_id = (getattr(entry, "profile_id", "") or "").strip() if entry else ""
@@ -5537,9 +5591,6 @@ def api_accounts_overview() -> JSONResponse:
         # подключён на этой машине. Чужой аккаунт без строки в карте тут не
         # показываем (его место — подсказки для подключения), но он остаётся
         # доступным для поиска.
-        if selected_cm and owner and owner != selected_cm and entry is None:
-            other_owner_labels.append(label)
-            continue
         accounts.append({
             "label": label,
             "owner": owner,
@@ -5568,9 +5619,15 @@ def api_accounts_overview() -> JSONResponse:
     # here on purpose — leaving them out would make them impossible to see,
     # edit or disconnect from the only screen that manages the map.
     listed = {a["label"] for a in accounts}
-    for label, entry in account_map.items():
+    # ACL-3601: an account put into a country that neither the sheet nor the map names.
+    placed_only: dict = {}
+    known_here = {who(n) for n in [*listed, *account_map]}
+    for name in placed:
+        if who(name) not in known_here:
+            placed_only.setdefault(who(name), name)
+    for label, entry in [*account_map.items(), *((name, None) for name in placed_only.values())]:
         label = (label or "").strip()
-        if not label or label in listed or label in represented:
+        if not label or label in listed or label in represented or _uacc.is_removed(label, removed):
             continue
         if not _ab.is_visible(label, selected_cm, _tags):
             continue
@@ -5641,24 +5698,15 @@ def api_accounts_overview() -> JSONResponse:
            if normalize_account_alias(l) and normalize_account_alias(l) not in listed_norm}
     )
 
-    # Спрятанное помечается, а не вырезается: счётчик спрятанных и кнопка
-    # «показать» должны на что-то опираться, а список, молча глотающий
-    # строки, хуже длинного списка.
-    from src.web import hidden_accounts as _hidden
-
-    hidden_keys = _hidden.load()
-    from src.web import user_accounts as _uacc
-
     unsaved = _uacc.unsaved_names()
     for acc in accounts:
-        acc["hidden"] = _hidden.is_hidden(acc.get("label", ""), hidden_keys)
-        acc["not_saved"] = _hidden._key(acc.get("label", "")) in unsaved
+        acc["not_saved"] = _uacc._name_key(acc.get("label", "")) in unsaved
 
     return JSONResponse({
         "ok": True,
         "map_path": map_path,
         "accounts": accounts,
-        "hidden_count": sum(1 for a in accounts if a["hidden"]),
+        "removals_waiting": _uacc.pending_removals(_uacc.me()),
         "suggestions": suggestions,
         "open_profiles": [
             {
@@ -7368,83 +7416,15 @@ async def api_builder_state_set(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "accepted": accepted, "doc": doc})
 
 
-@app.post("/api/accounts-hidden")
-async def api_accounts_hidden(request: Request) -> JSONResponse:
-    """Убрать аккаунт с глаз на этой машине или вернуть его обратно.
-
-    Настройка вида и только она: аккаунт остаётся в общей таблице, сохраняет
-    свои цифры и работает везде, где работал. Строки, которые прячут, —
-    именно те, что удалить нельзя: они пришли из таблицы, а на машине про
-    них ничего не записано, и удалять попросту нечего.
-
-    Body JSON: {label, hidden}
-    """
-    from src.web import hidden_accounts as _hidden
-
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "error": "Expected JSON"}, status_code=400)
-
-    if not isinstance(body, dict):
-        return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
-    label = body.get("label")
-    hide = body.get("hidden", True)
-    if not isinstance(label, str) or not label.strip():
-        return JSONResponse({"ok": False, "error": "label is required"}, status_code=400)
-    if not isinstance(hide, bool):
-        return JSONResponse({"ok": False, "error": "hidden must be a boolean"}, status_code=400)
-    label = label.strip()
-    # ACL-3592: hiding is a removal from the person's own list; bringing back needs the account in scope.
-    await (_opauth.require_removable if hide else _opauth.require_visible)(label)
-    from src.web import user_settings
-
-    try:
-        # ACL-3592: the mark may stand under other spellings of this account, here and on the Hub; Unhide takes them all.
-        mine = None if hide else await _hub_names([label])
-        with user_settings.unhiding(mine):
-            if mine is not None:
-                for name in _builder_access._hidden_by_person():
-                    if mine(name):
-                        _hidden.set_hidden(name, False)
-            keys = _hidden.set_hidden(label, hide)
-    except OSError:
-        return JSONResponse({"ok": False, "error": "Could not save this machine's hidden accounts. Try again."}, status_code=500)
-    return JSONResponse({"ok": True, "label": label, "hidden": hide, "hidden_count": len(keys)})
-
-
-
 _BUILDER_HIDDEN_MAX = 200
-
-
-@app.get("/api/builder-hidden")
-async def api_builder_hidden_list(country: str = "") -> JSONResponse:
-    """ACL-3178: accounts this buyer removed from the Builder of `country` (the real
-    country name or its code), for the «Hidden in builder: N · show» counter."""
-    from src.web import builder_hidden
-    from src.web.buyer import get_selected_cm
-
-    country = country.strip()
-    if not country:
-        return JSONResponse({"ok": False, "error": "country is required"}, status_code=400)
-    try:
-        labels = await _in_report_pool(builder_hidden.labels_in, get_selected_cm(), country)
-    except OSError:
-        return JSONResponse({"ok": False, "error": "Could not read the builder's hidden accounts."},
-                            status_code=500)
-    allowed = await asyncio.to_thread(_opauth.allowed_labels)
-    if allowed is not None:
-        labels = [label for label in labels if _opauth.account_key(label) in allowed]
-    return JSONResponse({"ok": True, "country": country, "accounts": labels})
 
 
 @app.post("/api/builder-hidden")
 async def api_builder_hidden_edit(request: Request) -> JSONResponse:
-    """ACL-3178: remove accounts from the Builder of one country, or bring them back.
+    """ACL-3178 / ACL-3601: take accounts out of one country from the Builder, or put them back (Undo).
 
-    Body: {action: "hide"|"unhide", country: str, accounts: [str, ...]}.
-    A Builder view setting of this buyer on this machine. It never touches the
-    account map, account links, the Accounts tab, the workbook or Meta."""
+    Body: {action: "hide"|"unhide", country: str, accounts: [str, ...]}. "hide" removes the accounts from this
+    country only, on Home and in the Builder, and the Hub keeps it; the account stays added."""
     from src.web import builder_hidden
     from src.web.buyer import get_selected_cm
 
@@ -7470,11 +7450,26 @@ async def api_builder_hidden_edit(request: Request) -> JSONResponse:
                             status_code=400)
     for label in accounts:
         await _opauth.require_account(label, projection=False)
-    fn = builder_hidden.hide if action == "hide" else builder_hidden.unhide
+    from src.web import account_links, user_settings
+
+    country = country.strip()
+    buyer = get_selected_cm()
     try:
-        changed = await _in_report_pool(fn, get_selected_cm(), country.strip(), accounts)
-    except (OSError, TimeoutError) as exc:
-        return JSONResponse({"ok": False, "error": f"Could not save the builder's hidden accounts: {exc}"},
+        if action == "hide":
+            changed = await _in_report_pool(builder_hidden.hide, buyer, country, accounts)
+            for label in accounts:
+                stands = [v for v in account_links.values_for(label, "country")
+                          if account_links._same_country(v, country)]  # noqa: SLF001
+                for value in stands:
+                    with user_settings.removing(await _hub_names([label]), "country", value):
+                        _builder_access.left_home([label], value)
+                        account_links.unlink(label, "country", value)
+        else:
+            changed = await _in_report_pool(builder_hidden.unhide, buyer, country, accounts)
+            for label in changed:
+                account_links.place(label, country, buyer=buyer)
+    except (OSError, TimeoutError, ValueError) as exc:
+        return JSONResponse({"ok": False, "error": f"Could not save the country of these accounts: {exc}"},
                             status_code=500)
     return JSONResponse({"ok": True, "action": action, "changed": changed})
 
@@ -7634,12 +7629,10 @@ async def account_map_patch(request: Request) -> JSONResponse:
 
         write_csv_atomic(map_path, fieldnames, rows)
 
-        # Saving or adding an account is an explicit "I want this one": bring
-        # it back if it was removed from ACL (or hidden) earlier.
-        from src.web import hidden_accounts as _hidden
+        # ACL-3601: saving or adding an account is "I want this one": a removal of it no longer stands.
+        from src.web import user_accounts as _removals
 
-        if _hidden.is_hidden(account_name):
-            _hidden.set_hidden(account_name, False)
+        _removals.restore([account_name, new_row["account_name"]])
     except PermissionError:
         # Same class of bug fixed in /account-link-patch below: an unhandled
         # exception here previously made FastAPI's default 500 come back as
@@ -7682,6 +7675,7 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
                 return {"hub": "taken", "hub_message": f"Already at {res.get('by_name') or 'another buyer'} in the hub: "
                         "it was added to this computer only."}
             if res.get("status") in ("added", "already_mine"):
+                _uacc.restore([hub_row["account_name"]])   # ACL-3601: added again after a removal
                 return {"hub": "sent"}
         if answer["status"] == "refused":
             return {"hub": "refused", "hub_message": f"The hub refused it ({answer.get('error')}): "
@@ -8705,6 +8699,16 @@ async def api_company_traffic(date_from: str = "", date_to: str = "", span: str 
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 
+# ACL-3628: campaigns, ad sets and ads of one account of Home (src/web/account_contents.py).
+@app.get("/api/company-traffic/account")
+async def api_company_traffic_account(account: str = "", buyer: str = "", country: str = "", date_from: str = "",
+                                      date_to: str = "", span: str = "") -> JSONResponse:
+    from src.web import account_contents
+
+    status, data = await _in_report_pool(account_contents.read, account, buyer, country, date_from, date_to, span)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
 # ACL-3555: Home actions of one row (src/web/home_actions.py). Raise budget and Stop then go through /campaign-commands.
 @app.get("/api/company-traffic/target")
 async def api_home_target(country: str = "", account: str = "", adset: str = "") -> JSONResponse:
@@ -8853,7 +8857,7 @@ def account_map_available_fragment(
         current = _opauth.visible_grants()
         if _opauth.unavailable(current):
             return HTMLResponse(f'<div class="amap-empty">{ACCOUNTS_UNAVAILABLE}</div>', status_code=503)
-        for section in ("available", "available_inactive", "available_hidden"):
+        for section in ("available", "available_inactive"):
             view[section] = [row for row in view[section]
                              if (grant := current.get(_opauth.account_key(row["account"])))
                              and grant.account == row["account"]]
@@ -9099,6 +9103,7 @@ async def account_links_edit(request: Request) -> JSONResponse:
                 allowed = await asyncio.to_thread(_opauth.visible_grants)
                 if _opauth.unavailable(allowed):
                     return JSONResponse({"ok": False, "error": ACCOUNTS_UNAVAILABLE}, status_code=503)
+                _restore_removed(account, allowed)
                 added, value = account_links.place(
                     account, value, buyer=get_selected_cm(),
                     mine=None if allowed is None else lambda name: _opauth.account_key(name) in allowed)
@@ -9112,8 +9117,8 @@ async def account_links_edit(request: Request) -> JSONResponse:
                     # The link itself is saved: say so, and name the Builder step that failed.
                     logging.getLogger(__name__).warning("ACL-3178: unhide after link failed", exc_info=True)
                     return JSONResponse({"ok": True, "changed": bool(added),
-                                         "warning": f"Linked, but it is still hidden in the builder: {exc}. "
-                                                    f"Use «show» under the builder."})
+                                         "warning": f"Linked, but the Builder could not bring it back: {exc}. "
+                                                    "Put it into the country again."})
             return JSONResponse({"ok": True, "changed": bool(added or shown)})
 
         if action in ("unlink", "close"):
@@ -9151,6 +9156,8 @@ async def account_links_edit(request: Request) -> JSONResponse:
                     if kind == "country":
                         _builder_access.left_home([account], value)
                     changed = account_links.unlink(account, kind, value)
+                if kind == "country":
+                    _out_of_builder(value, [account])
                 return JSONResponse({"ok": True, "changed": changed})
 
             # «Изменилось» — про страну, а не про освобождённые аккаунты:
@@ -9163,6 +9170,8 @@ async def account_links_edit(request: Request) -> JSONResponse:
                     _builder_access.left_home(closing, value)
                 freed, removed = account_links.close_country(kind, value, buyer=get_selected_cm(),
                                                              only=None if allowed is None else set(closing))
+            if kind == "country":
+                _out_of_builder(value, closing)
             out = {"ok": True, "changed": bool(removed), "freed": freed}
             if not removed:
                 out["reason"] = f"{value} is no longer on your Home, so there was nothing to remove. Reload the page."
@@ -9175,74 +9184,15 @@ async def account_links_edit(request: Request) -> JSONResponse:
     return JSONResponse({"ok": False, "error": f"Unknown action {action!r}"}, status_code=400)
 
 
-#: Больше, чем бывает аккаунтов у одного байера, и достаточно мало, чтобы
-#: случайный огромный запрос не переписывал файл десятки тысяч раз.
-_AVAILABLE_HIDE_MAX = 1000
-
-
-@app.post("/api/available-accounts/hidden")
-async def api_available_accounts_hidden(request: Request) -> JSONResponse:
-    """Убрать аккаунты из Available accounts на этой машине или вернуть их.
-
-    ACL-1319. Настройка вида одного списка: строка карты, профиль Multilogin,
-    размещения и история не трогаются. Аккаунт, стоящий в стране, отсюда не
-    убирается — сначала его надо вынуть из страны; такие приходят в `skipped`.
-
-    Body JSON: {accounts: [str, ...], hidden: bool}
-    """
-    from src.web import account_links
+def _out_of_builder(country: str, accounts: list[str]) -> None:
+    """ACL-3601: taken out of a country on Home is out of that country in the Builder too."""
+    from src.web import builder_hidden
+    from src.web.buyer import get_selected_cm
 
     try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "error": "Expected JSON"}, status_code=400)
-    if not isinstance(body, dict):
-        return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
-    accounts = body.get("accounts")
-    hide = body.get("hidden", True)
-    if not isinstance(accounts, list) or not all(isinstance(a, str) for a in accounts):
-        return JSONResponse({"ok": False, "error": "accounts must be a list of names"}, status_code=400)
-    if not isinstance(hide, bool):
-        return JSONResponse({"ok": False, "error": "hidden must be a boolean"}, status_code=400)
-    names = [" ".join(a.split()) for a in accounts if a and a.strip()]
-    if not names:
-        return JSONResponse({"ok": False, "error": "Pick at least one account"}, status_code=400)
-    if len(names) > _AVAILABLE_HIDE_MAX:
-        return JSONResponse({"ok": False, "error": "Too many accounts in one request"}, status_code=400)
-
-    visible = allowed = None
-    if _web_child.is_web_child():
-        allowed = await asyncio.to_thread(_opauth.visible_grants)
-        visible = {grant.account for grant in (allowed or {}).values()}
-        if not set(names).issubset(visible):
-            raise HTTPException(403, "Select accounts in your current scope.")
-
-    skipped: list[str] = []
-    try:
-        if hide:
-            who = _account_identities(allowed)
-            placed = {who(a) for a, _v in account_links.all_pairs("country")}
-            skipped = [n for n in names if who(n) in placed]
-            changed = account_links.hide_accounts([n for n in names if n not in skipped])
-        else:
-            changed = account_links.restore_accounts(names)
-        hidden_accounts = account_links.hidden_accounts()
-        if visible is not None:
-            changed = [name for name in changed if name in visible]
-            hidden_accounts = [name for name in hidden_accounts if name in visible]
-        count = len(hidden_accounts)
-    except OSError:
-        return JSONResponse(
-            {"ok": False, "error": "Could not save this machine's hidden accounts. Try again."},
-            status_code=500,
-        )
-    return JSONResponse({
-        "ok": True,
-        "hidden": hide,
-        "changed": changed,
-        "skipped": skipped,
-        "hidden_count": count,
-    })
+        builder_hidden.hide(get_selected_cm(), country, accounts)
+    except (OSError, TimeoutError):   # the link is already gone; only the statistics entry would still show
+        logging.getLogger(__name__).warning("ACL-3601: Builder country list not updated", exc_info=True)
 
 
 def _accounts_spending_today(accounts: list[str]) -> list[str]:
@@ -9266,20 +9216,12 @@ def _accounts_spending_today(accounts: list[str]) -> list[str]:
 
 @app.post("/account-map-remove")
 async def account_map_remove(request: Request) -> JSONResponse:
-    """Remove an account from ACL on THIS machine. Body JSON: {account_name}.
+    """ACL-3601: remove accounts from the person's list. Body JSON: {account_name} or {account_names}.
 
-    Removes the row from the machine-local map (if there is one) and sets the
-    per-machine hidden flag, so a sheet-only account leaves the Accounts list
-    too. The account keeps
-    existing in the company's sheet, keeps its history and its campaigns —
-    this machine simply stops knowing how to reach it. Nothing here can or
-    should delete a shared record.
-
-    ACL-142: with `also_unlink: true` the removed accounts are also taken out
-    of every country and asset they stand in on this machine ("Remove from
-    ACL"). Without it only the map row goes, which is what the Accounts tab
-    has always done. Taking an account out of ONE country is a different
-    action: `/account-links` with `unlink`.
+    The account leaves every country and asset of this person, its row leaves the map, and the person's
+    assignment in the Hub is removed. The shared sheet, history and campaigns are not touched; Add brings it back.
+    `waiting` names the accounts the Hub has not accepted yet: ACL sends them again, they are never dropped.
+    Taking an account out of ONE country is a different action: `/account-links` with `unlink`.
     """
     import csv as _csv
 
@@ -9296,6 +9238,11 @@ async def account_map_remove(request: Request) -> JSONResponse:
     else:
         one = (data.get("account_name") or "").strip()
         wanted = [one] if one else []
+    from src.web import user_accounts
+
+    # ACL-3601: a removal belongs to a person. With nobody known nothing is changed at all.
+    if wanted and not user_accounts.me():
+        return JSONResponse({"ok": False, "error": str(user_accounts.SignInNeeded())}, status_code=409)
     # ACL-3592: an account outside the scope leaves only the person's countries and list: its map row and stop stay.
     outside = await _opauth.require_removable(*wanted) if wanted else set()
 
@@ -9305,19 +9252,14 @@ async def account_map_remove(request: Request) -> JSONResponse:
             status_code=400,
         )
 
-    also_unlink = data.get("also_unlink") is True
     map_path = Path(get_ad_account_map_path())
-    if not map_path.is_file() and not also_unlink and not (outside and outside.issuperset(wanted)):
-        return JSONResponse({"ok": False, "error": "Account map not found"}, status_code=404)
-
     removed: list[str] = []
     kept: list = []
     unlinked: list[dict] = []
 
     def account_key(name: str) -> str:
-        # Full removal uses the same account identity as the local placements.
-        # Ordinary map-only removals retain their exact-name matching.
-        return name.lower() if also_unlink else name
+        # The same account identity as the local placements.
+        return name.lower()
 
     # ACL-2653: the machine stop and the profile hold of a removed account are keyed by its map row, so the keys
     # are taken before the row goes.
@@ -9331,8 +9273,14 @@ async def account_map_remove(request: Request) -> JSONResponse:
     from src.web import user_settings
 
     # ACL-3592: what the Hub keeps for these accounts is worked out before their map rows go.
-    leaving = [name for name in dict.fromkeys(wanted) if also_unlink or name in outside]
-    hub_names = await _hub_names(leaving) if leaving else None
+    leaving = list(dict.fromkeys(wanted))
+    hub_names = await _hub_names(leaving)
+    gone = list(leaving)
+    others: set[str] = set()
+    if hub_names is not None:      # Web: the own assignment may be spelled differently from the line on screen
+        grants = await asyncio.to_thread(_opauth.visible_grants) or {}
+        others = {n for n in leaving if _opauth.account_key(n) not in getattr(grants, "own", set(grants))}
+        gone += [g.account for k, g in grants.items() if k in getattr(grants, "own", set()) and hub_names(g.account)]
 
     try:
         with user_settings.removing(hub_names):
@@ -9351,31 +9299,28 @@ async def account_map_remove(request: Request) -> JSONResponse:
                 if removed:
                     write_csv_atomic(map_path, fieldnames, kept)
 
-            # "Remove from ACL" must not depend on a map row: country rows come
-            # from the placements, and an account can be placed with no row (a
-            # workbook-only account, one already removed in the Accounts tab, or a
-            # different letter case). Doing this independently also lets a retry
-            # finish a removal whose placement write failed after the row was gone.
-            if leaving:
-                from src.web import account_links
+            # Removal must not depend on a map row: country rows come from the placements, and an account can be
+            # placed with no row (workbook-only, already removed, another letter case). Doing this independently
+            # also lets a retry finish a removal whose placement write failed after the row was gone.
+            from src.web import account_links
 
-                _builder_access.left_home(leaving)
-                for name in leaving:
-                    for kind in account_links.KINDS:
-                        for place in account_links.values_for(name, kind):
-                            if account_links.unlink(name, kind, place):
-                                unlinked.append({"account": name, "kind": kind, "value": place})
+            _builder_access.left_home(leaving)
+            for name in leaving:
+                for kind in account_links.KINDS:
+                    for place in account_links.values_for(name, kind):
+                        if account_links.unlink(name, kind, place):
+                            unlinked.append({"account": name, "kind": kind, "value": place})
 
-            # Remove means "remove from ACL": the account must also leave the
-            # Accounts list. A row that comes from the shared sheet has nothing in
-            # the map to delete, so every removed name gets the same per-machine
-            # hidden flag that /api/accounts-hidden sets. The shared sheet is
-            # never touched; saving the account again (/account-map-patch) clears
-            # the flag.
-            from src.web import hidden_accounts as _hidden
+            # In Web an account of somebody else has no removal of its own on the Hub: it stays out of the Builder
+            # of the countries it was just taken out of.
+            if others:
+                for item in unlinked:
+                    if item["kind"] == "country" and item["account"] in others:
+                        _out_of_builder(item["value"], [item["account"]])
 
-            for name in dict.fromkeys(wanted):
-                _hidden.set_hidden(name, True)
+        from starlette.concurrency import run_in_threadpool
+
+        waiting = await run_in_threadpool(user_accounts.remove_accounts, gone)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
@@ -9394,7 +9339,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
     missing = sorted(name for name in set(wanted) if account_key(name) not in removed_keys)
     return JSONResponse(
         {"ok": True, "removed": removed, "missing": missing, "left": len(kept),
-         "unlinked": unlinked}
+         "unlinked": unlinked, "waiting": waiting}
     )
 
 

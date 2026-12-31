@@ -9,7 +9,7 @@
    every redraw. Without it the boxes stay empty. */
 (function () {
   'use strict';
-  var ADVICE = [['raise', 'Raise'], ['keep', 'Keep'], ['stop', 'Stop'], ['too_early', 'Too early']];
+  var ADVICE = [['raise', 'Raise'], ['stop', 'Stop'], ['check', 'Check']];
   var CARDS = 50;                       // cards a Board column shows before "Show more"
   var ROWS = 25;                        // accounts of a country, campaigns of an account before «Show N more»
   var AT_ONCE = 60, PORTION = 100;      // table rows drawn with the click and then per idle step (ACL-3596)
@@ -88,7 +88,8 @@
     var c = S.countries[row.country];
     return c ? c.goal : null;
   }
-  /* g at or below the goal, y up to 30% above, r more than that or no FTDs, e too early, n nothing spent. */
+  /* g at or below the goal, y up to 30% above, r more than that or no FTDs, e not enough spend to judge,
+     n nothing spent. */
   function ratioTone(spend, goalSum) {
     spend = Math.round(spend * 100);
     var goal = Math.round(goalSum * 100);
@@ -96,19 +97,20 @@
   }
   function tone(rows) {
     if (!rows.some(function (r) { return r.spend > 0; })) return 'n';
-    var judged = rows.filter(function (r) { return r.advice; });
-    if (judged.every(function (r) { return r.advice === 'too_early'; })) return 'e';
+    var judged = rows.filter(function (r) { return r.judged; });
+    if (judged.every(function (r) { return r.early; })) return 'e';
     var spend = 0, goals = 0;
     judged.forEach(function (r) { spend += r.spend; goals += goalOf(r) * r.ftds; });
     return ratioTone(spend, goals);
   }
+  /* The words of My campaigns and of a Raise or Stop card. */
   function result(row) {
-    if (!row.advice) {
+    if (!row.judged) {
       var why = !row.matched ? 'Not matched to an ad set' : goalOf(row) == null ? 'No CPA goal for this country'
         : 'No advice for this currency';
       return { tone: 'e', text: '—', why: why };
     }
-    if (row.advice === 'too_early') return { tone: 'e', text: 'Too early' };
+    if (row.early) return { tone: 'e', text: 'Too early' };
     if (!row.ftds) return { tone: 'r', text: 'No FTDs' };
     var d = Math.round(row.vs_goal_pct);
     return {
@@ -117,9 +119,15 @@
     };
   }
   function count(rows, advice) { return rows.filter(function (r) { return r.advice === advice; }).length; }
-  function counts(rows) {
-    var up = count(rows, 'raise'), down = count(rows, 'stop');
-    return (up ? '<span class="ct-up">' + up + ' raise</span>' : '') + (down ? '<span class="ct-down">' + down + ' stop</span>' : '');
+  /* My campaigns counts raise and stop; a buyer card counts check too. */
+  function counts(rows, withCheck) {
+    var up = count(rows, 'raise'), down = count(rows, 'stop'), check = withCheck ? count(rows, 'check') : 0;
+    return (up ? '<span class="ct-up">' + up + ' raise</span>' : '') + (down ? (withCheck ? ' ' : '') + '<span class="ct-down">' + down + ' stop</span>' : '') +
+      (check ? ' <span class="ct-warn">' + check + ' check</span>' : '');
+  }
+  /* Why a campaign is marked Check. */
+  function checkReason(r) {
+    return 'CPL ' + money(r.cpl, r.currency) + ' is above the ' + money(S.countries[r.country].max_cpl, r.currency) + ' limit';
   }
   /* A budget total only when every launch in it has a known budget. */
   function budget(rows) {
@@ -205,11 +213,10 @@
     var t = sum(rows), how = tone(rows), spent = rows.some(function (r) { return r.spend > 0; });
     var line = !S.data.stats_available ? 'No statistics' : !spent ? 'No spend'
       : 'CPL ' + per(t, sumAll(rows, late).leads) + ' · CPA ' + per(t, t.ftds);
-    var early = how === 'e' && rows.some(function (r) { return r.advice === 'too_early'; });
     return '<button type="button" class="ct-tile" data-ct-who="' + esc(key) + '" data-f="who:' + esc(key) + '" data-tone="' + how + '"' + pressed(on) + '>' +
       '<span class="ct-name"><span class="ct-n">' + esc(name) + '</span>' + (me ? ' <span class="ct-me">Me</span>' : '') + '</span>' +
       '<b>' + (S.data.stats_available ? t.ftds : '—') + ' FTDs</b><span class="ct-sub">' + line + '</span>' +
-      '<span>' + (counts(rows) || (early ? '<span class="ct-sub">Too early</span>' : '&nbsp;')) + '</span></button>';
+      '<span>' + (counts(rows, true) || '&nbsp;') + '</span></button>';
   }
   function tiles() {
     var rows = scope(), rest = lateScope(), by = {};
@@ -303,7 +310,8 @@
     return '<tr class="ct-row' + mineClass(r.mine) + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
       esc(launchName(r)) + '</b>' + phoneLine(who(r.mine, r.buyer), [r]) + '<td class="ct-l">' +
       who(r.mine, r.buyer) + numbers([r]) +
-      '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td>' + actions(r) + '</tr>';
+      '<td>' + (r.budget_day == null ? '' : money(r.budget_day, r.currency)) + '<td class="ct-last">' +
+      (r.advice === 'check' ? '<span class="ct-chk" title="' + checkReason(r) + '">Check CPL</span> ' : '') + actions(r) + '</tr>';
   }
 
   /* One table row that is not built yet: its data-f and how to make its HTML. */
@@ -391,9 +399,11 @@
 
   function card(r) {
     var t = sum([r]), res = result(r);
+    var note = r.advice === 'check' ? '<span class="ct-chk">' + checkReason(r) + '</span>'
+      : '<span class="ct-res" data-tone="' + res.tone + '">' + res.text + '</span>';
     return '<li class="ct-item' + (r.mine ? ' ct-mine' : '') + '"><div class="ct-line">' + flag(r.country) + '<b>' + esc(launchName(r)) + '</b><span class="ct-muted">' +
       esc((r.mine ? '' : buyerName(r.buyer) + ' · ') + r.account) + '</span></div><div class="ct-line"><span>' + r.ftds + ' FTDs · CPA ' + per(t, t.ftds) +
-      '</span><span class="ct-res" data-tone="' + res.tone + '">' + res.text + '</span>' + actions(r) + '</div></li>';
+      '</span>' + note + actions(r) + '</div></li>';
   }
   function column(key, title, rows) {
     var shown = S.more[key] ? rows : rows.slice(0, CARDS);
@@ -407,15 +417,16 @@
     function pick(advice, mine) {
       return base().filter(function (r) { return r.advice === advice && r.mine === mine; }).sort(function (a, b) { return ratio(a) - ratio(b); });
     }
+    var check = base().filter(function (r) { return r.advice === 'check'; }).sort(function (a, b) { return b.mine - a.mine || b.spend - a.spend; });
     return '<div class="ct-board">' + column('raise', 'Raise my budget', pick('raise', true)) + column('stop', 'Stop', pick('stop', true)) +
-      column('others', 'Duplicate from others', pick('raise', false)) + '</div>';
+      column('check', 'Check', check) + column('others', 'Duplicate from others', pick('raise', false)) + '</div>';
   }
 
   function notes() {
     var d = S.data, out = [];
     if (!d.stats_available) out.push('Statistics are not loaded yet. Numbers appear after the next refresh.');
     if (!d.teams.available) out.push('Teams are not available right now, so the team filter is off.');
-    if (d.countries.some(function (c) { return c.goal_source === 'unavailable'; })) out.push('Your CPA goals could not be read, so there is no advice.');
+    if (d.countries.some(function (c) { return c.goal_source === 'unavailable'; })) out.push('Your CPA goals could not be read, so there is no Raise or Stop advice.');
     return out.map(function (t) { return '<p class="ct-note" role="status">' + t + '</p>'; }).join('');
   }
 
@@ -610,7 +621,7 @@
       else if (d.ctView) S.view = d.ctView;
       else if (d.ctWho !== undefined) { if (d.ctWho === '') S.picked.clear(); else flip(S.picked, d.ctWho); }
       else if (d.ctMarket) S.market = d.ctMarket;
-      else if (d.ctAdvice !== undefined) { S.advice = d.ctAdvice; S.shut.clear(); }   // a chosen result starts opened
+      else if (d.ctAdvice !== undefined) { S.advice = S.advice === d.ctAdvice ? '' : d.ctAdvice; S.shut.clear(); }   // a chosen result starts opened; again = All
       else if (d.ctCountry !== undefined) flip(S.open, d.ctCountry);
       else if (d.ctAccount !== undefined) flip(S.advice ? S.shut : S.openAccounts, d.ctAccount);
       else if (d.ctMore) { showMore(d.ctMore, e.detail === 0); return; }

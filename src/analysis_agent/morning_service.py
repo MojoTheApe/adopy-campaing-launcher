@@ -69,22 +69,22 @@ def _linked_countries_for(label: str) -> List[str]:
         return []
 
 
-def _drop_hidden_accounts(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Убирает аккаунты, спрятанные кнопкой Remove на Accounts (hidden_accounts.json).
+def _drop_removed_accounts(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Убирает аккаунты, убранные кнопкой Remove (ACL-3601).
 
     Билдер собирает список из листа и карты, а не из /api/accounts-overview,
     поэтому фильтр Accounts до него не доходил. Ключ сравнения тот же, что у
     Remove. Не читается файл — показываем всё: лишняя строка лучше пропавшей.
     """
     try:
-        from src.web import hidden_accounts
+        from src.web import user_accounts
 
-        hidden = hidden_accounts.load()
-        if not hidden:
+        removed = user_accounts.removed_keys()
+        if not removed:
             return rows
         return [
             r for r in rows
-            if not hidden_accounts.is_hidden(str(r.get("account_label") or r.get("alias") or ""), hidden)
+            if not user_accounts.is_removed(str(r.get("account_label") or r.get("alias") or ""), removed)
         ]
     except Exception:  # noqa: BLE001
         return rows
@@ -403,7 +403,7 @@ def load_morning_report(
         # настоящее предупреждение, встав туда же, тоже осталось бы непрочитанным.
         # Сами аккаунты видны там, где они и нужны, — на карте аккаунтов.
 
-    account_rows = _drop_hidden_accounts(account_rows)
+    account_rows = _drop_removed_accounts(account_rows)
 
     assert enriched_df is not None
 
