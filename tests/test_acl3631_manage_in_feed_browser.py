@@ -62,6 +62,7 @@ class Stand(ContentsStand):
         self.previews, self.executed, self.ops = [], [], {}
         self.refuse: dict[str, str] = {}      # object id -> the preview is refused with this
         self.fail: dict[str, str] = {}        # object id -> Meta does not save it
+        self.card = None                      # the answer for the Duplicate panel
         self.before: dict[str, int] = {}      # object id -> the budget Meta reports, minor units
         self.history = [{"op_id": "op_old", "state": "Succeeded", "command": "set_status", "value": "PAUSED",
                          "actor": "Alex Moor", "created_at": "2026-12-01T10:00:00Z", "summary": "1 to change (status), 0 skipped",
@@ -133,7 +134,7 @@ class Stand(ContentsStand):
                 {"key": "campaign:100001", "level": "campaign", "id": "100001", "account": ACC, "name": "Demo Alpha",
                  "status": "on", "delivery": {}, "budget": {"kind": "ad_sets"}, "rejected": {"count": 2, "state": "ok", "ads": []}}]})
         if path == "/api/company-traffic/duplicate":       # the panel itself is tested in ACL-3632
-            return r.fulfill(status=409, json={"error": "Invented refusal."})
+            return r.fulfill(json=self.card) if self.card else r.fulfill(status=409, json={"error": "Invented refusal."})
         if path == "/rules/cells":
             return r.fulfill(json={"cells": {}})
         return super().route(r)
@@ -520,6 +521,36 @@ def test_bulk_bid_goes_to_the_ticked_ad_sets_and_duplicate_takes_every_ticked_ro
     expect(bar(box).get_by_role("button", name="Duplicate")).to_be_focused()
 
 
+UNKNOWN_CARD = {"form": {"fields": {"ad_count": "1"}}, "missing": [], "check": [], "source": "Demo source", "currency": "", "names": {},
+                "failed": False, "campaign": "", "name": ""}
+
+
+def test_bulk_duplicate_says_how_many_ad_sets_of_a_campaign_are_left_out(feed):
+    page = feed(adjust=lambda s: setattr(s, "card", UNKNOWN_CARD))
+    box = own(page)
+    tick(box, "c:100001")                                         # one ad set
+    tick(box, "c:100002")                                         # three ad sets, one of them from statistics only
+    bar(box).get_by_role("button", name="Duplicate").click()
+    panel = page.locator("dialog.dp")
+    expect(panel.locator(".dp-camp")).to_have_count(2)
+    expect(panel.get_by_text("Only ad set")).to_have_count(1)
+    expect(panel).to_contain_text(f"Only ad set {SET2} of 3 is copied.")
+
+
+def test_bulk_duplicate_leaves_out_ad_sets_of_an_unknown_campaign(feed):
+    def adjust(served):
+        served.card = UNKNOWN_CARD
+        served.data["campaigns"][1]["name"] = None
+    page = feed(adjust=adjust)
+    box = own(page)
+    tick(box, "c:100002")
+    expect(bar(box).get_by_role("button", name="Duplicate")).to_be_disabled()
+    tick(box, "c:100001")
+    bar(box).get_by_role("button", name="Duplicate").click()
+    expect(page.locator("dialog.dp .dp-camp")).to_have_count(1)
+    expect(page.locator("dialog.dp h2")).to_have_text(SET1)
+
+
 def test_rules_rejected_ads_and_history_are_reached_inside_the_account(feed):
     page = feed()
     box = own(page)
@@ -674,6 +705,14 @@ def test_a_busy_row_is_not_sent_again_alone_or_in_bulk(feed):
     save(page).click()
     expect(dialog(page).locator("table.acm-diff tr")).to_have_count(1)
     assert sent(page)[1:] == [("set_budget", "55", [("campaign", "100002")], ACC)]
+    dialog(page).get_by_role("button", name="Cancel").click()
+    for name, value in (("Turn off", "PAUSED"), ("Turn on", "ACTIVE")):
+        with page.expect_request("**/campaign-commands/preview"):
+            bar(box).get_by_role("button", name=name).click()
+        assert sent(page)[-1] == ("set_status", value, [("campaign", "100002")], ACC)
+        expect(row(box, "c:100002").locator('[aria-busy="true"]').first).to_be_visible()
+        dialog(page).get_by_role("button", name="Cancel").click()
+        expect(row(box, "c:100002").locator('[aria-busy="true"]')).to_have_count(0)
 
 
 def test_one_refused_budget_is_named_and_the_others_are_saved(feed):
@@ -757,6 +796,53 @@ def test_one_unanswered_availability_question_does_not_switch_the_controls_off(f
     switch(box, "c:100001").click()
     confirm(page)
     expect(row(box, "c:100001").locator(".ct-fm-said")).to_have_text("Saved")
+
+
+@pytest.mark.parametrize("budget_window", [False, True])
+def test_a_page_error_after_the_command_was_sent_does_not_say_not_sent(feed, budget_window):
+    page = feed()
+    page.evaluate("() => { window.acmCommands.home.settle = () => { throw new Error('invented page error'); }; }")
+    box = own(page)
+    if budget_window:
+        budget(box, "c:100001").click()
+        window(page).get_by_role("button", name="+10%").click()
+        save(page).click()
+    else:
+        switch(box, "c:100001").click()
+    confirm(page)
+    said = row(box, "c:100001").locator(".ct-fm-said")
+    expect(said).to_contain_text("The result is not known.")
+    expect(said).not_to_contain_text("Not sent")
+    assert len(page.served.executed) == 1
+
+
+def test_an_account_under_two_statistics_names_is_still_managed(feed):
+    def adjust(served):
+        rows = served.traffic["rows"]
+        rows.append({**next(r for r in rows if r["account"] == ACC), "account": ACC + " PE"})
+        served.answers[ACC + " PE"] = lambda made: served.data
+    page = feed(adjust=adjust)
+    box = own(page)
+    assert {q["account"] for q in page.served.contents} == {ACC, ACC + " PE"}
+    switch(box, "c:100001").click()
+    confirm(page)
+    expect(switch(box, "c:100001")).to_have_attribute("aria-checked", "false")
+    assert sent(page) == [("set_status", "PAUSED", [("campaign", "100001")], ACC)] and not page.errors, page.errors
+
+
+def test_a_row_drawn_for_another_account_is_not_managed(feed):
+    page = feed()
+    box = own(page)
+    at = switch(box, "c:100001")
+    expect(at).to_be_visible()
+    handle = at.element_handle()
+    page.evaluate("""() => { window.__find = Array.prototype.find;
+      Array.prototype.find = function (f, me) { const x = window.__find.call(this, f, me);
+        return x && x.key === 'c:100001' && x.account ? Object.assign({}, x, { account: 'Demo_AM05' }) : x; }; }""")
+    handle.evaluate("n => n.click()")
+    page.evaluate("() => { Array.prototype.find = window.__find; }")
+    page.wait_for_timeout(200)
+    assert page.served.previews == [] and not page.errors, page.errors
 
 
 def test_a_lost_answer_does_not_send_the_person_to_a_button_that_is_not_here(feed):

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.analysis_agent import account_spend, campaign_inventory as ci
-from src.web import account_contents as ac, company_teams, home_actions as ha, staging_budgets as budgets, team_accounts, warm_api
+from src.web import account_contents as ac, company_teams, home_actions as ha, publish_jobs, staging_budgets as budgets, team_accounts, warm_api
 from src.web import operational_auth as auth
 from src.web import app as web
 from tests import test_acl1800_campaign_commands as fb
@@ -184,7 +184,112 @@ def test_open_takes_the_profile_of_the_assignment_and_the_state_is_shown(lead, m
     assert warm_api._JOBS.pop("j")["results"][ACC]["code"] == "denied" and len(opened) == 1
 
 
+def test_close_takes_the_profile_of_the_assignment_and_only_while_the_right_is_there(lead, monkeypatch):
+    closed = []
+
+    class Registry:
+        def close_one(self, label, entry):
+            auth.verify_entry(entry, label)
+            closed.append((label, entry.profile_id))
+            return {"ok": True, "code": "closed"}
+
+    monkeypatch.setattr(warm_api, "_registry", Registry)
+    monkeypatch.setattr(warm_api, "_guard", lambda: None)
+    assert warm_api.close_profiles([ACC], True)[0]["results"][ACC]["ok"] and closed == [(ACC, TEAM_PROFILE)]
+    lead["actor"]["role"] = "admin"
+    assert warm_api.close_profiles([ACC], True)[0]["results"][ACC]["code"] == "denied"
+    lead["actor"]["role"] = "team_lead"
+    lead["accounts"].pop()
+    assert warm_api.close_profiles([ACC], True)[0]["results"][ACC]["code"] == "denied" and len(closed) == 1
+
+
+# -- open on my laptop --------------------------------------------------------
+
+@pytest.fixture
+def laptop(lead, monkeypatch):
+    """The real take and return; only Multilogin, the slot coordinator and the pause record are stand-ins."""
+    stopped = []
+    coordinator = SimpleNamespace(profile_status=lambda pid: {"running": 0, "waiting": 0}, drop_profile=lambda pid, reason: True)
+
+    def stop(entry, label):
+        auth.verify_entry(entry, label)
+        stopped.append((label, entry.profile_id))
+        return "closed"
+    monkeypatch.setattr(publish_jobs, "_coordinator", lambda: coordinator)
+    monkeypatch.setattr(publish_jobs, "_profile_gone_on_server", lambda entry: True)
+    monkeypatch.setattr("src.fb_ads_rpa.mlx_profiles.open_profiles_detailed", lambda: [])
+    monkeypatch.setattr("src.fb_ads_rpa.browser.stop_profile_on_request", stop)
+    monkeypatch.setattr("src.fb_api.stop_log.record_stop", lambda key: None)
+    monkeypatch.delenv("ACL_MULTI_NODE", raising=False)
+    monkeypatch.delenv("ACL_PROFILE_COORDINATION", raising=False)
+    return stopped
+
+
+def hold_state(role="team_lead"):
+    got = client_call("GET", f"/api/buyer-holds?accounts={ACC}", headers={"x-acl-web-role": role})
+    return got.json()["accounts"][ACC]
+
+
+def test_a_lead_takes_a_team_profile_to_the_laptop_and_gives_it_back(lead, laptop):
+    before = map_file().read_bytes()
+    assert (hold_state()["known"], hold_state()["held"]) == (True, False)
+    assert hold_state("admin")["known"] is False
+    got = client_call("POST", "/api/buyer-holds/take", json={"account": ACC})
+    assert got.status_code == 200 and got.json()["profile"]["profile_id"] == TEAM_PROFILE, got.text
+    assert laptop == [(ACC, TEAM_PROFILE)] and hold_state()["mine"] is True
+    lead["accounts"].pop()                                  # out of the team: what was taken can still be given back
+    got = client_call("POST", "/api/buyer-holds/return", json={"account": ACC})
+    assert got.status_code == 200 and got.json()["held"] is False, got.text
+    lead["accounts"].append(member_row())
+    assert hold_state()["held"] is False and map_file().read_bytes() == before
+
+
+@pytest.mark.parametrize("who", ["admin", "buyer", "former lead"])
+def test_nobody_else_takes_or_returns_a_member_profile(lead, laptop, who):
+    if who == "former lead":
+        lead["accounts"].pop()
+    else:
+        lead["actor"]["role"] = who
+    for action in ("take", "return"):
+        assert client_call("POST", f"/api/buyer-holds/{action}", json={"account": ACC}).status_code in (403, 409)
+    assert laptop == []
+
+
 # -- what the page of a lead gets ---------------------------------------------
+
+@pytest.mark.parametrize("role, web_mode, lead_flag", [("team_lead", True, True), ("admin", True, False), ("buyer", True, False),
+                                                       ("team_lead", False, False)])
+def test_only_a_lead_on_the_website_is_told_to_ask_for_team_accounts(env, monkeypatch, role, web_mode, lead_flag):  # noqa: F811
+    from src.web import company_traffic as ct, web_child
+
+    monkeypatch.setattr(ct, "_refusal", lambda who=None: who.update(role=role) if who is not None else None)
+    monkeypatch.setattr(web_child, "is_web_child", lambda: web_mode)
+    status, data = ct.read("2026-03-01", "2026-03-31")
+    assert status == 200 and data["lead"] is lead_flag
+
+
+@pytest.mark.parametrize("line, name, same", [
+    ("Elf191", "Elf191 PE", True), ("KLD B90", "kld b90  CO", True), ("KLD_BFL_J33", "FacebookMKTOBFLJ33 SA", True),
+    ("Elf191 SA", "Elf191 PE", False), ("Elf191 PE", "Elf191", False), ("Elf19", "Elf191 PE", False), ("KLD B93", "KLD B90", False),
+    ("KLD Media", "KLD B90", False), ("KLD", "KLD B90", False), ("KLD_BFL_J33 PE", "KLD_BFL_J33 SA", False), ("", "Elf191", False)])
+def test_a_line_is_short_for_an_account_only_without_a_tail_of_its_own(line, name, same):
+    assert auth.short_name_of(line, name) is same
+
+
+@pytest.mark.parametrize("line, names, taken", [
+    ("elf191  PE", ["Elf191 PE"], True), ("Elf191", ["Elf191 PE"], True), ("Elf191 SA", ["Elf191 PE"], False),
+    ("Elf191", ["Elf191 PE", "Elf191 SA"], False), ("Elf191", ["Elf191 PE", "Elf191"], False), ("KLD B93", ["KLD B90"], False)])
+def test_the_saved_list_is_given_only_to_the_line_of_that_account(monkeypatch, line, names, taken):
+    gateway(monkeypatch, name=names[0])
+    history(monkeypatch, "2026-03-04T06:00:00Z")
+    rows = [member_row(account_name=name, assignment_ref=str(n) * 64) for n, name in enumerate(names, 2)]
+    monkeypatch.setattr(auth, "scope", lambda: {"accounts": rows + [member_row(account_name="Elf191 CO", user_email="x@example.test",
+                                                                               assignment_ref="9" * 64)]})
+    if taken:
+        assert team_accounts.saved_list(REF, line).account == names[0]
+    else:
+        with pytest.raises(auth.Denied, match="another account"):
+            team_accounts.saved_list(REF, line)
 
 def test_the_list_names_buyers_without_emails_and_says_the_state(cfg, client, monkeypatch):  # noqa: F811
     seed(cfg, BUYER, "Demo One", note="hi", snap=snapshot("Demo One", account_status=2, disable_reason=1))
@@ -264,6 +369,26 @@ def test_a_team_account_shows_the_saved_campaigns_by_id(world, monkeypatch):  # 
     history(monkeypatch, "2026-03-04T08:00:00Z")                      # the lead's own later change, only what Meta confirmed
     camp = contents()["campaigns"][0]
     assert (camp["budget"]["amount"], camp["status"]) == (70.0, "ACTIVE")
+
+
+@pytest.mark.parametrize("buyer_at, amount", [("2026-03-04T07:30:00+00:00", 70.0), ("2026-03-04T08:30:00+00:00", 60.0)])
+def test_the_later_change_of_the_two_people_is_shown(world, monkeypatch, buyer_at, amount):  # noqa: F811
+    raw = gateway(monkeypatch)["snapshot"]
+    history(monkeypatch, "2026-03-04T08:00:00Z")
+    ci.put_confirmed(raw, [{"level": "campaign", "id": "1", "field": "daily_budget", "saved": 6000, "result": "saved"}], at=buyer_at)
+    assert contents()["campaigns"][0]["budget"]["amount"] == amount
+
+
+def test_the_time_of_a_confirmed_change_is_kept_until_the_next_reading(monkeypatch, tmp_path):
+    monkeypatch.setattr(ci, "_store_path", lambda: tmp_path / "inventory.json")
+    snap = ci.Snapshot(account="AccB", state="ok", finished_at_utc="2026-03-04T07:00:00+00:00",
+                       campaigns=[{"id": "1", "status": "ACTIVE", "daily_budget": 5000}])
+    ci._put_result(snap)
+    ci.apply_confirmed("AccB", [{"level": "campaign", "id": "1", "field": "status", "saved": "PAUSED", "result": "saved"}])
+    camp = ci._load_all()["AccB"]["snapshot"]["campaigns"][0]
+    assert camp["status"] == "PAUSED" and set(camp["changed_at"]) == {"status"} and camp["changed_at"]["status"].endswith("+00:00")
+    ci._put_result(ci.Snapshot(account="AccB", state="ok", campaigns=[{"id": "1", "status": "ACTIVE"}]))
+    assert "changed_at" not in ci._load_all()["AccB"]["snapshot"]["campaigns"][0]
 
 
 @pytest.mark.parametrize("answer, words", [({"status": 403, "error": "Outside."}, "Outside."), ({"name": "Other 5"}, "another account"),

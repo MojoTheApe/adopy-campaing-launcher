@@ -20,6 +20,7 @@ from tests.test_acl3630_account_actions_browser import acts, feed_reload, line, 
 from tests.test_acl3631_manage_in_feed_browser import EVIL, dialog, row, switch
 from tests.test_builder_duplicate_buttons import browser  # noqa: F401
 from tests.test_web_home import EMAIL
+from src.web.app import templates
 
 TEAM, OTHER = "Demo_NV21", "Demo_BO11"          # an account of the lead's team, and one of another team
 SHOTS = os.environ.get("ACL_SHOTS", "")
@@ -45,6 +46,7 @@ class Stand(managed.Stand):
                      team_item("Demo_AM01", "alex moor", own=True)]
         self.team_status, self.team_asked, self.refs, self.notes = 200, 0, [], []
         self.warm, self.note_answer = {}, None
+        self.hold, self.taken, self.closed = {"known": True, "held": False}, [], None
         for key in ("campaigns", "adsets", "ads"):
             for x in self.data[key]:
                 x["account"] = TEAM
@@ -75,11 +77,20 @@ class Stand(managed.Stand):
             return r.fulfill(json={"ok": False, "account": TEAM, "reason": "Invented refusal."})
         if path == "/warm/state":
             return r.fulfill(json={"available": True, "actions": True, "reason": "", "accounts": {
-                a: {"state": self.warm.get(a, "closed"), "closable": True} for a in query.get("account", [])}})
+                a: {"state": self.warm.get(a, "closed"), "closable": self.warm.get(a) == "warm"} for a in query.get("account", [])}})
         if path == "/warm/open":
             assert r.request.post_data_json["accounts"] == [TEAM]
             self.warm[TEAM] = "warm"
             return r.fulfill(status=202, json={"job_id": "j1"})
+        if path == "/warm/close":
+            self.closed = r.request.post_data_json
+            self.warm.clear()
+            return r.fulfill(json={"results": {TEAM: {"ok": True, "code": "closed"}}})
+        if path == "/api/buyer-holds":
+            return r.fulfill(json={"accounts": {a: self.hold for a in query["accounts"][0].split(",")}})
+        if path == "/api/buyer-holds/take":
+            self.taken.append(r.request.post_data_json["account"])
+            return r.fulfill(json={"ok": True, "hold": {"held": True, "by": "Lead", "until": "18:00"}, "profile": {"account": TEAM}})
         if path == "/warm/job/j1":
             return r.fulfill(json={"state": "done", "results": {TEAM: {
                 "ok": True, "state": "ok", "code": "", "status_read": "skipped", "status_reason": "team",
@@ -95,6 +106,7 @@ def feed(browser, monkeypatch, tmp_path):  # noqa: F811
     contexts, stands = [], []
 
     def make(width=1440, theme="", font="", lead=True, adjust=None):
+        monkeypatch.setitem(templates.env.globals, "web_storage_ns", lambda: "demo")        # team accounts are on the website only
         served = Stand(site.render(monkeypatch, tmp_path, site.amap(monkeypatch, tmp_path), "", EMAIL), lead_traffic(lead))
         if adjust:
             adjust(served)
@@ -132,7 +144,7 @@ def test_team_accounts_stand_between_own_and_others_with_a_tag_a_stripe_and_no_r
     box = acts(page, TEAM, "Peru")
     expect(box.locator(".ct-notef")).to_have_count(1)
     expect(box.get_by_role("button", name="Open", exact=True)).to_be_visible()
-    expect(box.locator(".ct-ic")).to_have_count(0)
+    expect(box.locator("[data-ct-unlink], [data-ct-bin]")).to_have_count(0)
     other = line(page, OTHER, "Peru")
     expect(other.locator(".ct-teamtag, .ct-own-acts")).to_have_count(0)
     order = [n for n in names(page, "Peru") if n]
@@ -308,6 +320,92 @@ def test_a_team_line_manages_only_its_own_account_also_under_a_hub_name_with_a_t
     dialog(page).get_by_role("button", name="Confirm").click()
     expect(switch(box, "c:100001")).to_have_attribute("aria-checked", "false")
     assert {p["account"] for p in page.served.previews} == {hub} and not page.errors, page.errors
+
+
+def rename(served, old, new):
+    for r in served.traffic["rows"]:
+        if r["account"] == old:
+            r.update(account=new, account_key=account_key(new))
+
+
+@pytest.mark.parametrize("statistics, hub", [("Elf191 SA", "Elf191 PE"), ("KLD B93", "KLD B90"), ("KLD Media", "KLD B90")])
+def test_a_line_with_another_tail_is_not_the_team_account(feed, statistics, hub):
+    def adjust(served):
+        rename(served, TEAM, statistics)
+        served.team[0] = team_item(hub, note="of another account")
+        served.answers = {statistics: lambda made: {**made, "team": False, "mine": False}}
+    page = feed(adjust=adjust)
+    expect(acts(page, "Demo_NV22", "Kuwait")).to_have_count(1)
+    found = line(page, statistics, "Peru")
+    expect(found.locator(".ct-teamtag, .ct-own-acts, .ct-notef, [data-ct-open], [data-ct-laptop]")).to_have_count(0)
+    box = opened(page, statistics, "Peru")
+    expect(box.locator('[role="switch"], [data-fm], [data-ha="stop"], [data-ha="raise"]')).to_have_count(0)
+    assert page.served.refs == [(statistics, "")] and not page.errors, page.errors
+
+
+@pytest.mark.parametrize("statistics, hub", [("Elf191", "Elf191 PE"), ("KLD B90", "KLD B90 CO")])
+def test_a_line_without_a_tail_is_the_only_account_of_its_number(feed, statistics, hub):
+    def adjust(served):
+        rename(served, TEAM, statistics)
+        served.team[0] = team_item(hub, note="call today")
+    page = feed(adjust=adjust)
+    expect(acts(page, statistics, "Peru").locator(".ct-notef")).to_have_text("call today")
+
+    def two(served):
+        adjust(served)
+        served.team.append(team_item(statistics + " SA"))
+    page = feed(adjust=two)
+    expect(acts(page, "Demo_NV22", "Kuwait")).to_have_count(1)
+    expect(line(page, statistics, "Peru").locator(".ct-teamtag")).to_have_count(0)
+
+
+def test_the_account_of_another_buyer_with_the_same_name_is_not_joined(feed):
+    page = feed(adjust=lambda s: s.team.__setitem__(0, team_item(buyer="somebody else")))
+    expect(acts(page, "Demo_NV22", "Kuwait")).to_have_count(1)
+    expect(line(page, TEAM, "Peru").locator(".ct-teamtag, .ct-own-acts")).to_have_count(0)
+
+
+def test_an_account_that_is_not_ready_has_the_note_only(feed):
+    page = feed(adjust=lambda s: s.team.__setitem__(0, team_item(ready=False)))
+    box = acts(page, TEAM, "Peru")
+    expect(box.locator(".ct-notef")).to_have_count(1)
+    expect(box.locator("button")).to_have_count(0)
+    inside = opened(page, TEAM, "Peru")
+    expect(inside.locator('[role="switch"], [data-fm]')).to_have_count(0)
+
+
+def test_the_lead_opens_a_team_account_on_the_laptop(feed):
+    page = feed()
+    box = acts(page, TEAM, "Peru")
+    box.get_by_role("button", name="Open on my laptop").click()
+    expect(box.locator(".acl-bh-slot")).to_contain_text("with buyer Lead until 18:00")
+    assert page.served.taken == [TEAM] and not page.errors, page.errors
+
+
+def test_where_only_the_buyer_may_take_the_profile_the_lead_is_told(feed):
+    page = feed(adjust=lambda s: setattr(s, "hold", {"known": False, "coordinated": True, "handoff": "server", "note": "", "buttons": []}))
+    box = acts(page, TEAM, "Peru")
+    box.get_by_role("button", name="Open on my laptop").click()
+    expect(box.locator(".ct-aerr")).to_have_text("Only the buyer of this account can open it on a laptop.")
+    assert page.served.taken == []
+
+
+def country_menu(page):
+    page.locator('#ct-body [data-ct-menu="Peru"]').click()
+    return page.locator("#ct-menu").get_by_role("menuitem", name="Close team profiles")
+
+
+def test_the_lead_closes_a_team_profile_that_is_open_here(feed):
+    page = feed()
+    box = acts(page, TEAM, "Peru")
+    expect(country_menu(page)).to_have_attribute("aria-disabled", "true")
+    page.keyboard.press("Escape")
+    box.get_by_role("button", name="Open", exact=True).click()
+    expect(box.locator(".ct-opened")).to_be_visible()
+    country_menu(page).click()
+    page.get_by_role("button", name="Close profiles", exact=True).last.click()
+    expect(box.locator(".ct-opened")).to_be_hidden()
+    assert page.served.closed == {"accounts": [TEAM], "confirm": True} and not page.errors, page.errors
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])

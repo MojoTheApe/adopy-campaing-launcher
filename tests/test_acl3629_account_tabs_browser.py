@@ -603,6 +603,21 @@ def test_one_ad_set_under_two_statistics_names_is_one_row_with_the_sum(feed):
     assert "May be more" not in box.inner_text()
 
 
+@pytest.mark.parametrize("goals, shown", [((100, 200, 100), None), ((100, 100, 100), 100), ((None, 100, None), 100)])
+def test_different_goals_of_one_ad_set_give_no_goal(feed, goals, shown):
+    names = ("Demo_AM01", "Demo_AM01 PE", "Demo_AM01 SA")
+    page = feed(traffic=site.answer(site.frame([(0, "Peru", name, 1, 100, 10, 2) for name in names])), accounts=[("Demo_AM01", "Peru", "")])
+
+    def with_goal(goal):
+        return lambda data: {**data, "adsets": [{**a, "goal": goal} for a in data["adsets"]]}
+    page.served.answers = {name: with_goal(goal) for name, goal in zip(names, goals)}
+    page.evaluate("""() => { const real = window.aclFeedManage.panel;
+      window.aclFeedManage.panel = (...a) => { window.__data = a[2]; return real(...a); }; }""")
+    expect(rows_of(opened(page, "Demo_AM01", "Peru"))).to_have_count(1)
+    assert len(page.served.contents) == 3
+    assert page.evaluate("window.__data.adsets.map(a => a.goal)") == [shown]
+
+
 def test_a_saved_twin_with_unknown_numbers_has_no_buttons(feed):
     page = feed()
 

@@ -100,7 +100,7 @@ def saved_list(ref: str, account: str):
     status, data = call("/team/inventory", {"assignment_ref": ref})
     if status != 200 or not data.get("ok"):
         raise operational_auth.Denied(status if status >= 400 else 503, str(data.get("error") or UNAVAILABLE_MESSAGE))
-    if data.get("own") or not operational_auth.same_label(data.get("account_name"), account):
+    if data.get("own") or not _is_line_of(account, data.get("account_name"), ref):
         raise operational_auth.Denied(409, NOT_THIS_ACCOUNT)
     raw = data.get("snapshot")
     if not isinstance(raw, dict):
@@ -110,8 +110,24 @@ def saved_list(ref: str, account: str):
     return ci._snapshot_from(raw)  # noqa: SLF001
 
 
+def _is_line_of(line: str, name, ref: str) -> bool:
+    """The line of the statistics is this account: its full name, or its number while the buyer has one such account.
+
+    The same rule as `teamItem` of company_traffic.js. Only the short name asks the Hub about the other accounts."""
+    if operational_auth.spelled(line) == operational_auth.spelled(name):
+        return True
+    if not operational_auth.short_name_of(line, name):
+        return False
+    rows = [row for row in operational_auth.scope()["accounts"] if isinstance(row, dict)]
+    owner = next((row.get("user_email") for row in rows if row.get("assignment_ref") == ref), None)
+    fits = [row.get("assignment_ref") for row in rows if row.get("user_email") == owner and (
+        operational_auth.spelled(row.get("account_name")) == operational_auth.spelled(line)
+        or operational_auth.short_name_of(line, row.get("account_name")))]
+    return owner is not None and fits == [ref]
+
+
 def _put_own_changes(raw: dict, saved_at) -> None:
-    """Meta confirmed them, but the owner's list is read again only on the owner's side."""
+    """Meta confirmed them, but the owner's list is read again only on the owner's side. A later change by the owner stays."""
     from src.analysis_agent import campaign_inventory as ci
     from src.fb_api import commands
 
@@ -120,6 +136,6 @@ def _put_own_changes(raw: dict, saved_at) -> None:
         for op in reversed(commands.get_store().history(limit=500)):
             if op.get("account") == raw["account"] and op.get("updated_at") and (
                     datetime.fromisoformat(op["updated_at"].replace("Z", "+00:00")) > read):
-                ci.put_confirmed(raw, op.get("affected") or [])
+                ci.put_confirmed(raw, op.get("affected") or [], at=op["updated_at"])
     except (TypeError, ValueError):
         log.warning("Team data: the time of the saved list is not known, own changes are not added")

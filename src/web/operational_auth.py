@@ -187,6 +187,20 @@ def same_label(one, other) -> bool:
     return account_key(one) == account_key(other) or bool(_number(one)) and _number(one) == _number(other)
 
 
+def spelled(name) -> str:
+    return " ".join(_text(name).split()).casefold()
+
+
+def short_name_of(line, name) -> bool:
+    """ACL-3635: `line` stops at its account number ("Elf191", "KLD B90") and `name` is that number with a tail, or the same
+    account by an explicit rule. A line with a tail of its own ("Elf191 SA", "KLD Media") is never short for another name."""
+    words = spelled(line).split(" ")
+    if not any(ch.isdigit() for ch in words[-1]) or any(ch.isdigit() for word in words[:-1] for ch in word):
+        return False
+    return (spelled(name).startswith(spelled(line) + " ")
+            or len(words) == 1 and account_names.account_key(line) == account_names.account_key(name))
+
+
 def _binding(value) -> tuple[str, str]:
     while isinstance(value, (tuple, list)) and value:
         value = value[0]
@@ -270,9 +284,6 @@ def note_identity(rows: Iterable[dict], owner: str, records: dict) -> Callable[[
     A label is an assignment only with proof: the Hub name, an explicit alias rule, or a list saved under the label from the
     same ad account and profile. One number with another tail ("Elf191 SA", "Elf191 PE") proves nothing. In doubt a label
     stays itself, because one note of two accounts would erase the other."""
-    def spelled(name) -> str:
-        return " ".join(_text(name).split()).casefold()
-
     own: dict[str, list[tuple[str, str]]] = {}
     for row in rows:
         if isinstance(row, dict) and _text(row.get("user_email")).lower() == owner.strip().lower():

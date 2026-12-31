@@ -115,11 +115,24 @@
   }
   /* -- campaigns and cards ------------------------------------------------- */
 
+  function markOf(item) { return (item.got && item.got.campaign) || item.key; }
+  function doneKey(item, account) { return JSON.stringify([item.key, fold(account.name)]); }
+  /* Opened cards are kept by row, not by campaign: what is known about a campaign can change between two presses. */
+  function openedRows(item, account) {
+    var rows = P.items.filter(function (i) { return markOf(i) === markOf(item); });
+    return { all: rows.length, open: rows.filter(function (i) { return P.done.has(doneKey(i, account)); }).length };
+  }
+  /* Only when every ticked row of the campaign is in a card: an extra card is seen and deleted, a lost ad set is not. */
+  function opened(item, account) { var n = openedRows(item, account); return n.open === n.all; }
+  function partly(item) {
+    var names = accounts().filter(function (a) { var n = openedRows(item, a); return n.open && n.open < n.all; }).map(function (a) { return a.name; });
+    return names.length ? 'A card with a part of this campaign is already open in ' + names.join(', ') + '. The next card has the whole campaign.' : '';
+  }
   /* Two ticked ad sets of one campaign copy the same composition: one card. */
   function campaigns() {
     var seen = new Set();
     return P.items.filter(function (i) {
-      var id = (i.got && i.got.campaign) || i.key;
+      var id = markOf(i);
       if (i.error || seen.has(id)) return false;
       seen.add(id);
       return true;
@@ -129,8 +142,7 @@
     var list = chosen(), out = [];
     campaigns().forEach(function (item) {
       list.forEach(function (a) {
-        var id = JSON.stringify([(item.got && item.got.campaign) || item.key, fold(a.name)]);
-        if (!P.done.has(id)) out.push({ item: item, account: a, id: id });
+        if (!opened(item, a)) out.push({ item: item, account: a });
       });
     });
     return out;
@@ -167,11 +179,14 @@
       // The card must be what the panel said.
       if (madeOf(got) !== pair.said) {
         item.got = got;
-        throw new Error('What is known about this campaign has changed. Check it above and press again.');
+        throw Object.assign(new Error('changed'), { changed: true });
       }
       var cid = window.aclCompanyTraffic.builderSlug(name, item.row.country);
       if (!cid) throw new Error('The Builder block of ' + name + ' could not be opened. Try again.');
-      return window.aclAddBuild(cid, name, got).then(function () { panel.done.add(pair.id); });
+      return window.aclAddBuild(cid, name, got).then(function () {
+        panel.made += 1;
+        panel.items.forEach(function (i) { if (markOf(i) === markOf(item)) panel.done.add(doneKey(i, pair.account)); });
+      });
     });
   }
 
@@ -180,6 +195,7 @@
     if (panel.busy || !list.length || otherBuyer()) return;
     // what the person saw when they pressed: a change found on the way stops the other cards of this campaign too
     list.forEach(function (pair) { pair.said = madeOf(pair.item.got); });
+    var changed = [];
     panel.busy = true;
     panel.failed = [];
     var run = list.reduce(function (before, pair, n) {
@@ -188,6 +204,10 @@
         panel.status = 'Opening card ' + (n + 1) + ' of ' + list.length + '…';
         paint();
         return open(pair, panel).catch(function (e) {
+          if (e.changed) {                             // said once, however many accounts it was for
+            if (changed.indexOf(nameOf(pair.item)) === -1) changed.push(nameOf(pair.item));
+            return;
+          }
           panel.failed.push(nameOf(pair.item) + ' → ' + pair.account.name + ': ' + (e.message || String(e)));
         });
       });
@@ -196,8 +216,9 @@
       if (P !== panel) return;
       panel.busy = false;
       panel.status = '';
+      if (changed.length) panel.failed.unshift('What is known about ' + changed.join(', ') + ' has changed. Check it above and press again.');
       if (!panel.failed.length) return close();
-      var made = panel.done.size;
+      var made = panel.made;
       if (made) panel.status = plural(made, 'card') + (made === 1 ? ' is' : ' are') + ' open in Builder.';
       paint();
     });
@@ -227,6 +248,7 @@
       var note = el('p', item.got.source, 'dp-muted');
       if (item.got.failed) note.append(' ', button('Try again', 'retry:' + item.key, function () { load(item); paint(); }));
       box.appendChild(note);
+      if (partly(item)) box.appendChild(el('p', partly(item), 'dp-need dp-pre'));
       if (leftOut(item)) box.appendChild(el('p', leftOut(item), 'dp-need dp-pre'));
       var need = el('div', null, 'dp-need'), fill = toFill(item.got, chosen());
       need.appendChild(el('p', 'You fill in: ' + (fill.join(', ') || 'nothing')));
@@ -259,7 +281,7 @@
     dot.setAttribute('data-state', a.state);
     dot.setAttribute('aria-hidden', 'true');
     var right = inHere ? STATES[a.state] : (off ? STATES[a.state] + ' · ' : '') + a.countries.join(', ');
-    var made = campaigns().some(function (i) { return P.done.has(JSON.stringify([(i.got && i.got.campaign) || i.key, fold(a.name)])); });
+    var made = campaigns().some(function (i) { return opened(i, a); });
     var words = el('span', right + (made ? ' · card opened' : ''), 'dp-right');
     if (off && a.note) words.appendChild(el('small', a.note));
     label.append(box, dot, el('span', a.name, 'dp-name'), words);
@@ -360,7 +382,7 @@
     d.addEventListener('close', function () { if (P && P.dialog === d) close(); });
     d.addEventListener('keydown', keys);
     document.body.appendChild(d);
-    P = { dialog: d, items: items, ticks: new Set(), done: new Set(), failed: [], status: '', busy: false,
+    P = { dialog: d, items: items, ticks: new Set(), done: new Set(), made: 0, failed: [], status: '', busy: false,
       opener: opener || null, focus: opener ? opener.getAttribute('data-f') : '' };
     d.showModal();
     x.focus();
