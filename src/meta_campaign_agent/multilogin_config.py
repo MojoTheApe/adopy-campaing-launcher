@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from config.paths import refresh_shared_multilogin
+
 
 @dataclass(frozen=True)
 class MultiloginInstanceConfig:
@@ -22,6 +24,8 @@ def get_multilogin_instance(instance_id: str = "A") -> MultiloginInstanceConfig:
     if key not in ("A", "B"):
         raise ValueError(f"multilogin_instance must be A or B, got {instance_id!r}")
 
+    # ACL-3591: the returned config keeps this token, so one operation never sees it change.
+    refresh_shared_multilogin()
     token = (os.environ.get(f"MULTILOGIN_AUTOMATION_TOKEN_{key}") or "").strip()
     if not token:
         raise ValueError(f"MULTILOGIN_AUTOMATION_TOKEN_{key} is not set in .env")

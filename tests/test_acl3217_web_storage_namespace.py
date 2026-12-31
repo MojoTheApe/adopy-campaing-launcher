@@ -28,12 +28,14 @@ def snippet(monkeypatch, user: str | None) -> str:
     return templates.env.from_string('<head>{% include "_web_storage.html" %}<meta charset="utf-8">').render()
 
 
-# ── desktop: byte-identical ─────────────────────────────────────────────
+# ── desktop: the keys stay as they are ──────────────────────────────────
 
-def test_desktop_renders_nothing(monkeypatch):
-    assert snippet(monkeypatch, None) == '<head><meta charset="utf-8">'
-    monkeypatch.setenv(USER_ENV, "   ")
-    assert templates.env.from_string('{% include "_web_storage.html" %}').render() == ""
+def test_desktop_does_not_touch_the_storage(monkeypatch):
+    for user in (None, "   "):
+        html = snippet(monkeypatch, user)
+        assert "localStorage" not in html and "data-acl-web-storage" not in html
+        assert html.count("<script") == 1 and "data-acl-page-person" in html      # ACL-3603
+    assert "data-acl-page-person" not in snippet(monkeypatch, USER_A)
 
 
 def test_every_page_loads_the_namespace_before_anything_else():

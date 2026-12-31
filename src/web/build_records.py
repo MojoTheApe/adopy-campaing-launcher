@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from config import signed_in
 from src.web import build_fields, user_accounts as ua
 
 log = logging.getLogger(__name__)
@@ -267,11 +268,13 @@ def _owner() -> dict:
 
     if web_child.is_web_child():
         return {"owner": web_child.web_user()}
+    if email := signed_in.current():              # ACL-3603: the person the job was started by
+        return {"owner": email}
     record = ua._read_key_record()
     email, grant = ua._email_of(ua.load_key()), ua._google_binding()
     if not email and grant and grant != record.get("google_binding"):
         return {"owner": "", "grant": grant}         # вошёл уже другой человек: прежнему запись не отдаём
-    return {"owner": email or ua._email_of(str(record.get("key") or "")) or ua._workspace_email(record).lower()}
+    return {"owner": email or ua._email_of(str(record.get("key") or ""))}
 
 
 def _may_send(envelope: dict, key: str, email: str) -> bool:
@@ -280,7 +283,7 @@ def _may_send(envelope: dict, key: str, email: str) -> bool:
         return owner == email
     if envelope.get("grant"):
         return envelope["grant"] == ua._read_key_record().get("google_binding")
-    return not ua._uses_other_desktop_workspace(key)
+    return not signed_in.tag()                   # nobody was signed in: it goes with the list it was made from
 
 
 def _write(path: Path, envelope: dict) -> None:
@@ -314,6 +317,19 @@ def save_published(creator: Any, draft: Any, **about: Any) -> None:
         start(new=True)
     except Exception as exc:  # noqa: BLE001 - запись не имеет права уронить публикацию
         log.warning("Build record was not saved (%s)", type(exc).__name__)
+
+
+def save_collected(record: dict) -> bool:
+    """ACL-3559: a composition read from Meta goes to the same queue; False - it was not kept."""
+    if not _enabled() or len(_bytes(record)) > MAX_BYTES:
+        return False
+    campaign = f"-meta-{record['ad_account_id']}-{record['campaign']['id']}-"
+    for old in folder().glob(f"*{campaign}*.json"):        # an older read of this campaign that still waits
+        old.unlink(missing_ok=True)
+    stamp = "".join(c for c in record["read_at"] if c.isdigit())
+    _write(folder() / f"{stamp}{campaign}{record['build_id']}.json", {**_owner(), "record": record})
+    start(new=True)
+    return True
 
 
 def _files(where: Path) -> list[Path]:
@@ -370,7 +386,8 @@ def send_pending(http: Callable[..., tuple] | None = None) -> bool:
         if not email:
             return False
         done, failures = True, 0
-        for path in sorted(paths, key=lambda p: _tries.get(p.name, 0)):
+        # Publish records go first: a Hub that cannot take collected ones yet must not hold them back.
+        for path in sorted(paths, key=lambda p: ("-meta-" in p.name, _tries.get(p.name, 0))):
             envelope = _read(path)
             if envelope is None:
                 log.warning("A build record file is damaged; it is kept in %s", _REFUSED)
@@ -396,6 +413,8 @@ def send_pending(http: Callable[..., tuple] | None = None) -> bool:
                 failures = 0
             elif status in _FINAL_STATUSES:
                 _set_aside(path, envelope, status, answer)
+            elif status == 422 and "-meta-" in path.name:
+                return False                      # an older Hub does not know these fields yet: all of them wait
             elif status in _STOP_STATUSES:
                 return False                      # старый хаб (404) или ключ (401): тихо и позже
             else:                                 # 5xx, 403, хаб старше записи (422): эта подождёт, остальные идут

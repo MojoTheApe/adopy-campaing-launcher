@@ -97,8 +97,13 @@ Stage off enters main. Stage on enters the configured permanent Stage, records
 actual stage, performs exact target verification, records verify-stage, and admits
 unchanged promotion. The source subject is retained; Git-only n8n Stage grants no
 runtime operation. Main/source/scope changes require genuine author return/fix or
-real unchanged-source compatibility. Full native checks and branch protections
-remain mandatory; unsupported CI proof is missing, not reusable coverage.
+a new independent compatibility assessment for an unchanged source. GitHub
+must report a clean test merge of the exact current main and reviewed head.
+Required checks on both the source and combination must remain successful.
+After integration into Stage, admit only the exact verified Stage commit and
+tree. While the reservation is held, check the original main before promotion
+and the actual first parent after merge, including on finalization retries.
+Full native checks and branch protections remain mandatory.
 
 After actual admitted main, the maintained merged path durably records original
 accepted scope, reconciles actual task status while Reviewer/reservation are

@@ -369,11 +369,12 @@ def test_already_open_when_the_status_read_was_not_queued_names_both(rig):
 LAYOUT_JS = """(a) => {
   const btn = document.querySelector('[data-aov-open="' + a + '"]'), msg = btn.parentNode.querySelector('.aov-open-msg');
   const cell = btn.closest('td'), row = cell.closest('tr'), c = cell.getBoundingClientRect(), m = msg.getBoundingClientRect(), b = btn.getBoundingClientRect();
-  const next = cell.nextElementSibling.getBoundingClientRect();
+  const prev = cell.previousElementSibling.getBoundingClientRect();
   const nums = [...row.querySelectorAll('td.num')].map(td => td.getBoundingClientRect());
-  const acts = btn.parentNode.getBoundingClientRect(), nm = row.querySelector('.aov-nm').getBoundingClientRect();
+  const acts = btn.parentNode.getBoundingClientRect(), nm = row.querySelector('.aov-nm').getBoundingClientRect(),
+    acc = row.querySelector('td.acc').getBoundingClientRect();
   return {cellL: c.left, cellR: c.right, msgL: m.left, msgR: m.right, btnL: b.left, btnR: b.right, actsR: acts.right, nameR: nm.right,
-          nextL: next.left, numL: Math.min(...nums.map(r => r.left)), msgH: m.height, shown: !!msg.textContent, doc: document.documentElement.scrollWidth, win: innerWidth};
+          prevR: prev.right, numR: Math.max(...nums.map(r => r.right)), accR: acc.right, msgH: m.height, shown: !!msg.textContent, doc: document.documentElement.scrollWidth, win: innerWidth};
 }"""
 
 
@@ -391,9 +392,10 @@ def test_open_button_and_status_line_stay_inside_the_account_cell(rig, text, wid
     pg.wait_for_function("(a) => document.querySelector('[data-aov-open=\"' + a + '\"]').parentNode.querySelector('.aov-open-msg').textContent.length > 20", arg=ACC, timeout=15000)
     r = pg.evaluate(LAYOUT_JS, ACC)
     assert r["shown"]
-    assert r["msgR"] <= r["cellR"] + 0.5 and r["btnR"] <= r["cellR"] + 0.5 and r["actsR"] <= r["cellR"] + 0.5 and r["nameR"] <= r["cellR"] + 0.5, r
+    assert r["msgR"] <= r["cellR"] + 0.5 and r["btnR"] <= r["cellR"] + 0.5 and r["actsR"] <= r["cellR"] + 0.5 and r["nameR"] <= r["accR"] + 0.5, r
     assert r["msgL"] >= r["cellL"] - 0.5 and r["btnL"] >= r["cellL"] - 0.5
-    assert r["cellR"] <= r["numL"] + 0.5 and r["msgR"] <= r["nextL"] + 0.5      # nothing reaches the Spend / Leads / CPL columns
+    # ACL-3554: the actions column is the last one, so nothing may reach back into the numbers or the note
+    assert r["cellL"] >= r["numR"] - 0.5 and r["msgL"] >= r["prevR"] - 0.5, r
     assert pg.evaluate("(a) => getComputedStyle(document.querySelector('[data-aov-open=\"' + a + '\"]').parentNode.querySelector('.aov-open-msg')).whiteSpace", ACC) == "normal"
     assert not pg.errors
 
