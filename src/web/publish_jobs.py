@@ -2606,9 +2606,11 @@ def close_kept_window(account_label: str) -> dict[str, Any]:
         return {"ok": False, "code": "not_found", "error": f"{label or 'This account'} has no finished window to close"}
     with _jobs_lock:
         others = [(str(j.get("account_label") or ""), j.get("status")) for j in _jobs.values()]
+        grant = next((_job_grants.get(jid) for jid, j in reversed(list(_jobs.items()))
+                      if str(j.get("account_label") or "").strip().lower() == label.lower()), None)
     busy_msg = "A run is using this profile - wait until it finishes, then close it."
     try:
-        profile = profile_key_for(label)
+        profile = _job_profile_key(label, grant)
         if any(status in _ACTIVE_STATUSES and _same_profile(other, profile) for other, status in others):
             return {"ok": False, "code": "busy", "error": busy_msg}
         res = _stop_idle_profile(label, profile, busy_msg=busy_msg)
@@ -2641,9 +2643,10 @@ def close_profile(job_id: str) -> dict[str, Any]:
             return {"ok": False, "code": "not_found", "error": "Job not found"}
         account_label = str(job.get("account_label") or "")
         others = [(str(j.get("account_label") or ""), j.get("status")) for j in _jobs.values()]
+        grant = _job_grants.get(job_id)
     busy_msg = "A run is using this profile — wait until it finishes, then close it."
     try:
-        profile = profile_key_for(account_label)
+        profile = _job_profile_key(account_label, grant)
         if any(status in _ACTIVE_STATUSES and _same_profile(label, profile)
                for label, status in others):
             return {"ok": False, "code": "busy", "error": busy_msg}
@@ -2870,6 +2873,16 @@ def start_job(
                 _request_locks.pop(request_id, None)
 
 
+def _job_profile_key(account_label: str, grant: Any) -> str:
+    """ACL-3635: `profile_key_for` as the work of `grant`: a team account is never answered by a similar own name."""
+    from src.web import operational_auth
+
+    if not operational_auth.is_team(grant):
+        return profile_key_for(account_label)
+    with operational_auth.job_grant(grant):
+        return profile_key_for(account_label)
+
+
 def _refuse_held_account(account_label: str) -> None:
     """ACL-3173: a publish of an account that is with a buyer is refused before any job exists."""
     from src.web import buyer_holds
@@ -2906,6 +2919,12 @@ def _start_job(
     require_graph_creation()
     from src.web import builder_access
     operational_grant = builder_access.account(account_label)
+    if operational_auth.is_team(operational_grant):
+        try:
+            _job_profile_key(account_label, operational_grant)
+        except ProfileLeaseError:
+            # ACL-3635: a publish needs the account's own row in the map, a similar name is another account
+            raise operational_auth.Denied(409, "The account binding is not current in this workspace. Synchronize accounts first.") from None
     hand_off = True
     _refuse_held_account(account_label)
     from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
@@ -2964,6 +2983,7 @@ def _start_job(
 
 TAKEN_NOTICE = "Closed on the server — taken to the buyer's own PC."
 TAKE_BUSY = "A run is using this account — wait until it finishes or stop it, then try again."
+TAKE_WINDOW_OPEN = "This profile is open on the server. If you take it to your laptop, the buyer's window closes."
 TAKE_QUEUE_DOWN = "The server queue is not answering, try again in a minute."
 TAKE_NOT_MINE = "Only the account's buyer or an admin can do this."
 TAKE_STOP_FAILED = ("Multilogin could not close the profile on the server. Nothing was changed — "
@@ -2987,12 +3007,12 @@ def _mark_taken(job_id: str) -> None:
 
 
 def _take_entry(account_label: str) -> Any:
-    """The map entry; ACL-3635: for a team lead's work on a member's account, its Hub assignment."""
+    """The map entry; ACL-3635: for a team lead's work on a member's account, its Hub assignment and nothing similar."""
     from src.fb_ads_rpa.rpa_publisher import _resolve_account
     from src.web import operational_auth
 
     try:
-        return _resolve_account(account_label) or operational_auth.team_entry(account_label)
+        return operational_auth.entry_for(account_label, _resolve_account(account_label))
     except Exception:
         return None
 
@@ -3012,6 +3032,17 @@ def _running_profile_name(profile_id: str) -> str:
     except Exception:
         log_take.warning("Could not read the running Multilogin profile name", exc_info=True)
     return ""
+
+
+def _buyer_window_open(profile_id: str, warm: int, running_name: str, coordinator: Any) -> bool:
+    """ACL-3635: the profile has a window on the server that this person did not open (or it is not known who did)."""
+    from src.fb_api import warm as _warm
+
+    mine = getattr(coordinator, "own_windows", lambda pid: 0)(profile_id)
+    if warm:
+        return warm > mine
+    here = _warm.registry().session(profile_id)
+    return bool(running_name) and not mine and not (here is not None and here.dashboard_started)
 
 
 def _profile_gone_on_server(entry: Any) -> bool:
@@ -3071,7 +3102,7 @@ def _problem_of(job_id: str) -> dict | None:
 
 
 def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "",
-              trusted_device_owner: str = "") -> tuple[int, dict]:
+              trusted_device_owner: str = "", close_window: bool = False) -> tuple[int, dict]:
     """«Открыть у себя»: stop the profile on the server, then hold it for this buyer (ACL-3173 D3/B3).
 
     Order, all under the profile lease taken without waiting: checks → strict stop (MLX says
@@ -3104,6 +3135,11 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
         return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
     if profile.startswith("dolphin:"):
         return 409, {"ok": False, "code": "unsupported", "error": TAKE_DOLPHIN}
+    if team:
+        try:
+            operational_auth.verify_entry(entry, label)      # before anything is stopped or said about a hold
+        except operational_auth.Denied as exc:
+            return exc.status, {"ok": False, "code": "forbidden", "error": str(exc)}
     profile_view = {"account": label, "profile_id": pid, "folder_id": str(entry.folder_id or ""),
                     "workspace": str(entry.multilogin_instance or "")}
     lease = profile_lock(profile)
@@ -3134,6 +3170,9 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
             waiting = int(status.get("waiting") or 0)
             text = TAKE_BUSY + (f" ({waiting} waiting)" if waiting else "")
             return 409, {"ok": False, "code": "busy", "error": text}
+        profile_name = _running_profile_name(pid)
+        if team and not close_window and _buyer_window_open(pid, int(status.get("warm") or 0), profile_name, coordinator):
+            return 409, {"ok": False, "code": "window_open", "error": TAKE_WINDOW_OPEN}
         closing_epoch = None
         if coordinated:
             try:
@@ -3141,7 +3180,6 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
                 closing_epoch = profile_ownership.begin_handoff(grant, trusted_device_owner)
             except operational_auth.Denied as exc:
                 return exc.status, {"ok": False, "code": "ownership", "error": str(exc)}
-        profile_name = _running_profile_name(pid)
         if profile_name:
             profile_view["name"] = profile_name
         try:

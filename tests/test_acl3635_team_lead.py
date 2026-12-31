@@ -11,7 +11,8 @@ import pytest
 
 from src.analysis_agent import account_spend, campaign_inventory as ci
 from src.web import account_contents as ac, company_teams, home_actions as ha, publish_jobs, staging_budgets as budgets, team_accounts, warm_api
-from src.web import operational_auth as auth
+from src.fb_ads_rpa import browser as rpa_browser
+from src.web import buyer_holds, operational_auth as auth
 from src.web import app as web
 from tests import test_acl1800_campaign_commands as fb
 from tests.profile_lease_fakes import fake_profile
@@ -25,6 +26,8 @@ MEMBER = "member@example.test"
 ACC = "TeamAccount"
 REF = "2" * 64
 TEAM_PROFILE = fake_profile(ACC)
+OWN_PROFILE = fake_profile("own account of the lead")
+REAL_STOP = rpa_browser.stop_profile_on_request
 
 
 def member_row(**more):
@@ -244,6 +247,123 @@ def test_a_lead_takes_a_team_profile_to_the_laptop_and_gives_it_back(lead, lapto
     assert hold_state()["held"] is False and map_file().read_bytes() == before
 
 
+@pytest.fixture
+def real_stop(lead, laptop, monkeypatch):
+    """The real stop; only the last call to Multilogin is caught. `own_sibling` gives the lead an own account."""
+    from config import paths
+    from src.fb_ads_rpa import browser
+
+    sent = []
+    monkeypatch.setattr("src.fb_ads_rpa.rpa_publisher.get_ad_account_map_path", paths.get_ad_account_map_path)
+    monkeypatch.setattr(browser, "stop_profile_on_request", REAL_STOP)
+    monkeypatch.setattr(browser.MultiloginAttachOnlyProvider, "_stop_profile",
+                        lambda self, entry, label, pid, udd, allow_kill=True: sent.append(pid))
+    monkeypatch.setattr(browser, "_find_mlx_profile_dir", lambda pid: None)
+    monkeypatch.setattr("src.fb_api.launch.wait_start_settled", lambda pid: True)
+    monkeypatch.setattr("src.fb_api.launch.record_profile_stop", lambda **kw: None)
+    monkeypatch.setattr("src.fb_api.profile.wait_gone", lambda pid: True)
+    return sent
+
+
+def own_sibling(lead, own, team):
+    lead["accounts"][1]["account_name"] = team
+    lead["accounts"].append(member_row(account_name=own, user_email=LEAD, canonical_id="777", ad_account_id="777",
+                                       profile_id=OWN_PROFILE, multilogin_instance="A", assignment_ref="9" * 64))
+    with map_file().open("a") as f:
+        f.write(f"{own},act_777,{OWN_PROFILE},folder-test,A\n")
+
+
+SIBLINGS = pytest.mark.parametrize("own, team", [("Doc12", "Doc120"), ("Elf19", "Elf191 PE"), ("Elf191", "Elf191 PE"),
+                                                 ("KLD B9", "KLD B90"), ("Elf191 SA", "Elf191 PE"), ("Zed5", "Elf191 PE")])
+
+
+def post(path, account, **more):
+    got = client_call("POST", f"/api/buyer-holds/{path}", json={"account": account, **more})
+    return got.status_code, got.json()
+
+
+@SIBLINGS
+def test_take_and_return_never_touch_the_leads_own_account_of_a_similar_name(lead, real_stop, own, team):
+    own_sibling(lead, own, team)
+    code, got = post("take", team)
+    assert code == 200 and got["profile"]["profile_id"] == TEAM_PROFILE and real_stop == [TEAM_PROFILE], got
+    states = client_call("GET", "/api/buyer-holds", params={"accounts": f"{own},{team}"},
+                         headers={"x-acl-web-role": "team_lead"}).json()["accounts"]
+    assert (states[own]["held"], states[team]["held"]) == (False, True)
+    assert post("return", team) == (200, {"ok": True, "held": False})
+    # the other way round: the own one is on the laptop, the team line neither shows nor returns it
+    assert post("take", own)[0] == 200 and real_stop == [TEAM_PROFILE, OWN_PROFILE]
+    assert hold_of(team)["held"] is False
+    post("return", team)
+    lead["accounts"].pop(1)
+    assert post("return", team)[0] in (403, 409)
+    assert [h.account for h in buyer_holds.active()] == [own]
+
+
+def hold_of(account):
+    return client_call("GET", "/api/buyer-holds", params={"accounts": account},
+                       headers={"x-acl-web-role": "team_lead"}).json()["accounts"][account]
+
+
+@SIBLINGS
+def test_close_and_state_never_mean_the_leads_own_account_of_a_similar_name(lead, real_stop, monkeypatch, own, team):
+    import threading
+    from src.fb_api import warm
+
+    own_sibling(lead, own, team)
+    reg = warm.registry().__class__.__new__(warm.registry().__class__)
+    reg._close_window = warm_api._close_via_mlx
+    reg._scan = lambda pids: {pid: ("port", 1) for pid in pids}
+    reg.session = lambda pid: SimpleNamespace(dashboard_started=True, port=1, lock=threading.Lock())
+    reg._forget = lambda pid, **kw: None
+    asked = []
+    reg.states = lambda pairs: asked.extend(pairs) or {}
+    monkeypatch.setattr(warm_api, "_registry", lambda: reg)
+    monkeypatch.setattr(warm_api, "_guard", lambda: None)
+    monkeypatch.setattr(warm_api, "availability", lambda: {"available": True, "actions": True})
+    assert warm_api.close_profiles([team], True)[0]["results"][team]["ok"] and real_stop == [TEAM_PROFILE]
+    client_call("GET", f"/warm/state?account={team}")
+    assert asked == [(team, TEAM_PROFILE)]
+
+
+@SIBLINGS
+def test_a_publish_for_a_team_account_does_not_fall_on_an_own_one_of_a_similar_name(lead, real_stop, own, team):
+    from src.fb_ads_rpa import rpa_publisher
+    from src.fb_ads_rpa.profile_lease import ProfileLeaseError
+
+    own_sibling(lead, own, team)
+    grant = auth.account(team)
+
+    def work():
+        with pytest.raises(ProfileLeaseError):
+            rpa_publisher.profile_key_for(team)
+        assert rpa_publisher.RpaPublisher._resolve_entry(None, team) is None
+        with pytest.raises(RuntimeError):
+            rpa_publisher.close_account_profile(team)
+        assert rpa_publisher.profile_key_for(own) == OWN_PROFILE       # the lead's own row still answers for itself
+    auth.run(grant, work, label=team)
+    with pytest.raises(auth.Denied, match="Synchronize"):
+        publish_jobs._start_job(team, "Peru", [], via_multilogin=True, activate=False, dry_run=True, hand_off=True)
+    assert real_stop == []
+
+
+@pytest.mark.parametrize("warm, mine, name, asked", [(1, 0, "", True), (2, 1, "", True), (1, 1, "", False), (0, 0, "Running", True),
+                                                     (0, 0, "", False)])
+def test_the_lead_agrees_before_the_buyers_window_is_closed(lead, laptop, monkeypatch, warm, mine, name, asked):
+    monkeypatch.setattr(publish_jobs, "_coordinator", lambda: SimpleNamespace(
+        profile_status=lambda pid: {"running": 0, "waiting": 0, "warm": warm}, own_windows=lambda pid: mine,
+        drop_profile=lambda pid, reason: True))
+    monkeypatch.setattr(publish_jobs, "_running_profile_name", lambda pid: name)
+    code, got = post("take", ACC)
+    if not asked:
+        assert code == 200, got
+        return
+    assert (code, got["code"], got["error"]) == (409, "window_open", publish_jobs.TAKE_WINDOW_OPEN)
+    assert laptop == [] and buyer_holds.active() == []
+    assert post("take", ACC, close_window="yes")[0] == 409
+    assert post("take", ACC, close_window=True)[0] == 200 and laptop == [(ACC, TEAM_PROFILE)]
+
+
 @pytest.mark.parametrize("who", ["admin", "buyer", "former lead"])
 def test_nobody_else_takes_or_returns_a_member_profile(lead, laptop, who):
     if who == "former lead":
@@ -422,3 +542,12 @@ def test_another_tail_is_not_joined_while_the_ad_account_is_unknown():
     rows = [{**BUYER_ROW, "account_name": name, "ad_account_id": "", "canonical_id": ""} for name in ("Elf191 SA", "Elf191 PE")]
     same = auth.note_identity(rows, BUYER, {})
     assert len({same("Elf191 SA"), same("Elf191 PE"), same("Elf191 CO")}) == 3
+
+
+@pytest.mark.parametrize("stored, at, applied", [
+    (None, "2026-03-04T08:00:00Z", True), ("junk", "2026-03-04T08:00:00Z", True), ("2026-03-04T09:00:00", "2026-03-04T08:00:00Z", True),
+    ("2026-03-04T09:00:00Z", "2026-03-04T08:00:00Z", False), ("2026-03-04T09:00:00Z", "junk", False)])
+def test_a_change_without_a_time_is_older_than_any_with_one(stored, at, applied):
+    camp = {"id": "1", "status": "ACTIVE", **({"changed_at": {"status": stored}} if stored else {})}
+    ci.put_confirmed({"campaigns": [camp]}, [{"level": "campaign", "id": "1", "field": "status", "saved": "PAUSED", "result": "saved"}], at=at)
+    assert camp["status"] == ("PAUSED" if applied else "ACTIVE")

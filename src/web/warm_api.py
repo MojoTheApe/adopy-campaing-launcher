@@ -75,11 +75,14 @@ def _entry(label: str):
     return _as._entry_for(label)  # noqa: SLF001
 
 
-def _team_entry(label: str):
-    """ACL-3635: аккаунт команды тимлида — из его назначения в Hub; в карту он не попадает."""
-    if not web_child.is_web_child():
-        return None
-    return _operational_auth.run_current(label, _entry, label)
+def _named_entry(label: str):
+    """В Web — под правом на этот аккаунт: команда тимлида берётся из назначения в Hub, а не по похожему имени из карты (ACL-3635)."""
+    return _operational_auth.run_current(label, _entry, label) if web_child.is_web_child() else _entry(label)
+
+
+def _close_verified(reg: Any, label: str, entry: Any) -> dict:
+    _operational_auth.verify_entry(entry, label)      # до остановки: Multilogin закрывает то, что ему назвали
+    return reg.close_one(label, entry)
 
 
 def _profile_id(label: str) -> str:
@@ -113,7 +116,7 @@ def state(labels: list[str], profiles: dict[str, str] | None = None) -> dict:
         return {**info, "accounts": {}}
     labels = _clean_labels(labels)[:200]
     try:
-        got = _registry().states([(label, _profile_id(label) or (profiles or {}).get(label, "")) for label in labels])
+        got = _registry().states([(label, (profiles or {}).get(label) or _profile_id(label)) for label in labels])
     except Exception:  # noqa: BLE001 — экран не должен падать из-за подсказки
         log.exception("Could not work out the warm session states")
         got = {}
@@ -504,7 +507,7 @@ def _run_open(job_id: str, labels: list[str], confirm_reopen: bool = False) -> N
     items: list[tuple[str, Any]] = []
     for label in labels:
         try:
-            entry = _entry(label) or _team_entry(label)
+            entry = _named_entry(label)
         except _operational_auth.Denied as exc:
             _set_result(job_id, label, {"ok": False, "code": "denied", "message": str(exc)})
             continue
@@ -721,7 +724,7 @@ def close_profiles(labels: Any, confirm: bool) -> tuple[dict, int]:
     results: dict[str, dict] = {}
     for label in labels:
         try:
-            entry = _entry(label) or _team_entry(label)
+            entry = _named_entry(label)
         except _operational_auth.Denied as exc:
             results[label] = {"ok": False, "code": "denied", "message": str(exc)}
             continue
@@ -732,7 +735,7 @@ def close_profiles(labels: Any, confirm: bool) -> tuple[dict, int]:
                               "message": "This account is not in the account map."}
             continue
         try:
-            results[label] = _operational_auth.run_current(label, reg.close_one, label, entry)
+            results[label] = _operational_auth.run_current(label, _close_verified, reg, label, entry)
         except _operational_auth.Denied as exc:
             results[label] = {"ok": False, "code": "denied", "message": str(exc)}
         except Exception as exc:  # noqa: BLE001

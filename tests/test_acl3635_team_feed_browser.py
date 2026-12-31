@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -21,6 +22,7 @@ from tests.test_acl3631_manage_in_feed_browser import EVIL, dialog, row, switch
 from tests.test_builder_duplicate_buttons import browser  # noqa: F401
 from tests.test_web_home import EMAIL
 from src.web.app import templates
+from src.web.publish_jobs import TAKE_WINDOW_OPEN
 
 TEAM, OTHER = "Demo_NV21", "Demo_BO11"          # an account of the lead's team, and one of another team
 SHOTS = os.environ.get("ACL_SHOTS", "")
@@ -47,6 +49,7 @@ class Stand(managed.Stand):
         self.team_status, self.team_asked, self.refs, self.notes = 200, 0, [], []
         self.warm, self.note_answer = {}, None
         self.hold, self.taken, self.closed = {"known": True, "held": False}, [], None
+        self.window_open = False
         for key in ("campaigns", "adsets", "ads"):
             for x in self.data[key]:
                 x["account"] = TEAM
@@ -89,6 +92,8 @@ class Stand(managed.Stand):
         if path == "/api/buyer-holds":
             return r.fulfill(json={"accounts": {a: self.hold for a in query["accounts"][0].split(",")}})
         if path == "/api/buyer-holds/take":
+            if self.window_open and r.request.post_data_json.get("close_window") is not True:
+                return r.fulfill(status=409, json={"ok": False, "code": "window_open", "error": TAKE_WINDOW_OPEN})
             self.taken.append(r.request.post_data_json["account"])
             return r.fulfill(json={"ok": True, "hold": {"held": True, "by": "Lead", "until": "18:00"}, "profile": {"account": TEAM}})
         if path == "/warm/job/j1":
@@ -328,7 +333,7 @@ def rename(served, old, new):
             r.update(account=new, account_key=account_key(new))
 
 
-@pytest.mark.parametrize("statistics, hub", [("Elf191 SA", "Elf191 PE"), ("KLD B93", "KLD B90"), ("KLD Media", "KLD B90")])
+@pytest.mark.parametrize("statistics, hub", [("Elf191 SA", "Elf191 PE"), ("KLD B93", "KLD B90"), ("KLD Media", "KLD B90"), ("KLD", "KLD B90")])
 def test_a_line_with_another_tail_is_not_the_team_account(feed, statistics, hub):
     def adjust(served):
         rename(served, TEAM, statistics)
@@ -380,6 +385,34 @@ def test_the_lead_opens_a_team_account_on_the_laptop(feed):
     box.get_by_role("button", name="Open on my laptop").click()
     expect(box.locator(".acl-bh-slot")).to_contain_text("with buyer Lead until 18:00")
     assert page.served.taken == [TEAM] and not page.errors, page.errors
+
+
+@pytest.mark.parametrize("agree", [True, False])
+def test_the_lead_is_asked_before_the_buyers_window_is_closed(feed, agree):
+    page = feed(adjust=lambda s: setattr(s, "window_open", True))
+    box = acts(page, TEAM, "Peru")
+    box.get_by_role("button", name="Open on my laptop").click()
+    expect(dialog(page)).to_contain_text("the buyer's window closes")
+    assert page.served.taken == []
+    dialog(page).get_by_role("button", name="Close and take it" if agree else "Cancel").click()
+    if agree:
+        expect(box.locator(".acl-bh-slot")).to_contain_text("with buyer Lead until 18:00")
+    else:
+        expect(box.get_by_role("button", name="Open on my laptop")).to_be_enabled()
+        expect(box.locator(".ct-aerr")).to_have_text("")
+    assert page.served.taken == ([TEAM] if agree else []) and not page.errors, page.errors
+
+
+def test_lists_of_two_statistics_names_are_managed_only_when_every_one_of_them_is(feed):
+    """A team line has one name today; the merge of several lists must still not lose or invent the right."""
+    text = Path("src/web/static/company_traffic.js").read_text(encoding="utf-8")
+    start = text.index("  function merged(list) {")
+    merged = text[start:text.index("\n  }\n", start) + 4]
+    got = feed().evaluate("""source => {
+      const merged = new Function("var TABS = [['campaigns'], ['adsets'], ['ads']];" + source + '; return merged;')();
+      const list = more => Object.assign({ names: 'ok', campaigns: [], adsets: [], ads: [], mine: false, team: false }, more);
+      return ['mine', 'team'].map(k => [true, false].map(v => merged([list({ [k]: true }), list({ [k]: v })])[k])); }""", merged)
+    assert got == [[True, False], [True, False]]
 
 
 def test_where_only_the_buyer_may_take_the_profile_the_lead_is_told(feed):

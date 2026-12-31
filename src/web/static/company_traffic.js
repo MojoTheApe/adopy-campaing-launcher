@@ -677,6 +677,7 @@
       // coordinated by the server, or already taken: the slot shows its own note and buttons
       if (st.coordinated || st.held) { if (st.held) slot.setAttribute('data-bh-open', '1'); window.aclBuyerHold.render(slot, st); button.disabled = false; return null; }
       return window.aclBuyerHold.act(slot, 'take').then(function (data) {
+        if (data && data.cancelled) return fail('');
         if (!data || !data.ok) return fail((data && data.error) || 'Transfer unconfirmed. Check ownership before opening the profile.');
         button.disabled = false;
         return null;

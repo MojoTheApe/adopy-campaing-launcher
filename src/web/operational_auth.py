@@ -461,7 +461,7 @@ def is_team(grant: Grant | None) -> bool:
 def team_entry(label: str):
     """ACL-3635: the account of the running team work as a map entry, from its Hub assignment; else None.
 
-    For a label the local map does not have. Nothing is written to the map."""
+    Nothing is written to the map."""
     grant = _CURRENT.get()
     if not web_child.is_web_child() or not is_team(grant) or account_key(label) != account_key(grant.account):
         return None
@@ -469,6 +469,14 @@ def team_entry(label: str):
 
     return AccountMapEntry(ad_account_id=f"act_{grant.canonical_id}", profile_id=grant.profile_id,
                            folder_id=grant.folder_id, multilogin_instance=grant.instance)
+
+
+def entry_for(label: str, mapped):
+    """`mapped`, what the local map gives for `label`; for running team work the assignment itself, unless `mapped` is that account.
+
+    The map also answers by the first word or a part of a name: "Elf191 PE" may find the lead's own "Elf191"."""
+    team = team_entry(label)
+    return mapped if team is None or projection_matches(_CURRENT.get(), mapped) else team
 
 
 def account(account: str, *, projection: bool = True, data: dict | None = None, prefer: str = "") -> Grant | None:

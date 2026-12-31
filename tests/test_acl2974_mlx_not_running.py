@@ -118,6 +118,8 @@ def test_open_stops_with_mlx_not_running_and_starts_nothing(world, monkeypatch):
 
 
 def test_open_not_running_does_not_latch_the_batch(world, monkeypatch):
+    # importing the app elsewhere loads this computer's own settings, with a Multilogin token that may have expired
+    monkeypatch.delenv("MULTILOGIN_AUTOMATION_TOKEN_B", raising=False)
     monkeypatch.setattr(prof, "running_state", lambda l, p: ("unreachable", None))
     with mlx_session.scope(account="Doc1", batch="b-2974"):
         with pytest.raises(prof.ProfileError):

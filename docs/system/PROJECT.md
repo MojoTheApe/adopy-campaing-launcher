@@ -832,7 +832,9 @@ stops at its number ("Elf191") also means the only account of that number, one
 with a tail of its own never does. `teamItem` on the page and
 `team_accounts.saved_list` on the server check it. Commands and Open take the profile from the Hub assignment
 (`operational_auth.team_entry`), so the account is not written into the lead's
-map; a map that contradicts the Hub is refused. The campaign list is the buyer's
+map; a map that contradicts the Hub is refused. The map also answers by a part of a name, so the profile is asked with
+`operational_auth.entry_for` and checked by `verify_entry` before anything is
+stopped; a take from under an open window needs `close_window`. The campaign list is the buyer's
 saved one, read through the gateway; what the lead changed after it was saved is
 added from the command history. Each confirmed change keeps its time in the saved
 row (`changed_at`) until the next read, so the later of the two people's changes

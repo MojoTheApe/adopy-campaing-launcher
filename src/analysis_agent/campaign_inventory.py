@@ -761,8 +761,15 @@ def _confirmed(items: list[dict]) -> list[dict]:
             and i.get("level") in _LEVEL_LIST and "saved" in i]
 
 
-def _is_later(one: str, other: str) -> bool:
-    return datetime.fromisoformat(one.replace("Z", "+00:00")) > datetime.fromisoformat(other.replace("Z", "+00:00"))
+def _is_later(one: Any, other: Any) -> bool:
+    """Изменение без времени (до ACL-3635) или с нечитаемым временем старше любого со временем."""
+    def moment(value: Any) -> float:
+        try:
+            got = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        except ValueError:
+            return float("-inf")
+        return got.timestamp() if got.tzinfo else float("-inf")
+    return moment(one) > moment(other)
 
 
 def put_confirmed(snap: dict, items: list[dict], *, at: str) -> int:
@@ -777,7 +784,7 @@ def put_confirmed(snap: dict, items: list[dict], *, at: str) -> int:
                 continue
             field_name = _CONFIRMED_FIELDS[item["field"]]
             changed = dict(obj.get("changed_at") or {})
-            if changed.get(field_name) and _is_later(changed[field_name], at):
+            if _is_later(changed.get(field_name), at):
                 continue
             obj["changed_at"] = {**changed, field_name: at}
             value = item["saved"]
