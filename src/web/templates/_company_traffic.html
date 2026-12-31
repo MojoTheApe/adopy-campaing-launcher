@@ -135,6 +135,9 @@
 /* An account name stands further in than the country name (which follows its arrow and flag), campaigns further still. */
 .ct-table .ct-acct .ct-in { padding-left: 52px; }
 .ct-table .ct-row .ct-in, .ct-table .ct-deep .ct-in { padding-left: 74px; }
+/* A campaign name goes on to a second line; the whole one is the title of the cell. */
+.ct-table .ct-row .ct-in { white-space: normal; }
+.ct-table .ct-row .ct-in > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .ct-table .ct-deep .ct-more { margin-left: 0; }
 .ct-res { color: var(--k); font-weight: 600; }
 #aov .ct-actions:not(:empty) { justify-content: flex-end; }
@@ -161,6 +164,7 @@
   .ct-table tr:first-child { border-top: 0; }
   .ct-table td { display: none; }
   .ct-table td:first-child { display: block; white-space: normal; overflow-wrap: anywhere; border-top: 0; }
+  .ct-table .ct-row .ct-in > b { display: inline; }
   .ct-table td:last-child:has(.ct-actions:not(:empty)), .ct-table td.ct-last:has(.ct-chk), .ct-table .ct-group td.ct-last:not(:empty) { display: block; border-top: 0; padding-top: 0; background: inherit; }
   .ct-table .ct-group td.ct-last { text-align: left; padding-left: 24px; }
   .ct-table tfoot tr:first-child { border-top: 1px solid var(--adopy-border); }
