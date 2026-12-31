@@ -1,5 +1,7 @@
 import { userFromRequest } from "./users.js";
 import { json } from "./respond.js";
+import { JCloudApi, apiConfig } from "./jcloud_api.js";
+import { findStocks, searchLandings } from "./jcloud_search.js";
 
 const reply = (body, status = 200) => json(body, status, { "cache-control": "no-store" });
 const positive = n => Number.isSafeInteger(n) && n > 0;
@@ -18,60 +20,6 @@ function valid(tool, a) {
   if ("query" in a || "kind" in a)
     return text(a.query) && ["variant", "path"].includes(a.kind) && !("source_landing_id" in a);
   return "source_landing_id" in a ? positive(a.source_landing_id) : !!a.stock_ids;
-}
-
-// Streamable HTTP may return JSON or keep an SSE stream open after the reply.
-async function readReply(response, id) {
-  if (!response.headers.get("content-type")?.includes("text/event-stream")) return response.json();
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let pending = "";
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error("missing response");
-      pending += value;
-      if (pending.length > 4_000_000) throw new Error("response limit");
-      const events = pending.split(/\r?\n\r?\n/);
-      pending = events.pop();
-      for (const event of events) {
-        const data = event.split(/\r?\n/).filter(s => s.startsWith("data:")).map(s => s.slice(5)).join("\n");
-        if (!data) continue;
-        const message = JSON.parse(data);
-        if (message.id === id) return message;
-      }
-    }
-  } finally {
-    await reader.cancel();
-  }
-}
-
-async function invoke(url, token, tool, args) {
-  const headers = new Headers({ authorization: "Bearer " + token, "content-type": "application/json",
-    accept: "application/json, text/event-stream" });
-  const signal = AbortSignal.timeout(22000);
-  async function rpc(method, params, id) {
-    const res = await fetch(url, { method: "POST", headers, signal, redirect: "error",
-      body: JSON.stringify({ jsonrpc: "2.0", method, params, id }) });
-    if (!res.ok) throw new Error("upstream");
-    if (id === undefined) { await res.body?.cancel(); return; }
-    const msg = await readReply(res, id);
-    if (msg.id !== id || !msg.result || msg.result.isError) throw new Error("invalid result");
-    if (id === 1 && res.headers.has("mcp-session-id")) headers.set("mcp-session-id", res.headers.get("mcp-session-id"));
-    return msg.result;
-  }
-  try {
-    const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {},
-      clientInfo: { name: "acl-hub", version: "1" } }, 1);
-    headers.set("mcp-protocol-version", init.protocolVersion);
-    await rpc("notifications/initialized", {});
-    const result = await rpc("tools/call", { name: tool, arguments: args }, 2);
-    return result.structuredContent;
-  } finally {
-    if (headers.has("mcp-session-id")) {
-      await fetch(url, { method: "DELETE", headers, redirect: "error", signal: AbortSignal.timeout(1500) })
-        .then(r => r.body?.cancel()).catch(() => {});
-    }
-  }
 }
 
 const pick = (obj, keys) => Object.fromEntries(keys.filter(k =>
@@ -94,18 +42,10 @@ function project(data, tool) {
 }
 
 export async function handleJCloud(request, env) {
-  if (!await userFromRequest(request, env)) return reply({ error: "session" }, 401);
-  const token = env.JCLOUD_MCP_TOKEN?.trim();
-  if (env.JCLOUD_MCP_ENABLED !== "1" || !token) return reply({ error: "unconfigured" }, 503);
-  let url;
-  try {
-    url = new URL(env.JCLOUD_MCP_URL);
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
-      return reply({ error: "unconfigured" }, 503);
-    }
-  } catch {
-    return reply({ error: "unconfigured" }, 503);
-  }
+  const user = await userFromRequest(request, env);
+  if (!user) return reply({ error: "session" }, 401);
+  const config = apiConfig(env);
+  if (!config) return reply({ error: "unconfigured" }, 503);
   let body;
   try {
     const reader = request.body.getReader();
@@ -125,12 +65,18 @@ export async function handleJCloud(request, env) {
   } catch { return reply({ error: "invalid" }, 400); }
   const { tool, args } = body ?? {};
   if (!valid(tool, args)) return reply({ error: "invalid" }, 400);
+  const api = new JCloudApi(config, env.DB, user.email);
   try {
-    const out = project(await invoke(url.href, token, tool, args), tool);
-    if (!JSON.stringify(out).includes(token)) return reply(out);
+    const out = project(tool === "find_stocks" ? await findStocks(api, args.query) : await searchLandings(env.DB, api, args), tool);
+    const answer = JSON.stringify(out);
+    if (!api.secrets().some((s) => answer.includes(JSON.stringify(s).slice(1, -1)))) return reply(out);
+    console.error(`jcloud: ${tool} failed (credential in the answer)`);
   } catch (error) {
-    // Keep upstream headers, errors and bodies private.
+    // Upstream and database errors stay private: the log gets the operation and a fixed category.
     if (error?.name === "TimeoutError") return reply({ error: "timeout" }, 504);
+    const message = String(error?.message);
+    const category = /no such (table|column)/i.test(message) ? "missing migration" : /D1_|SQLITE_/.test(message) ? "database" : "internal";
+    console.error(`jcloud: ${tool} failed (${category})`);
   }
   return reply({ error: "upstream" }, 502);
 }

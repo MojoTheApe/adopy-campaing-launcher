@@ -175,6 +175,10 @@ def find_creative_file(root: str | Path, filename: str, *, fresh: bool = False) 
     from src.meta_campaign_agent.web_drive_library import web_library
 
     try:
+        if (filename or "").startswith("gdrive:"):
+            # ACL-3521: a file shared with this person in Google Drive. Exactly this one, or none.
+            from src.meta_campaign_agent import my_drive
+            return my_drive.resolve(filename, bundle=fresh)
         library = web_library()
         if library is not None:
             if not (filename or "").startswith("drive:"):

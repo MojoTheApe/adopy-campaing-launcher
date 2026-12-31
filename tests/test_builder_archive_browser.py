@@ -398,3 +398,136 @@ def test_debounced_input_is_durable_at_lifecycle_dispatch(profiles):
     archive_first(page)
     expect(page.locator('.cb-slot')).to_have_count(1)
     assert 'Synthetic pending input' in json.dumps(profile.before_lifecycle['data'])
+
+
+MESSAGE = '.cbd-archive-message'
+
+
+def redraw_bottom_block(page):
+    """ACL-3613: the delayed tree redraw, with a bottom block that differs from the painted one."""
+    page.evaluate("window.oldMessageNode = document.querySelector('.cbd-archive-message')")
+    last = page.locator('.cbd-tick-box').last
+    last.set_checked(not last.is_checked())    # the publish label is part of the block's markup
+    page.evaluate("cbTree.paint()")
+    assert page.evaluate("oldMessageNode.isConnected") is False
+
+
+def test_archive_refusal_survives_redraw_and_is_replaced_by_the_next_attempt(profiles):
+    profile = profiles()
+    page = profile.open()
+    add(page, count=3)
+    profile.fail_archive = True
+    archive_first(page)
+    expect(page.locator(MESSAGE)).to_have_text('Offline archive')
+    redraw_bottom_block(page)
+    expect(page.locator(MESSAGE)).to_have_text('Offline archive')
+
+    profile.fail_archive = False
+    page.locator('[data-act="archive-selected"]').click()
+    expect(page.locator(MESSAGE)).to_have_text('Archived. You can restore it here.')
+    page.evaluate("cbTree.paint()")
+    expect(page.locator(MESSAGE)).to_have_text('Archived. You can restore it here.')
+
+
+HELD_REFUSAL = """() => {
+  const original = window.fetch.bind(window);
+  window.fetch = (url, options) => String(url).includes('/api/builder-lifecycle')
+    ? new Promise(resolve => { window.answerArchive = () => resolve(new Response(
+        JSON.stringify({ok:false, error:'Held refusal'}), {status:409})); })
+    : original(url, options);
+}"""
+
+
+def held_archive(profiles, count=3):
+    page = profiles().open()
+    add(page, count=count)
+    page.evaluate(HELD_REFUSAL)
+    archive_first(page)
+    page.wait_for_function("!!window.answerArchive")
+    return page
+
+
+def test_archive_progress_survives_redraw(profiles):
+    page = held_archive(profiles)
+    redraw_bottom_block(page)
+    expect(page.locator(MESSAGE)).to_have_text('Saving…')
+    page.evaluate("answerArchive()")
+    expect(page.locator(MESSAGE)).to_have_text('Held refusal')
+    # The button of the rebuilt block is usable again, so a new attempt can start.
+    expect(page.locator('[data-act="archive-selected"]')).to_be_enabled()
+
+
+def test_archive_refusal_is_shown_when_one_campaign_of_the_attempt_was_removed(profiles):
+    page = profiles().open()
+    add(page, count=3)
+    page.locator('.cbd-tick-box').nth(1).check()
+    page.evaluate(HELD_REFUSAL)
+    archive_first(page)
+    page.wait_for_function("!!window.answerArchive")
+    page.evaluate("cbRemoveSlot(document.querySelector('.cb-slot')); cbTree.paint()")
+    page.evaluate("answerArchive()")
+    expect(page.locator(MESSAGE)).to_have_text('Held refusal')
+
+
+def change_elsewhere(page, campaign, state):
+    """A second client moves the first campaign; this tab learns it from its next save."""
+    data = drafts.load()['keep']['data']
+    key, record = next((k, r) for k, r in life.records(data) if r['id'] == campaign)
+    revision = (data.get('lifecycle') or {}).get(key + '#' + record['id'], {}).get('revision', 0)
+    life.change('Alice', [{'key': key, 'id': campaign, 'revision': revision}], state, is_busy=lambda: False)
+    page.evaluate("cbKeep.save(); cbSrv.commit('keep')")
+
+
+def test_archived_message_is_dropped_when_restored_elsewhere(profiles):
+    page = profiles().open()
+    add(page, count=2)
+    ticked = page.evaluate("cbKeep.slotId(document.querySelector('.cb-slot'))")
+    archive_first(page)
+    expect(page.locator(MESSAGE)).to_have_text('Archived. You can restore it here.')
+    change_elsewhere(page, ticked, 'active')
+    expect(page.locator('.cb-slot')).to_have_count(2)
+    expect(page.locator(MESSAGE)).to_have_text('')
+
+
+def test_restored_message_is_dropped_when_archived_elsewhere(profiles):
+    page = profiles().open()
+    add(page, count=2)
+    ticked = page.evaluate("cbKeep.slotId(document.querySelector('.cb-slot'))")
+    archive_first(page)
+    expect(page.locator('.cb-slot')).to_have_count(1)
+    page.locator('.cbd-archive summary').click()
+    page.locator('[data-act="archive-restore"]').click()
+    expect(page.locator(MESSAGE)).to_have_text('Restored to the working set.')
+    change_elsewhere(page, ticked, 'archived')
+    expect(page.locator('.cb-slot')).to_have_count(1)
+    expect(page.locator(MESSAGE)).to_have_text('')
+
+
+def test_refusal_is_dropped_when_archived_elsewhere(profiles):
+    profile = profiles()
+    page = profile.open()
+    add(page, count=2)
+    ticked = page.evaluate("cbKeep.slotId(document.querySelector('.cb-slot'))")
+    page.evaluate("cbKeep.save(); cbSrv.commit('keep')")
+    profile.fail_archive = True
+    archive_first(page)
+    expect(page.locator(MESSAGE)).to_have_text('Offline archive')
+    change_elsewhere(page, ticked, 'archived')
+    expect(page.locator('.cb-slot')).to_have_count(1)
+    expect(page.locator(MESSAGE)).to_have_text('')
+
+
+@pytest.mark.parametrize('change', [
+    "window.ACL_BUILDER_BUYER = {name:'Bob'}",
+    "cbRemoveSlot(document.querySelector('.cb-slot'))",
+], ids=['another-buyer', 'another-draft'])
+def test_archive_refusal_is_not_carried_to_another_buyer_or_draft(profiles, change):
+    profile = profiles()
+    page = profile.open()
+    add(page, count=2)
+    profile.fail_archive = True
+    archive_first(page)
+    expect(page.locator(MESSAGE)).to_have_text('Offline archive')
+    page.evaluate(change)
+    page.evaluate("cbTree.paint()")
+    expect(page.locator(MESSAGE)).to_have_text('')
