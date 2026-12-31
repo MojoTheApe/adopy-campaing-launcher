@@ -173,6 +173,7 @@
       const result = await response.json();
       if (response.ok && result.ok) {
         close(); refresh = true;
+        document.dispatchEvent(new CustomEvent('acl:goals-changed'));   // ACL-3554: советы считаются от целей
       } else if ([401,403].includes(response.status)) {
         clear(); manager = ''; say('Access changed.', true);
       } else {
