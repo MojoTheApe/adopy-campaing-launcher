@@ -88,8 +88,8 @@ def _limit(country: str, field: str) -> Optional[float]:
     return None
 
 
-def _launches(df):
-    """The period rows summed by country, buyer, account, ad set and currency."""
+def _launches(df, by_ad: bool = False):
+    """The period rows summed by country, buyer, account, ad set (``by_ad``: and ad title) and currency."""
     import pandas as pd
 
     country = df["Country Final"].fillna("").astype(str)
@@ -111,8 +111,10 @@ def _launches(df):
         "adset": text("Adset Name"), "currency": currency.replace("", bi_compare.DEFAULT_SOURCE_CURRENCY),
         "name": name,
     }, index=df.index)
+    if by_ad:
+        keys["ad"] = text("Ad Title") if "Ad Title" in df.columns else ""
     frame = pd.concat([keys, df[list(_SUMS)].rename(columns=_SUMS)], axis=1)
-    by = ["country", "buyer", "account", "adset", "currency"]
+    by = ["country", "buyer", "account", "adset", "currency", *(["ad"] if by_ad else [])]
     how = {"name": "first", "spend": "sum", "leads": "sum", "ftds": "sum", "net": "sum"}
     return frame.groupby(by, sort=False, as_index=False).agg(how).sort_values(
         ["spend", "country", "buyer", "account", "adset"], ascending=[False, True, True, True, True])
