@@ -37,7 +37,7 @@
   var SOME_NUMBERS = 'There can be more traffic than shown: some with this name can belong to another ad set, account or buyer.';
 
   var S = {
-    data: null, error: '', seq: 0, loading: false, reads: {}, retried: new Set(),
+    data: null, error: '', seq: 0, loading: false, reads: {}, retried: new Set(), asking: new Set(), unread: {}, readsView: null, lost: false, report: 0,
     market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
     open: new Set(), openSet: false, more: {}, fill: null,
     openAccounts: new Map(), shut: new Set(), reopened: new Set(), later: [], pending: 0,
@@ -523,23 +523,45 @@
     var busy = !!S.reads[r.account];
     return '<tr class="ct-reason' + mineClass(g) + '"><td class="ct-l" colspan="12"><b>' + esc(r.why) + '</b>' + (r.next ? ' ' + esc(r.next) : '') +
       (r.held && window.aclAccountRefresh ? ' <button type="button" data-ct-reread="' + esc(r.account) + '" data-f="reread:' + esc(g.key) + '" aria-label="Retry ' + esc(r.account) + '"' +
-        (busy ? ' disabled' : '') + '>' + (busy ? 'Reading…' : 'Retry') + '</button>' : '') + '</td></tr>';
+        (busy ? ' disabled' : '') + '>' + (busy ? 'Reading…' : 'Retry') + '</button>' +
+        (S.unread[r.account] && !busy ? ' <span class="ct-unread">' + esc(S.unread[r.account]) + '</span>' : '') : '') + '</td></tr>';
   }
   /* "Retry": one queued read of the status. When it is over, the page takes the new states. */
   function reread(account) {
     S.reads[account] = true;
     S.retried.add(account);
+    S.asking.add(account);
+    delete S.unread[account];
     draw();
-    window.aclAccountRefresh.request(account, 'retry');
+    window.aclAccountRefresh.request(account, 'retry').then(function (result) {
+      S.asking.delete(account);
+      if (result.error) {
+        S.retried.delete(account);
+        delete S.reads[account];
+        S.unread[account] = 'Not read: ' + result.error;
+        draw();
+      } else if (result.read) readsChanged(S.readsView);
+      else if (S.lost) readsLost();
+    });
   }
   function readsChanged(view) {
     var now = {}, was = S.reads, over = false;
+    S.readsView = view; S.lost = false;
     (view.queued || []).forEach(function (q) { now[q.account] = true; });
     (view.reading || (view.running ? [view.running] : [])).forEach(function (a) { now[a] = true; });
-    S.retried.forEach(function (a) { if (!now[a]) { S.retried.delete(a); over = true; } });
+    S.asking.forEach(function (a) { now[a] = true; });      // not queued yet: this answer can be from before the click
+    S.retried.forEach(function (a) { delete S.unread[a]; if (!now[a]) { S.retried.delete(a); over = true; } });
     S.reads = now;
     if (S.data && document.querySelector('#ct-body [data-ct-reread]') && Object.keys(Object.assign({}, was, now)).some(function (a) { return !was[a] !== !now[a]; })) draw();
     if (over && window.aclWarmHome) window.aclWarmHome.repaint();
+  }
+  /* The state of the reads cannot be loaded. A read that was asked for stays in `retried`: a later answer ends it. */
+  function readsLost() {
+    S.lost = true;
+    S.reads = {};
+    S.asking.forEach(function (a) { S.reads[a] = true; });
+    S.retried.forEach(function (a) { if (!S.asking.has(a)) S.unread[a] = 'It is not known whether the account was read.'; });
+    if (S.data && document.querySelector('#ct-body [data-ct-reread]')) draw();
   }
 
   /* -- own accounts and countries (ACL-3630) -------------------------------- */
@@ -996,7 +1018,7 @@
     var parts = asksOf(e).map(function (ask) {
       var got = S.got.get(ask.key);
       if (!got) {
-        got = { state: 'wait', ask: ask, account: e.key };
+        got = { state: 'wait', ask: ask, account: e.key, asked: askedFor() };
         S.got.set(ask.key, got);
         S.queue.push(ask.key);
         pump();
@@ -1049,13 +1071,24 @@
         pump();
       });
   }
+  /* What an answer for an account belongs to: the chosen days and the report that is on the page. */
+  function askedFor() { return JSON.stringify([S.report, pagePeriod()]); }
+  /* Without the traffic no new feed data comes to replace the answers: those of other days or an older report go. */
+  function forgetOld() {
+    S.got.forEach(function (g, key) {
+      if (g.asked === askedFor()) return;
+      S.got.delete(key);
+      if (g.state === 'busy' && g.stop) g.stop.abort();
+    });
+  }
   /* New feed data: every kept answer and every waiting request belongs to the old one. An account that was opened
-     before the first traffic (`first`) keeps its answer when it is of the same days and statistics. */
+     before the first traffic (`first`) keeps its answer when it is of the same days and the same report. */
   function forgetContents(first, data) {
     var old = Array.from(S.got.values()), days = data.period || {};
     S.got.forEach(function (g, key) {
       var p = g.state === 'ok' && g.data.period;
-      if (!(first && p && p.from === days.from && p.to === days.to && g.data.stats_available === data.stats_available)) S.got.delete(key);
+      if (!(first && p && p.from === days.from && p.to === days.to && g.asked === askedFor() && g.data.stats_available === data.stats_available &&
+          (g.data.stats_time || null) === (data.stats_time || null))) S.got.delete(key);
     });
     S.queue = [];
     old.forEach(function (g) { if (g.state === 'busy' && g.stop) g.stop.abort(); });
@@ -1359,7 +1392,7 @@
     return '<div class="ct-card ct-compact">' + groups.map(function (g) {
       var t = sumAll(g.rows, g.late);
       return '<div class="ct-cline" data-country="' + esc(g.country) + '"><div class="ct-cwho"><b>' + flag(g.country) + esc(g.country) + ' <span class="ct-muted">' + g.accounts.filter(counted).length +
-        '</span></b><span class="ct-muted">' + (g.spend > 0 || t.mixed ? money(t.spend, t.cur) + ' · ' + t.ftds + ' FTDs · CPA ' + per(t, t.ftds) : g.accounts.length ? 'No spend' : noAccounts(g.country)) +
+        '</span></b><span class="ct-muted">' + (g.spend > 0 || t.mixed ? money(t.spend, t.cur) + ' · ' + t.ftds + ' FTDs · CPA ' + per(t, t.ftds) : !g.accounts.length ? noAccounts(g.country) : S.data.stats_available ? 'No spend' : '') +
         '</span></div><div class="ct-chips">' + sortAccounts(g.accounts).map(chip).join('') + '</div></div>';
     }).join('') + '</div>';
   }
@@ -1569,6 +1602,26 @@
     }
   }
 
+  /* A lead's team accounts stand together until the traffic says their countries: one that is open stays open there. */
+  function openedTeam() {
+    return S.accounts.filter(function (e) { return e.country === TEAM && e.team && S.openAccounts.has(e.key); })
+      .map(function (e) { return { key: e.key, ref: e.team.assignment_ref, mode: S.openAccounts.get(e.key), tab: S.tab.get(e.key), shown: S.open.has(TEAM) }; });
+  }
+  function reopenTeam(opened) {
+    S.open.delete(TEAM);
+    if (!opened.length) return;
+    var accounts = buildAccounts();
+    opened.forEach(function (was) {
+      var e = accounts.filter(function (x) { return x.team && x.team.assignment_ref === was.ref; })
+        .sort(function (a, b) { return (sum(b.rows).spend || 0) - (sum(a.rows).spend || 0); })[0];
+      S.openAccounts.delete(was.key);
+      if (!e) return;
+      S.openAccounts.set(e.key, was.mode);
+      if (was.tab) S.tab.set(e.key, was.tab);
+      if (was.shown) S.open.add(e.country);
+    });
+  }
+
   /* -- loading ------------------------------------------------------------- */
 
   function load() {
@@ -1581,6 +1634,7 @@
     S.loading = true;
     if (!S.data || S.data.offline) {
       S.error = '';
+      forgetOld();
       draw();
       if (S.data && S.data.lead && !S.team.asked) loadTeam();
     }
@@ -1602,13 +1656,14 @@
           var b = data.buyers.find(function (x) { return x.key === r.buyer; });
           r.buyer_name = b ? b.name : r.buyer;
         });
-        var first = !!(S.data && S.data.offline);
+        var first = !!(S.data && S.data.offline), opened = first ? openedTeam() : [];
         S.data = data; S.error = '';
         forgetContents(first, data);
         S.countries = {};
         data.countries.forEach(function (c) { S.countries[c.name] = c; });
         var known = new Set(data.teams.items.map(function (t) { return t.id; }));
         S.teams.forEach(function (t) { if (!known.has(t)) S.teams.delete(t); });
+        if (first) reopenTeam(opened);
         draw();
         if (!S.team.asked || !data.lead) loadTeam();
       })
@@ -1757,8 +1812,8 @@
   document.addEventListener('acl:home-swapped', accountsChanged);     // the account map was redrawn from the server
   document.addEventListener('acl:note-state', noteChanged);                     // a note was saved, or could not be
   // fresh statistics arrived without a page reload: the team accounts are read again too, not after a command (the question is heavy)
-  document.addEventListener('acl:report-refreshed', function () { S.team.asked = false; load(); });
-  document.addEventListener('acl:goals-changed', load);
+  document.addEventListener('acl:report-refreshed', function () { S.team.asked = false; S.report++; load(); });
+  document.addEventListener('acl:goals-changed', function () { S.report++; load(); });
 
   /* ACL-3631: what the controls of an opened own account need from the feed. */
   if (window.aclFeedManage) window.aclFeedManage.connect({
@@ -1794,7 +1849,7 @@
     paintWarm: paintWarm,                 // ACL-3630: called by warm_sessions.js
     profileAccounts: profileAccounts
   };
-  if (window.aclAccountRefresh) window.aclAccountRefresh.subscribe(readsChanged);
+  if (window.aclAccountRefresh) window.aclAccountRefresh.subscribe(readsChanged, readsLost);
   document.dispatchEvent(new Event('acl:company-traffic-ready'));
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load); else load();

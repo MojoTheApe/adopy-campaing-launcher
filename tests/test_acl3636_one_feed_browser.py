@@ -233,6 +233,89 @@ def test_an_own_account_is_opened_and_managed_without_the_traffic(stand, state):
     assert not page.errors, page.errors
 
 
+def opened_offline(page, name="Demo_AM01", where="Peru"):
+    expect(page.locator("#ct-body .ct-bad")).to_be_visible()
+    country(page, where)
+    account_line(page, name).locator("[data-ct-account]").click()
+    box = managing.inside(page, name)
+    expect(managing.switch(box, "c:100001")).to_be_visible()
+    return box
+
+
+@pytest.mark.parametrize("event", ["report", "days"])
+@pytest.mark.parametrize("again", [200, 500])
+def test_an_account_opened_without_the_traffic_takes_the_numbers_of_the_new_report(stand, event, again):
+    page = stand(status=500)
+    opened_offline(page)
+    asked = len(page.served.contents)
+    for item in page.served.data["campaigns"]:
+        item["spend"] = 999.0
+    page.served.status = again
+    page.evaluate("""days => { if (days) window._amapPick = {from: '2026-12-20', to: '2026-12-21'};
+        document.dispatchEvent(new CustomEvent('acl:report-refreshed')); }""", event == "days")
+    expect(managing.row(managing.inside(page, "Demo_AM01"), "c:100001")).to_contain_text("999")
+    assert len(page.served.contents) > asked and not page.errors, page.errors
+    if event == "days":
+        assert "2026-12-20" in [q.get("date_from") for q in page.served.contents[asked:]]
+
+
+def test_an_answer_of_other_days_than_the_traffic_is_asked_again(stand):
+    page = stand(status=500)
+    page.served.data["period"] = DAYS
+    opened_offline(page)
+    asked = len(page.served.contents)
+    page.served.status, page.served.traffic["period"] = 200, {"from": "2026-12-02", "to": "2026-12-28"}
+    page.get_by_role("button", name="Try again").click()
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+    expect(managing.switch(managing.inside(page, "Demo_AM01"), "c:100001")).to_be_visible()
+    assert len(page.served.contents) == asked + 1 and not page.errors, page.errors
+
+
+DAYS = {"from": "2026-12-01", "to": "2026-12-28"}                     # those of the traffic of the stand
+
+
+@pytest.mark.parametrize("report", ["same", "new"])
+def test_only_an_answer_of_the_same_report_is_kept_when_the_traffic_comes(stand, report):
+    def adjust(served):
+        served.data.update(period=DAYS, stats_time="2026-12-28 09:00")
+        served.traffic["stats_time"] = "2026-12-28 09:00" if report == "same" else "2026-12-28 10:00"
+    page = stand(held=True, adjust=adjust)
+    country(page, "Peru")
+    account_line(page, "Demo_AM01").locator("[data-ct-account]").click()
+    expect(managing.switch(managing.inside(page, "Demo_AM01"), "c:100001")).to_be_visible()
+    asked = len(page.served.contents)
+    page.release()
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+    page.wait_for_timeout(300)
+    assert len(page.served.contents) == asked + (report == "new") and not page.errors, page.errors
+
+
+def test_the_country_the_person_opened_is_the_only_one_open_when_the_traffic_comes(stand):
+    page = stand(held=True)
+    names = page.locator("#ct-body [data-ct-country]").evaluate_all("list => list.map(n => n.getAttribute('data-ct-country'))")
+    page.locator(f'#ct-body [data-ct-country="{names[-1]}"]').click()
+    page.release()
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+    opened = page.locator('#ct-body [data-ct-country][aria-expanded="true"]')
+    expect(opened).to_have_count(1)
+    assert opened.get_attribute("data-ct-country") == names[-1]
+
+
+@pytest.mark.parametrize("view", ["list", "compact"])
+def test_numbers_that_are_not_known_are_empty_and_not_zero(stand, view):
+    page = stand(held=True)
+    page.locator(f'[data-ct-view="{view}"]').click()
+    body = page.locator("#ct-body .ct-part-main")
+    expect(body).to_contain_text("Peru")
+    text = body.inner_text()
+    assert "No spend" not in text and "$" not in text and "FTDs ·" not in text
+    if view == "list":
+        cells = page.locator("#ct-body tr.ct-group", has_text="Peru").locator("td:not(.ct-l):not(.ct-last)").all_inner_texts()
+        assert cells and not "".join(cells).strip(" –—\n\xa0"), cells
+    page.release()
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+
+
 def test_a_traffic_request_without_an_end_is_given_up_and_can_be_repeated(stand):
     page = stand(held=True, clock=True)
     expect(page.locator("#ct-body [role=status]").first).to_contain_text("Loading company traffic")
@@ -263,6 +346,7 @@ def test_a_lead_has_the_team_accounts_without_the_traffic_and_they_go_to_their_c
     page.release()
     expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
     expect(page.locator('#ct-body [data-ct-country="Team accounts"]')).to_have_count(0)
+    expect(managing.switch(managing.inside(page, team.TEAM), "c:100001")).to_be_visible()      # open in its country now
     assert not page.errors, page.errors
 
 
@@ -280,13 +364,22 @@ def locked(view):
 class Reads(ActionsStand):
     """Keeps the queue of status reads: a Retry stays in it until `reading` is emptied."""
     reading: list = []
+    posts, refuse, dead, hold, waiting = 0, False, False, False, ()
 
     def route(self, r):
         path = urlparse(r.request.url).path
         if path == "/account-refresh/request":
+            self.posts += 1
+            if self.refuse:
+                return r.fulfill(status=409, json={"ok": False, "error": "Account reads are off here."})
             self.reading = self.reading + [r.request.post_data]
             return r.fulfill(json={"ok": True})
         if path == "/account-refresh/state":
+            if self.hold:
+                self.waiting = [*self.waiting, r]
+                return None
+            if self.dead:
+                return r.fulfill(status=500, json={})
             return r.fulfill(json={"running": False, "queued": [{"account": "Demo_AM02"}] if self.reading else [], "rows": {}, "holds": {}})
         return super().route(r)
 
@@ -310,12 +403,63 @@ def test_a_locked_account_says_why_since_when_and_what_to_do_in_sight(feed, widt
     assert not page.errors, page.errors
 
 
-def test_retry_asks_for_one_read_and_takes_the_new_state_when_it_is_over(feed, monkeypatch):
+@pytest.fixture
+def reads(feed, monkeypatch):  # noqa: F811
     import tests.test_acl3630_account_actions_browser as actions
 
     monkeypatch.setattr(actions, "Stand", Reads)
     page = feed(adjust=locked)
     line(page, "Demo_AM02", "Colombia")
+    return page
+
+
+def test_a_refused_retry_can_be_pressed_again_and_says_why_beside_it(reads):
+    reads.served.refuse = True
+    button = reads.get_by_role("button", name="Retry Demo_AM02")
+    button.click()
+    reason = reads.locator("#ct-body tr.ct-reason").filter(has_text="Facebook locked")
+    expect(reason).to_contain_text("Not read: Account reads are off here.")
+    expect(button).to_be_enabled()
+    expect(button).to_have_text("Retry")
+    reads.served.refuse = False
+    button.click()
+    expect(button).to_have_text("Reading…")
+    expect(reason).not_to_contain_text("Not read")
+    assert reads.served.posts == 2 and not reads.errors, reads.errors
+
+
+def test_retry_comes_back_when_the_state_of_the_reads_does_not_answer(reads):
+    reads.served.dead = True
+    button = reads.get_by_role("button", name="Retry Demo_AM02")
+    button.click()
+    expect(reads.locator("#ct-body tr.ct-reason")).to_contain_text(["It is not known whether the account was read."], timeout=9000)
+    expect(button).to_be_enabled()
+    reads.served.dead, reads.served.reading = False, []                 # the next answer still ends that read
+    reads.served.adjust = lambda view: view
+    reads.evaluate("window.aclAccountRefresh.load()")
+    expect(reads.locator("#ct-body tr.ct-reason").filter(has_text="Facebook locked")).to_have_count(0)
+    assert reads.served.posts == 1 and not reads.errors, reads.errors
+
+
+def test_a_state_from_before_the_click_does_not_end_the_waiting(reads):
+    reads.served.hold = True
+    reads.evaluate("() => { window.aclAccountRefresh.load(); }")
+    reads.wait_for_timeout(200)
+    button = reads.get_by_role("button", name="Retry Demo_AM02")
+    button.click()
+    reads.wait_for_timeout(200)
+    assert len(reads.served.waiting) == 1 and reads.served.posts == 1
+    reads.served.hold = False
+    reads.served.waiting[0].fulfill(json={"running": False, "queued": [], "rows": {}, "holds": {}})
+    reads.wait_for_timeout(500)
+    expect(button).to_be_disabled()
+    reads.served.adjust, reads.served.reading = (lambda view: view), []
+    expect(reads.locator("#ct-body tr.ct-reason").filter(has_text="Facebook locked")).to_have_count(0)
+    assert not reads.errors, reads.errors
+
+
+def test_retry_asks_for_one_read_and_takes_the_new_state_when_it_is_over(reads):
+    page = reads
     page.get_by_role("button", name="Retry Demo_AM02").click()
     wait = page.get_by_role("button", name="Retry Demo_AM02")
     expect(wait).to_have_text("Reading…")
@@ -324,7 +468,8 @@ def test_retry_asks_for_one_read_and_takes_the_new_state_when_it_is_over(feed, m
     page.served.adjust = lambda view: view                              # the read found the profile unlocked
     page.served.reading = []
     expect(page.locator("#ct-body tr.ct-reason").filter(has_text="Facebook locked")).to_have_count(0)
-    assert not page.errors, page.errors
+    page.wait_for_timeout(2500)
+    assert page.served.posts == 1 and not page.errors, page.errors      # no second read by itself
 
 
 def test_retry_in_rules_and_history_is_seen_with_its_reason(stand):
