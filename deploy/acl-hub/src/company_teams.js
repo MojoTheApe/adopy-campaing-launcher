@@ -9,7 +9,9 @@ import { sha256hex } from "./auth.js";
 import { userFromRequest } from "./users.js";
 
 const PRIVATE = { "cache-control": "no-store" };
-const reply = (body, status = 200) => json(body, status, PRIVATE);
+export const reply = (body, status = 200) => json(body, status, PRIVATE);
+export const ROLES = ["admin", "team_lead", "buyer"];
+export const matchOf = (email) => sha256hex(`acl-company-teams:${email.toLowerCase()}`);
 
 const TEAMS = "SELECT id, name FROM teams WHERE archived_at IS NULL ORDER BY name COLLATE NOCASE, id";
 const BUYERS = "SELECT u.email, u.name, t.id AS team_id FROM users u "
@@ -27,7 +29,7 @@ const WATCHED = "SELECT l.email AS lead_email, l.name AS lead_name, b.email AS e
   + "AND m.removed_at IS NULL AND t.archived_at IS NULL)";
 
 // Имя, в котором лежит адрес почты, не отдаём.
-const displayName = (name) => {
+export const displayName = (name) => {
   const text = String(name ?? "").trim();
   return text && !text.includes("@") ? text : null;
 };
@@ -52,7 +54,7 @@ async function addWatchTeams(rows, people, teams) {
 export async function handleCompanyTeams(request, env) {
   try {
     const actor = await userFromRequest(request, env);
-    if (!actor || !["admin", "team_lead", "buyer"].includes(actor.role)) return reply({ error: "unauthorized" }, 401);
+    if (!actor || !ROLES.includes(actor.role)) return reply({ error: "unauthorized" }, 401);
     const [teams, rows, watched] = await env.DB.batch(
       [env.DB.prepare(TEAMS), env.DB.prepare(BUYERS), env.DB.prepare(WATCHED)]);
     const people = new Map();
@@ -63,7 +65,7 @@ export async function handleCompanyTeams(request, env) {
     const list = teams.results.map((t) => ({ id: t.id, name: t.name }));
     await addWatchTeams(watched.results, people, list);
     const buyers = await Promise.all([...people].map(async ([email, person]) => ({
-      match: await sha256hex(`acl-company-teams:${email.toLowerCase()}`), ...person,
+      match: await matchOf(email), ...person,
     })));
     return reply({ teams: list, buyers });
   } catch (err) {

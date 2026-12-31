@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_builder_per_account import _render  # noqa: E402
-from test_drawer_review_browser import OFFLINE_FILES, add  # noqa: E402
+from test_drawer_review_browser import OFFLINE_FILES, add, wait_for_drawer  # noqa: E402
 
 REPORT = Path(__file__).resolve().parents[1] / "src/web/templates/report.html"
 
@@ -69,23 +69,7 @@ def _seed(p, account=0, count=2, ads=1):
         [account, ads],
     )
     p.evaluate("cbTree.paint()")
-    _wait_for_redraw(p)
-
-
-def _wait_for_redraw(p):
-    """Seeding leaves a delayed redraw of the tree pending (120 ms after the last change), and it
-    replaces the drag handles. The timer set here is longer and set later, so the pending one fires
-    first however busy the machine is; every change of the tree starts the wait again."""
-    p.evaluate(
-        """() => new Promise((done, fail) => {
-          let timer = null;
-          const limit = setTimeout(() => { watch.disconnect(); clearTimeout(timer); fail(new Error('the tree kept redrawing')); }, 15000);
-          const again = () => { clearTimeout(timer); timer = setTimeout(() => { watch.disconnect(); clearTimeout(limit); done(); }, 250); };
-          const watch = new MutationObserver(again);
-          watch.observe(document.getElementById('cbd-body'), { childList: true, subtree: true });
-          again();
-        })"""
-    )
+    wait_for_drawer(p)
 
 
 def _files(p, account):

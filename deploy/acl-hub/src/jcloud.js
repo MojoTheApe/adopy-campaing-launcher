@@ -42,7 +42,8 @@ function project(data, tool) {
 }
 
 export async function handleJCloud(request, env) {
-  if (!await userFromRequest(request, env)) return reply({ error: "session" }, 401);
+  const user = await userFromRequest(request, env);
+  if (!user) return reply({ error: "session" }, 401);
   const config = apiConfig(env);
   if (!config) return reply({ error: "unconfigured" }, 503);
   let body;
@@ -64,14 +65,18 @@ export async function handleJCloud(request, env) {
   } catch { return reply({ error: "invalid" }, 400); }
   const { tool, args } = body ?? {};
   if (!valid(tool, args)) return reply({ error: "invalid" }, 400);
-  const api = new JCloudApi(config);
+  const api = new JCloudApi(config, env.DB, user.email);
   try {
     const out = project(tool === "find_stocks" ? await findStocks(api, args.query) : await searchLandings(env.DB, api, args), tool);
     const answer = JSON.stringify(out);
     if (!api.secrets().some((s) => answer.includes(JSON.stringify(s).slice(1, -1)))) return reply(out);
+    console.error(`jcloud: ${tool} failed (credential in the answer)`);
   } catch (error) {
-    // Upstream and database errors stay private.
+    // Upstream and database errors stay private: the log gets the operation and a fixed category.
     if (error?.name === "TimeoutError") return reply({ error: "timeout" }, 504);
+    const message = String(error?.message);
+    const category = /no such (table|column)/i.test(message) ? "missing migration" : /D1_|SQLITE_/.test(message) ? "database" : "internal";
+    console.error(`jcloud: ${tool} failed (${category})`);
   }
   return reply({ error: "upstream" }, 502);
 }
