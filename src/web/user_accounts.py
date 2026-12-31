@@ -583,8 +583,11 @@ def _settings_step(http: Http, key: str, sync_hidden: list[str], waits: bool = F
 
 
 def _place_and_remember(out: dict, names: list[str], sync_hidden: list[str], state: dict, etag: str,
-                        settings: "dict | None" = None) -> None:
+                        settings: "dict | None" = None, tell: "Callable[[], object] | None" = None) -> None:
     """Расстановка стран после синхронизации: результат в ответ, обработанные ключи в файл состояния.
+
+    ACL-3651: `tell` - one more settings sync, so the Hub has the countries placed here before the person can take
+    one off. A removal of a country the Hub never had is not sent, and the assignment would keep showing it to others.
 
     ACL-3040: аккаунты, про которые хаб уже хранит привязки (в том числе снятые), по назначению
     не ставятся: иначе страна, убранная юзером на другой машине, вернулась бы здесь."""
@@ -603,6 +606,8 @@ def _place_and_remember(out: dict, names: list[str], sync_hidden: list[str], sta
         out["place_notes"] = placement["failed"]
     if placement["handled"]:
         _save_state(names, etag, placed=[*state["placed"], *placement["handled"]])
+    if placement["placed"] and tell and settings and settings.get("status") in ("updated", "not_modified"):
+        tell()
 
 
 # -- главный вход ------------------------------------------------------------
@@ -725,7 +730,8 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
         if waits:
             out["message"] = STILL_WAITING
         settings = _settings_step(http, key, state["sync_hidden"], waits)
-        _place_and_remember(out, state["names"], state["sync_hidden"], state, state["etag"], settings)
+        _place_and_remember(out, state["names"], state["sync_hidden"], state, state["etag"], settings,
+                            lambda: _settings_step(http, key, state["sync_hidden"], waits))
         return out
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
         log.info("User accounts: hub answered %s.", status)
@@ -745,7 +751,8 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     if waits or not completed:
         out["message"] = STILL_WAITING
     settings = _settings_step(http, key, result["sync_hidden"], waits)
-    _place_and_remember(out, result["names"], result["sync_hidden"], state, str(hdrs.get("etag") or ""), settings)
+    _place_and_remember(out, result["names"], result["sync_hidden"], state, str(hdrs.get("etag") or ""), settings,
+                        lambda: _settings_step(http, key, result["sync_hidden"], waits))
     return out
 
 
