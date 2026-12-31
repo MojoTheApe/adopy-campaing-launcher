@@ -1,5 +1,26 @@
 # Portable export contract 1
 
+## Whole-source local provenance
+
+Native export and standalone provider verification require a clean exact source
+checkout at either of the two official same-ID origin spellings. The checker
+verifies every tracked regular file against the immutable Git tree (including
+files hidden by index flags), rejects replace refs and disables replacement
+objects for source Git commands. The committed Tracker identity must still name
+its verified corporate repository, stable numeric ID and previous name. Unexpected
+ignored native modules and import shadows are refused; an ordinary current-Python
+bytecode cache is accepted only if its bytes match compilation of the already
+verified tracked source. Use a fresh checkout and `python -B` if stale caches
+from another interpreter remain. Historical ancestry accepts either exact official Tracker origin but retains the recorded
+provider identity, executes detached Git objects rather than hidden working-tree
+files, and avoids writing bytecode in its fresh subprocess.
+
+This is local consistency checking, not an external proof of an origin URL's
+ownership or a sandbox for running hostile Python source. Authenticate the
+source ID and exact published release in the existing online publication/pair
+process. Existing manifests retain the historical official repository identity;
+no consumer pin, helper bytes, archived receipt, or transport is rewritten here.
+
 ## Repository identity helper — TT-282
 
 `tracker_repository_identity.py` is exported beside the other helpers:
@@ -205,8 +226,54 @@ canonical rule drift stay in the single final paired harness; no duplicate
 source-side three-way upgrade implementation remains. This creates no circular
 installed/runtime Master pin or self-SHA-dependent positive test input.
 
+### Final immutable portable pair
+
+For TT-299 the corporate owner authorized temporary repository-level Actions
+access in Tracker for one supervised final run. Other existing Tracker writers
+could reference this secret in another workflow. The actor and revision checks
+below restrict this job only. No consumer or subsequent release inherits this
+authorization. Do not configure a persistent secret.
+
+1. Independently review the main workflow, exact inputs and current access.
+   Require unchanged authorized collaborators, no unrelated runs or other
+   secret consumers. Dispatch as the owner without access first. Both Tracker
+   checkouts must succeed and the missing Master read must fail closed.
+2. Use a short-lived fine-grained token for the private Master only, with
+   Contents read and Metadata read. Supply it as MASTER_REPO_READ_TOKEN
+   solely in Tracker Actions for a fresh owner dispatch on reviewed main.
+   Do not reuse an attempt. Monitor the queue and remove the secret as soon
+   as GitHub queues the intended run. Revoke the token after both Master
+   checkouts, immediately on unexpected activity, cancellation or failure,
+   and always verify cleanup before continuing. Never put it in job inputs,
+   commands, reports or logs.
+3. Require the exact successful run and attempt, actual source identities
+   and the complete report before publication. Absence of the report or
+   incomplete cleanup blocks release.
+
 `Final immutable portable pair` is a separate maintained input workflow for full
-reviewed public Master and actually published Tracker commit IDs. Its read-only
+reviewed private corporate Master and actually published Tracker commit IDs.
+Use the supervised read-only Master access above for the exact checkouts, verify both
+repository IDs, the historical Tracker alias and the selected published commit.
+The final dispatch guard allows only the reviewed immutable pair choices:
+
+- Tracker v3.30.0, commit `018e67e7b3b2a40036628826a5cb0a13fe313e75`, stable release ID 498363588.
+- Tracker v3.30.2, commit `ed2e268a9ef4b5ae2d0aef1fcc1109503de6729d`, stable release ID 502836674.
+- Tracker v3.30.3, commit `8aecff7e5d5cc2623731a0a1d3a42da4af338dd9`, stable release ID 502913701.
+- Tracker v3.30.4, commit `0de14e0f3d60187c5d2f7fd70a31c6cd922f77da`, stable release ID 503053616.
+
+The TT-316 canonical direct adoption capability changes the portable helper
+closure. TT-318 authorizes only the actual published stable v3.30.4 identity
+above through the same supervised workflow-only route. The existing stable
+entries and final-pair guards remain unchanged; a source release, workflow
+allowlist or local self-export report is not a published pair. Publish the exact
+compatible shared reader and Master pair before issuing the new typed receipt.
+
+The Master compatibility pin selects exactly one of these commits; the
+maintained guard derives its expected tag and release ID from the literal
+allowlist, not from an arbitrary input or mutable latest release. No other
+revision or publication object is admitted without a separately reviewed
+workflow change. This does not change installed consumer pins or authorize
+new private access. Run only from reviewed corporate main. Its read-only
 release guard resolves the stable release's actual tag commit (including annotated
 tags), rather than trusting `target_commitish`. It refuses an unpublished/moved
 engine or a mismatched Master pin. It then invokes Master's single maintained

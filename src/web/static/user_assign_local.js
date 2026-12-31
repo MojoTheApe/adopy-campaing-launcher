@@ -139,10 +139,15 @@
         $('ual-root').open = keep.open; $('ual-text').value = keep.text;
         $('ual-results').innerHTML = keep.res; $('ual-msg').textContent = keep.msg;
       }
+      paintOffer(offerSaid[0], offerSaid[1]);
       var avail = slot.querySelector('.amap-available');
       if (avail && typeof window.amapAvailApplyInactive === 'function') window.amapAvailApplyInactive(avail);
       if (typeof window.amapWatchOpen === 'function') window.amapWatchOpen();
       if (typeof window.amapSearchApply === 'function') window.amapSearchApply();
+      // ACL-3554: новые блоки пришли без фильтра, кнопок Open и строк запусков — дорисовать их.
+      if (typeof window.aovApply === 'function') window.aovApply();
+      if (window.aclWarmHome) window.aclWarmHome.paint();
+      document.dispatchEvent(new CustomEvent('acl:home-swapped'));
       return drawn || true;
     } catch (e) { /* карта обновится при следующем открытии страницы */ }
     return false;
@@ -158,12 +163,38 @@
     if (d && d.ok) await refreshMap();
   }
 
+  /* ACL-3603: accounts left on this computer, until the person adds or dismisses them. */
+  var offer = null, answering = false, offerSaid = ['', false];
+  function paintOffer(text, bad) {
+    var box = $('ual-offer'); if (!box) return;
+    offerSaid = [text, bad];
+    box.innerHTML = (offer ? '<p class="amap-note">' + esc(offer.text)
+        + ' <button type="button" class="amap-btn" data-ual-offer="add">Add to my accounts</button>'
+        + ' <button type="button" class="amap-btn" data-ual-offer="dismiss">Dismiss</button></p>' : '')
+      + (text ? '<p class="amap-msg' + (bad ? ' bad' : '') + '">' + esc(text) + '</p>' : '');
+  }
+  async function answerOffer(btn) {
+    if (answering || !offer) return;
+    answering = true; btn.disabled = true;
+    try {
+      var d;
+      try { d = await post('/api/user-assign/local-offered', { action: btn.getAttribute('data-ual-offer'), accounts: offer.accounts }); }
+      catch (e) { d = { ok: false, error: 'Could not reach the dashboard. Try again.' }; }
+      if (d.offer !== undefined) offer = d.offer;
+      paintOffer(d.ok ? d.message || '' : d.error || 'Could not add the accounts. Try again.',
+        !d.ok || ['taken', 'refused', 'later'].some(function (k) { return (d[k] || []).length; }));
+      if ((d.added || []).length) await refreshMap();
+    } finally { answering = false; btn.disabled = false; }
+  }
+
   document.addEventListener('click', async function (e) {
     var t = e.target;
     var btn = t && t.closest && t.closest('#ual-check, #ual-add');
     if (!btn) {
       var use = t && t.closest && t.closest('#ual-results .ual-use');
-      if (use) await usePick(use);
+      if (use) { await usePick(use); return; }
+      var on = t && t.closest && t.closest('[data-ual-offer]');
+      if (on) await answerOffer(on);
       return;
     }
     var text = ($('ual-text') || {}).value || '';
@@ -208,7 +239,10 @@
     if (!$('ual-msg') || readOnlyView()) return;
     var d;
     try { d = await post('/api/user-assign/local-hub-notes', {}); } catch (e) { return; }
-    if (d && d.ok && (d.notes || []).length) msg(d.notes.join(' '), true);
+    if (!d || !d.ok) return;
+    if ((d.notes || []).length) { msg(d.notes.join(' '), true); if ($('ual-root')) $('ual-root').open = true; }
+    offer = d.offer || null;
+    paintOffer('', false);
   }
   window.ualShowHubNotes = showHubNotes;
   showHubNotes();

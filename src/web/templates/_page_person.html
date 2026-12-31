@@ -1,0 +1,105 @@
+{#- ACL-3603, desktop: every change says whose page it is, so the server refuses a change made on a page of somebody
+    who is not signed in any more. One place for all requests of all pages: a new script needs nothing. -#}
+  <script data-acl-page-person>
+    (function (person) {
+      if (!window.fetch || window.aclPersonChanged) return;
+      var send = window.fetch, asking = false, later = false;
+      function typed() {
+        return Array.prototype.some.call(document.querySelectorAll('input, textarea'), function (el) {
+          return !/^(hidden|checkbox|radio|button|submit|reset|file)$/.test(el.type) && el.value !== el.defaultValue
+            && el.getClientRects().length > 0;
+        });
+      }
+      // refused: the server did not save the last change. Otherwise the page only learned who is signed in.
+      window.aclPersonChanged = function (refused) {
+        if (asking || later) return;             // after "Not now" the line at the bottom says it
+        if (!refused && !typed()) { location.reload(); return; }
+        asking = true;
+        var title = 'Another person is signed in now';
+        var text = (refused ? 'Your last change was not saved: this page still shows the accounts of the previous person.'
+          : 'This page still shows the accounts of the previous person.')
+          + '\n\nCopy anything you typed and still need, then reload the page.';
+        var ask = window.aclConfirm
+          ? window.aclConfirm(text, { title: title, okLabel: 'Reload page', cancelLabel: 'Not now' })
+          : Promise.resolve(window.confirm(title + '.\n\n' + text));
+        var put = function (yes) { asking = false; if (yes) location.reload(); else notSaving(); };
+        ask.then(put, function () { put(false); });
+      };
+      function notSaving() {
+        later = true;
+        var line = document.createElement('div'), button = document.createElement('button');
+        line.id = 'acl-not-saving';
+        line.setAttribute('role', 'status');
+        line.style.cssText = 'position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);z-index:9000;display:flex;'
+          + 'gap:.7rem;align-items:center;padding:.5rem .8rem;border:1px solid var(--border);border-radius:8px;'
+          + 'background:var(--bg-elev,#fff);color:var(--text);font-size:var(--adopy-text-sm)';
+        line.textContent = 'Changes on this page are not being saved: another person is signed in.';
+        button.type = 'button';
+        button.className = 'amap-btn';
+        button.textContent = 'Reload';
+        button.addEventListener('click', function () { location.reload(); });
+        line.appendChild(button);
+        document.body.appendChild(line);
+      }
+      // The control writes the refusal next to itself; the way out of it is put right after it.
+      function signInHere(tries, hub) {
+        var walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), node, seen = 0, added = 0;
+        while ((node = walk.nextNode())) {
+          var line = node.parentElement;
+          if (node.nodeValue.indexOf(hub ? 'Could not reach the ACL Hub. Try again.' : 'Sign in with Google to add accounts.') >= 0
+            && line.getClientRects().length > 0) { seen += 1; if (put(line, hub)) added += 1; }
+        }
+        // An older message elsewhere has its button already: this one may not be written yet.
+        if (added) return;
+        if (tries > 0) setTimeout(function () { signInHere(tries - 1, hub); }, 50);
+        else if (!seen && window.aclConnections) window.aclConnections.open();
+      }
+      // Google knows the person already: only the Hub has to be asked again.
+      function askHub(button) {
+        button.disabled = true;
+        send.call(window, '/api/user-accounts/sync', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' }, body: '{"retry":true}' })
+          .then(function (r) { return r.json(); })
+          .then(function (j) { if (j.status === 'updated' || j.status === 'not_modified') window.aclPersonChanged(false); })
+          .catch(function () {})
+          .then(function () { button.disabled = false; });
+      }
+      function put(line, hub) {
+        if (line.querySelector('.acl-sign-in')) return false;
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'amap-btn acl-sign-in';
+        button.style.marginLeft = '.4rem';
+        button.textContent = hub ? 'Try again' : 'Sign in';
+        button.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (hub) askHub(button);
+          else if (window.aclConnections) window.aclConnections.open();
+        });
+        line.appendChild(button);
+        return true;
+      }
+      window.fetch = function (input, init) {
+        var url, method = (init && init.method) || (input && input.method) || 'GET';
+        if (/^(GET|HEAD)$/i.test(method)) return send.apply(window, arguments);
+        try { url = new URL(input && input.url ? input.url : String(input), location.href); } catch (e) { url = null; }
+        if (!url || url.origin !== location.origin) return send.apply(window, arguments);
+        var given = init && init.headers ? init.headers : (input && input.headers ? input.headers : {});
+        var headers;
+        if (Array.isArray(given) || typeof given.set === 'function') {
+          headers = new Headers(given);
+          headers.set('X-ACL-Person', person);
+        } else {
+          headers = Object.assign({}, given, { 'X-ACL-Person': person });
+        }
+        return send.call(window, input, Object.assign({}, init, { headers: headers })).then(function (r) {
+          if (r.headers && r.headers.get && r.headers.get('X-ACL-Person-Changed')) window.aclPersonChanged(true);
+          if (r.headers && r.headers.get && r.headers.get('X-ACL-Sign-In')) {
+            signInHere(40, r.headers.get('X-ACL-Sign-In') === 'hub');
+          }
+          return r;
+        });
+      };
+    })({{ page_person() | tojson }});
+  </script>

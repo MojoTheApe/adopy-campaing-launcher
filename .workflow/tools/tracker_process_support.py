@@ -17,7 +17,10 @@ except ImportError:
     import tracker_delivery_policy as rules
     import tracker_process_instructions as git_proof
 
-MASTER = 'MojoTheApe/master-repo'
+MASTER = 'MojoTheApe/master-repo'  # historical published repository identity
+MASTER_CURRENT = 'maragents/master-repo'
+MASTER_NAMES = (MASTER, MASTER_CURRENT)
+MASTER_ID = 1370095009
 
 
 def identity_module():
@@ -29,6 +32,7 @@ LAYOUT = {'schema_version': 1, 'repository': 'docs/repository/',
           'system': 'docs/system/', 'runtime': 'docs/runtime/', 'tools': '.workflow/tools/'}
 PR_TEMPLATE = '.github/pull_request_template.md'
 KIND = 'canonical-process-support'
+DIRECT_ADOPTION = 'canonical-direct-adoption'
 TESTS = 'accepted-test-maintenance'
 VERIFICATION = 'isolated-process-verification'
 RETENTION = 'artifact-retention-verification'
@@ -246,17 +250,26 @@ def published(request, descriptor, require_capability=False):
         return published_provider(request, descriptor, require_capability)
     selected = descriptor.get('standard', {})
     if (not isinstance(selected, dict) or set(selected) != {'repository', 'revision', 'version'}
-            or selected['repository'] != 'https://github.com/' + MASTER
+            or selected['repository'] not in tuple('https://github.com/' + name for name in MASTER_NAMES)
             or not isinstance(selected['revision'], str) or not rules.SHA.fullmatch(selected['revision'])
             or not isinstance(selected['version'], str) or not re.fullmatch(r'\d+\.\d+\.\d+', selected['version'])):
         raise ValueError('Canonical support needs an exact official published standard')
-    root = 'repos/' + MASTER
+    name = selected['repository'].removeprefix('https://github.com/')
+    root = 'repos/' + name
+    identity = request(root)
+    if (type(identity.get('id')) is not int or identity['id'] != MASTER_ID
+            or identity.get('full_name') not in MASTER_NAMES
+            or name == MASTER_CURRENT and identity['full_name'] != MASTER_CURRENT):
+        raise ValueError('Canonical support Master repository identity differs from the original repository')
     release = request(root + '/releases/tags/v' + selected['version'])
     if (release.get('draft') is not False or release.get('prerelease') is not False
             or release.get('tag_name') != 'v' + selected['version'] or not release.get('published_at')
             or type(release.get('id')) is not int or release['id'] < 1):
         raise ValueError('Canonical support standard is not a published stable release')
-    ref = request(root + '/git/ref/tags/v' + selected['version'])['object']
+    tag = request(root + '/git/ref/tags/v' + selected['version'])
+    if tag.get('ref') != 'refs/tags/v' + selected['version']:
+        raise ValueError('Published standard ref does not identify the selected version')
+    ref = tag['object']
     for _ in range(4):
         if ref.get('type') != 'tag':
             break
@@ -436,8 +449,10 @@ def descriptor_without_pins(value):
     return result
 
 
-def pin_workflow(before, after, old, new):
-    pattern = r'(?m)^(\s*-?\s*uses:\s*[\"\x27]?MojoTheApe/master-repo@)' + re.escape(old) + r'(?=[\s\"\x27#]|$)'
+def pin_workflow(before, after, old, new, repository=MASTER):
+    if repository not in MASTER_NAMES:
+        return False
+    pattern = r'(?m)^(\s*-?\s*uses:\s*[\"\x27]?' + re.escape(repository) + r'@)' + re.escape(old) + r'(?=[\s\"\x27#]|$)'
     replaced, count = re.subn(pattern, lambda m: m[1] + new, before)
     return count == 1 and replaced == after
 
@@ -675,7 +690,8 @@ def classify(request, config, pr, *, standalone_upgrade=False, recorded=False):
             if old.get('provider') and new.get('provider'):
                 a, b = old['provider']['revision'], new['provider']['revision']
                 return old_text is not None and new_text is not None and old_text.count(a) == 1 and old_text.replace(a, b) == new_text
-            return old_text is not None and new_text is not None and pin_workflow(old_text, new_text, old['standard']['revision'], new['standard']['revision'])
+            return old_text is not None and new_text is not None and pin_workflow(old_text, new_text, old['standard']['revision'], new['standard']['revision'],
+                old['standard']['repository'].removeprefix('https://github.com/'))
         return all(text is None or instructions(name, text) for text in (old_text, new_text))
     for name in set(old_base['files']) | set(new_base['files']):
         a, b = old_base['files'].get(name), new_base['files'].get(name)
@@ -1244,3 +1260,83 @@ def valid_retention_receipt(proof, sources):
         and extra['reviewer'] != extra['implementer']
         and extra.get('workflow_run') == {'id': native['id'], 'attempt': native['attempt'], 'artifact_id': artifact['id']}
         and extra.get('process_support') == proof.get('assessment') and digest(extra) == proof.get('review_sha256'))
+
+
+def valid_direct_adoption_evidence(value, proof, scopes):
+    if (not isinstance(value, dict) or set(value) != {'kind','reviewer','implementer','report','process_support','workflow_runs'}
+            or value.get('kind') != 'independent-canonical-direct-adoption'
+            or any(not isinstance(value[k],str) or not value[k].strip() or len(value[k]) > limit
+                   for k,limit in (('reviewer',256),('implementer',256),('report',32768)))
+            or value['reviewer'] == value['implementer']
+            or not valid_assessment(value['process_support'],assessment(proof,scopes))):
+        return False
+    runs=value['workflow_runs']
+    return (isinstance(runs,list) and 0<len(runs)<=100 and all(isinstance(r,dict) and set(r)=={'id','attempt','check'}
+        and all(type(r[k]) is int and r[k]>0 for k in ('id','attempt')) and isinstance(r['check'],str) and bool(r['check'].strip()) for r in runs)
+        and len({r['check'] for r in runs})==len(runs))
+
+
+def valid_direct_adoption_receipt(value, sources):
+    # Additive distinct type; old readers must not accept a generic supplemental receipt.
+    if not isinstance(value,dict) or len(sources)!=1 or value.get('kind')!=DIRECT_ADOPTION:
+        return False
+    proof=value.get('support_proof'); scopes=value.get('issue_scopes'); extra=value.get('supplemental_review'); runs=value.get('workflow_runs')
+    auth=value.get('operator_authority'); actor=value.get('operator_principal'); admission=value.get('admission')
+    if (not isinstance(proof,dict) or not isinstance(scopes,dict) or not valid_direct_adoption_evidence(extra,proof,scopes)
+            or not isinstance(auth,dict) or set(auth)!={'operator','previous','standards'}
+            or not isinstance(actor,dict) or set(actor)!={'id','login'} or type(actor['id']) is not int or actor['id']<1
+            or not isinstance(actor['login'],str) or not actor['login'].strip()
+            or not isinstance(admission,dict) or admission.get('route') not in ('main','direct')
+            or not re.fullmatch(r'[a-f0-9]{64}',str(value.get('original_receipt_sha256','')))
+            or digest(extra)!=value.get('review_sha256') or extra['process_support']!=value.get('assessment')
+            or not isinstance(runs,list) or len(runs)!=len(extra['workflow_runs'])):
+        return False
+    if not isinstance(proof.get('engines'),list) or len(proof['engines'])!=2 or proof['engines'][0]==proof['engines'][1]: return False
+    if not isinstance(proof.get('standards'),list) or len(proof['standards'])!=2 or not isinstance(auth['standards'],list) or len(auth['standards'])!=2: return False
+    for engine, selected in zip(proof['engines'],(auth['previous'],auth['operator'])):
+        if (not isinstance(selected,dict) or set(selected)!={'repository','revision','version','release','export_sha256','tree_sha'}
+                or not isinstance(engine,dict) or engine!={k:selected[k] for k in ('repository','revision')}
+                or selected['repository']!='MojoTheApe/task-tracker' or not rules.SHA.fullmatch(str(selected['revision']))
+                or not re.fullmatch(r'\d+\.\d+\.\d+',str(selected['version']))
+                or type(selected['release']) is not int or selected['release']<1 or not rules.SHA.fullmatch(str(selected['tree_sha']))
+                or not re.fullmatch(r'[a-f0-9]{64}',str(selected['export_sha256']))): return False
+    for standard, selected in zip(proof['standards'],auth['standards']):
+        if (not isinstance(standard,dict) or set(standard)!={'repository','revision','version'}
+                or not isinstance(selected,dict) or set(selected)!=set(standard)|{'id','release'}
+                or any(standard[k]!=selected[k] for k in standard) or type(selected['id']) is not int or selected['id']!=MASTER_ID
+                or type(selected['release']) is not int or selected['release']<1
+                or standard['repository'] not in tuple('https://github.com/'+n for n in MASTER_NAMES)
+                or not rules.SHA.fullmatch(str(standard['revision'])) or not re.fullmatch(r'\d+\.\d+\.\d+',str(standard['version']))): return False
+    for run, supplied in zip(runs, extra['workflow_runs']):
+        common=set(supplied)|{'result','head_sha','job_id'}
+        if (not isinstance(run,dict) or any(run.get(k)!=supplied[k] for k in supplied) or run.get('result')!='passed'
+                or type(run.get('job_id')) is not int or run['job_id']<1): return False
+        if supplied['check']=='tracker-link':
+            native={'event','source_pr','base_sha','head_ref','repository_id','workflow_id','workflow_path','workflow_blob',
+                    'checked_tree_sha','check_suite_id','checkout_sha','job_log_sha256','checker_result_sha256'}
+            if (set(run)!=common|native or run['event']!='pull_request' or run['source_pr']!=sources[0].get('pr')
+                    or run['checked_tree_sha']!=sources[0].get('tree_sha') or run['workflow_path']!='.github/workflows/tracker-link.yml'
+                    or any(type(run[k]) is not int or run[k]<1 for k in ('source_pr','repository_id','workflow_id','check_suite_id'))
+                    or not isinstance(run['head_ref'],str) or not run['head_ref'].strip()
+                    or any(not rules.SHA.fullmatch(str(run[k])) for k in ('head_sha','base_sha','workflow_blob','checkout_sha'))
+                    or any(not re.fullmatch(r'[a-f0-9]{64}',str(run[k])) for k in ('job_log_sha256','checker_result_sha256'))):return False
+        elif (set(run)!=common|{'event','repository_id','workflow_id','workflow_path','workflow_blob','check_suite_id'}
+                or run['event']!='push' or run['head_sha']!=sources[0].get('merge_sha')
+                or any(type(run[k]) is not int or run[k]<1 for k in ('repository_id','workflow_id','check_suite_id'))
+                or not re.fullmatch(r'\.github/workflows/[A-Za-z0-9_-]+\.ya?ml',str(run['workflow_path']))
+                or not rules.SHA.fullmatch(str(run['workflow_blob']))):return False
+    return len({run['repository_id'] for run in runs})==1
+
+
+def valid_direct_adoption_history(receipt, verification):
+    history=receipt.get('history')
+    if not isinstance(history,list) or not history or not isinstance(history[-1],dict):return False
+    original=dict(history[-1])
+    if history[:-1]:original['history']=history[:-1]
+    for run in verification.get('workflow_runs',[]):
+        if run.get('check')=='tracker-link':
+            accepted=original.get('scope_provenance',{}).get('accepted_by',[])
+            if len(accepted)!=1 or accepted[0].get('pr')!=run.get('source_pr') or accepted[0].get('head_sha')!=run.get('head_sha') or accepted[0].get('base_sha')!=run.get('base_sha'):return False
+    return (original.get('state')=='pending' and not original.get('process') and not original.get('verification')
+        and all(original.get(k)==receipt.get(k) for k in ('policy','sources','scope','scope_provenance'))
+        and rules.direct_module().digest(original)==verification.get('original_receipt_sha256'))
