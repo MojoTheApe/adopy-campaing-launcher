@@ -282,6 +282,27 @@ def test_publish_jobs_memory_is_restored_from_the_server(make):
     q.wait_for_function("(localStorage.getItem('acl.builder.jobs') || '').indexOf('job-1') !== -1", polling=100)
 
 
+def test_publish_jobs_from_the_server_wait_for_the_whole_page(make):
+    """ACL-3638: the server copy can arrive while the page is still being read. Here it always does:
+    a script held back stops the reading just before the one which defines cbFormKey."""
+    now = int(time.time() * 1000)
+    bd.save("jobs", now, {"job-1": {"account": "Demo", "country": "Saudi Arabia", "names": ["C1"],
+                                    "at": now, "lost": False, "track": {}}})
+    prof = make()
+    cut = prof.html.rfind("\n<script>", 0, prof.html.index("function cbFormKey("))
+    prof.html = prof.html[:cut] + '<script src="/parser-gate.js"></script>\n' + prof.html[cut:]
+    held = []
+    prof.page.route("**/parser-gate.js", held.append)
+    prof.page.goto(prof.origin + "/", wait_until="commit")
+    _until(lambda: held, prof.page)
+    prof.page.wait_for_function("(localStorage.getItem('acl.builder.jobs') || '').indexOf('job-1') !== -1", polling=100)
+    # Two frames: whatever the arrival asked to repaint has now run.
+    prof.page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    assert prof.page.evaluate("typeof cbFormKey") == "undefined", "the page was not held where it should be"
+    with prof.page.expect_request("**/publish-jobs/job-1/progress"):     # taken up once the page is whole
+        held[0].fulfill(content_type="application/javascript", body="")
+
+
 def test_a_newer_server_copy_replaces_an_older_local_one_and_the_local_is_kept(make):
     one = make()
     p = one.open()

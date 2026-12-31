@@ -8762,6 +8762,16 @@ async def api_company_traffic(date_from: str = "", date_to: str = "", span: str 
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 
+# ACL-3628: campaigns, ad sets and ads of one account of Home (src/web/account_contents.py).
+@app.get("/api/company-traffic/account")
+async def api_company_traffic_account(account: str = "", buyer: str = "", country: str = "", date_from: str = "",
+                                      date_to: str = "", span: str = "") -> JSONResponse:
+    from src.web import account_contents
+
+    status, data = await _in_report_pool(account_contents.read, account, buyer, country, date_from, date_to, span)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
 # ACL-3555: Home actions of one row (src/web/home_actions.py). Raise budget and Stop then go through /campaign-commands.
 @app.get("/api/company-traffic/target")
 async def api_home_target(country: str = "", account: str = "", adset: str = "") -> JSONResponse:
