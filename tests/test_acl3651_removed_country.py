@@ -40,6 +40,22 @@ def test_a_country_taken_off_right_after_the_assignment_is_told_to_the_hub(env, 
     assert [row[3] for row in hub.settings.links.values()] == [True]
 
 
+def test_a_country_taken_off_on_another_computer_is_not_placed_by_the_later_loads(env):  # noqa: F811
+    """This computer was used before; meanwhile the other one got Alpha in Peru and took Peru off."""
+    hub = Both([acc("Old", country="Chile")])
+    run(hub)
+    hub.accounts = Hub([acc("Old", country="Chile"), acc("Alpha", country="Peru")], etag='"e2"')
+    hub.settings.links["alpha", "country", "peru"] = ("Alpha", "country", "Peru", True)
+    hub.settings.version += 1
+    for load in range(4):
+        run(hub)                                    # the first gets the names from the Hub, the next ones "not modified"
+        assert country_links() == [("Old", "Chile")], load
+        assert hub.settings.active_links() == [("Old", "Chile")], load
+        written = {f: f.stat().st_mtime_ns for f in env.rglob("*.json")}
+    run(hub)
+    assert {f: f.stat().st_mtime_ns for f in env.rglob("*.json")} == written        # and nothing is written again
+
+
 def test_nothing_placed_means_no_second_request(env):  # noqa: F811
     hub = Both([acc("Alpha", country="Peru")])
     run(hub)

@@ -576,6 +576,7 @@ def _place_and_remember(out: dict, names: list[str], state: dict, etag: str,
 
     ACL-3040: аккаунты, про которые хаб уже хранит привязки (в том числе снятые), по назначению
     не ставятся: иначе страна, убранная юзером на другой машине, вернулась бы здесь."""
+    before = set(state["placed"])
     if settings:
         if settings.get("changed"):
             out["changed"] = True
@@ -589,8 +590,11 @@ def _place_and_remember(out: dict, names: list[str], state: dict, etag: str,
         out["changed"] = True
     if placement["failed"]:
         out["place_notes"] = placement["failed"]
-    if placement["handled"]:
-        _save_state(names, etag, placed=[*state["placed"], *placement["handled"]])
+    # ACL-3651: also what the Hub named and nothing was placed for. The next sync gets "not modified" without the names,
+    # and a country the person took off on another computer would be placed here again.
+    placed = [*state["placed"], *placement["handled"]]
+    if set(placed) - before:
+        _save_state(names, etag, placed=placed)
     if placement["placed"] and tell and settings and settings.get("status") in ("updated", "not_modified"):
         tell()
 
