@@ -1,5 +1,50 @@
 # System history
 
+## ACL-3640 — Shared limits for the direct JCloudFront search — 2026-12-30
+
+All employees search through one JCloudFront service account, so its limits now apply to the whole
+Hub. After HTTP 429 nobody calls the API until the pause ends, and one employee can start a limited
+number of calls per 10 minutes; saved answers are still served and an interrupted search continues.
+"Load more" survives a reload of unchanged data, internal errors leave a fixed line in the log, and
+a password or client secret shorter than 8 characters keeps the search off. Adds migration 0024.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2640).
+
+## ACL-3638 — Five more browser tests no longer fail at random — 2026-12-30
+
+One product fix: saved publish jobs coming from the server while the page was still loading raised
+"cbFormKey is not defined"; they are now taken up once the page is whole. In the tests: the drawer helper
+also waits for the card check and the redraw it causes, the publish button test waits for that check before
+it disables the button, and the Home duplicate test waits for the answer to its request.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2638).
+
+## ACL-3633 — Company traffic lists the accounts without spend — 2026-12-30
+
+Company traffic knew other buyers' accounts only from spend. The Hub has a new read-only route,
+`GET /v1/company-accounts`: every active signed-in person gets the assigned accounts with their country, without
+addresses, roles or profile data. `GET /api/company-traffic` adds `accounts_without_spend`: the accounts that have
+no traffic in the chosen period, once per buyer and with the countries set in ACM. An old or silent Hub gives `available: false` and changes nothing else.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2633).
+
+## ACL-3628 — Read the campaigns, ad sets and ads of one account — 2026-12-30
+
+`GET /api/company-traffic/account` returns the contents of any account of the company feed as three flat lists whose
+numbers add up to the account. The own account is joined with the saved campaign list (budgets, on/off); for another
+buyer the campaign names come from the Hub build history, and an ad set with no certain campaign has no name.
+When the Hub cut its list, `names` is "incomplete" and only names proven by the campaign id of the statistics are
+given. An own saved item that can have traffic not shown on it is `unsure`: without traffic of its own its numbers are
+unknown, not 0. Read-only: no Meta call and no profile. The screen does not use it yet.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2628).
+
+## ACL-3626 — Home: Check instead of Too early and Keep — 2026-12-30
+
+Company traffic marks a campaign Raise, Stop or Check, or not at all. Check is new: neither Raise nor Stop, and CPL
+above the country's `max_cpl` in `config/benchmarks.json`. It needs no CPA goal, and the Board card says why, for
+example "CPL $31 is above the $25 limit". Raise and Stop keep their limits. A campaign the saved list shows as stopped
+has no mark. The Board has a Check column, a second click on a pressed button shows all campaigns, and My campaigns
+below reads as before. `GET /api/company-traffic` now returns `max_cpl` for every country and `judged` and `early` for
+every row.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2626).
+
 ## ACL-3623 — Hub searches JCloudFront landings through the direct API — 2026-12-30
 
 ACM Hub reads stocks, landings and landing cards from the JCloudFront API itself and no longer calls
