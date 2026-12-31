@@ -662,6 +662,7 @@
     if (!slot) {
       slot = window.aclBuyerHold.slot(node._account);
       slot.classList.add('ct-bh');
+      if (node._ref) slot.setAttribute('data-bh-team', '1');
       line = document.createElement('small');
       line.className = 'ct-aerr';
       line.setAttribute('role', 'alert');

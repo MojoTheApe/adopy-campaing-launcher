@@ -75,6 +75,16 @@ def _taken(account: str) -> Any:
                  if operational_auth.spelled(h.account) == operational_auth.spelled(account)), None)
 
 
+def _gone_from_team(grant: Any, account: str, body: dict) -> JSONResponse | None:
+    """ACL-3635: the page of a lead names a team account that is not in the scope any more, and an own account of a similar
+    name answered instead ("Elf191" for "Elf191 PE"). Its window can be open, so nothing is done to it."""
+    if (body.get("team") is not True or grant is None or operational_auth.is_team(grant)
+            or operational_auth.account_key(grant.account) == operational_auth.account_key(account)):
+        return None
+    return JSONResponse({"ok": False, "code": "not_in_team",
+                         "error": "This account is no longer in your team. Refresh the page."}, status_code=409)
+
+
 def _transfers() -> dict[str, dict[str, Any]]:
     """With central coordination: the current note and buttons of each account. Nothing to press when it is unread."""
     from src.web import feed_handoff, profile_ownership
@@ -118,6 +128,9 @@ async def take(request: Request) -> JSONResponse:
     body = await _body(request)
     account = str(body.get("account") or "").strip()
     grant = await operational_auth.require_account(account)
+    refused = _gone_from_team(grant, account, body)
+    if refused:
+        return refused
     status, out = await operational_auth.execute(
         grant, publish_jobs.take_over, account, email=web_child.web_user(), role=_role(request),
         job_id=str(body.get("job_id") or ""), **({"close_window": True} if body.get("close_window") is True else {}))
@@ -131,20 +144,18 @@ async def give_back(request: Request) -> JSONResponse:
         return refused
     from src.web import publish_jobs
 
-    account = str((await _body(request)).get("account") or "").strip()
+    body = await _body(request)
+    account = str(body.get("account") or "").strip()
     # The person who took the profile can always give it back, also after the account went to somebody else.
     hold = await asyncio.to_thread(_taken, account)
     if hold is not None:
         key = hold.profile_key
     else:
         grant = await operational_auth.require_account(account)
+        refused = _gone_from_team(grant, account, body)
+        if refused:
+            return refused
         key = await operational_auth.execute(grant, publish_jobs.account_profile_key, account)
-        hold = await asyncio.to_thread(buyer_holds.get, key) if key else None
-        if (hold is not None and hold.by_email == web_child.web_user() and not hold.damaged
-                and operational_auth.account_key(hold.account) != operational_auth.account_key(account)):
-            # ACL-3635: "Elf191 PE" may only be similar to the own "Elf191", whose window can still be open on the laptop
-            return JSONResponse({"ok": False, "code": "other_name",
-                                 "error": f"This profile was taken as {hold.account}. Return it there."}, status_code=409)
     if not key:
         return JSONResponse({"ok": False, "code": "unknown", "error": UNKNOWN_ACCOUNT}, status_code=404)
     status, out = await asyncio.to_thread(publish_jobs.return_hold, key, email=web_child.web_user(),

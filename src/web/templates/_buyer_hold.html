@@ -216,6 +216,7 @@
       if (btn) btn.disabled = true;
       say(el, kind === 'take' ? 'Closing the profile on the server…' : 'Returning…');
       var body = kind === 'take' ? { account: account, job_id: job } : { account: account };
+      if (el.getAttribute('data-bh-team') === '1') body.team = true;   // ACL-3635: never an own account of a similar name
       return (kind === 'take' ? take(el, body) : post('/return', body)).then(function (data) {
         if (data && data.ok) {
           if (kind === 'take') {

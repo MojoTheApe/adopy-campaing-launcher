@@ -2983,7 +2983,7 @@ def _start_job(
 
 TAKEN_NOTICE = "Closed on the server — taken to the buyer's own PC."
 TAKE_BUSY = "A run is using this account — wait until it finishes or stop it, then try again."
-TAKE_WINDOW_OPEN = "This profile is open on the server. If you take it to your laptop, the buyer's window closes."
+TAKE_WINDOW_OPEN = "This profile may be open on the server. If you take it to your laptop, the buyer's window closes."
 TAKE_QUEUE_DOWN = "The server queue is not answering, try again in a minute."
 TAKE_NOT_MINE = "Only the account's buyer or an admin can do this."
 TAKE_STOP_FAILED = ("Multilogin could not close the profile on the server. Nothing was changed — "
@@ -3022,27 +3022,33 @@ def _coordinator() -> Any:
     return getattr(_slots, "_remote", None)
 
 
-def _running_profile_name(profile_id: str) -> str:
+def _running_profile(profile_id: str) -> tuple[bool | None, str]:
+    """Is the profile in the list of open ones (None: the list could not be read), and its name, "" when not told."""
     from src.fb_ads_rpa.mlx_profiles import open_profiles_detailed
 
     try:
         for profile in open_profiles_detailed():
             if str(profile.get("profile_id") or "").casefold() == profile_id.casefold():
-                return str(profile.get("name") or "").strip()
+                return True, str(profile.get("name") or "").strip()
     except Exception:
         log_take.warning("Could not read the running Multilogin profile name", exc_info=True)
-    return ""
+        return None, ""
+    return False, ""
 
 
-def _buyer_window_open(profile_id: str, warm: int, running_name: str, coordinator: Any) -> bool:
+def _buyer_window_open(entry: Any, warm: int, listed: bool | None, coordinator: Any) -> bool:
     """ACL-3635: the profile has a window on the server that this person did not open (or it is not known who did)."""
     from src.fb_api import warm as _warm
 
+    profile_id = str(entry.profile_id or "").strip()
     mine = getattr(coordinator, "own_windows", lambda pid: 0)(profile_id)
     if warm:
         return warm > mine
     here = _warm.registry().session(profile_id)
-    return bool(running_name) and not mine and not (here is not None and here.dashboard_started)
+    if mine or (here is not None and here.dashboard_started):
+        return False
+    # "Not in the list" is no proof: the list is also empty when Multilogin did not answer.
+    return listed is not False or not _profile_gone_on_server(entry)
 
 
 def _profile_gone_on_server(entry: Any) -> bool:
@@ -3170,8 +3176,8 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
             waiting = int(status.get("waiting") or 0)
             text = TAKE_BUSY + (f" ({waiting} waiting)" if waiting else "")
             return 409, {"ok": False, "code": "busy", "error": text}
-        profile_name = _running_profile_name(pid)
-        if team and not close_window and _buyer_window_open(pid, int(status.get("warm") or 0), profile_name, coordinator):
+        listed, profile_name = _running_profile(pid)
+        if team and not close_window and _buyer_window_open(entry, int(status.get("warm") or 0), listed, coordinator):
             return 409, {"ok": False, "code": "window_open", "error": TAKE_WINDOW_OPEN}
         closing_epoch = None
         if coordinated:

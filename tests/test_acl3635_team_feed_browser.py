@@ -94,6 +94,7 @@ class Stand(managed.Stand):
         if path == "/api/buyer-holds/take":
             if self.window_open and r.request.post_data_json.get("close_window") is not True:
                 return r.fulfill(status=409, json={"ok": False, "code": "window_open", "error": TAKE_WINDOW_OPEN})
+            assert r.request.post_data_json["team"] is True          # never an own account of a similar name
             self.taken.append(r.request.post_data_json["account"])
             return r.fulfill(json={"ok": True, "hold": {"held": True, "by": "Lead", "until": "18:00"}, "profile": {"account": TEAM}})
         if path == "/warm/job/j1":

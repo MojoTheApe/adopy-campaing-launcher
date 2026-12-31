@@ -294,10 +294,25 @@ def test_take_and_return_never_touch_the_leads_own_account_of_a_similar_name(lea
     # the other way round: the own one is on the laptop, the team line neither shows nor returns it
     assert post("take", own)[0] == 200 and real_stop == [TEAM_PROFILE, OWN_PROFILE]
     assert hold_of(team)["held"] is False
-    post("return", team)
-    lead["accounts"].pop(1)
-    assert post("return", team)[0] in (403, 409)
-    assert [h.account for h in buyer_holds.active()] == [own]
+    post("return", team, team=True)
+    lead["accounts"].pop(1)                                 # out of the team while the page still shows the line
+    for action in ("take", "return"):
+        assert post(action, team, team=True)[0] in (403, 409)
+    assert [h.account for h in buyer_holds.active()] == [own] and real_stop == [TEAM_PROFILE, OWN_PROFILE]
+    assert post("return", own) == (200, {"ok": True, "held": False})
+    assert post("take", team, team=True)[0] in (403, 409) and real_stop == [TEAM_PROFILE, OWN_PROFILE]
+
+
+@pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
+@pytest.mark.parametrize("mapped, label", [("Elf191", "Elf191 CO"), ("Elf191 SA", "Elf191"), ("Doc12", "Doc12 MX"), ("KLD B90", "KLD B90 CO"),
+                                           ("KLD_BFL_B95", "FacebookMKTOBFLB95 SA"), ("FacebookMKTOBFLB95", "KLD_BFL_B95")])
+def test_an_own_profile_is_returned_under_any_spelling_of_its_name(lead, real_stop, role, mapped, label):
+    """The Builder takes it by the label of the report, Home returns it by the name of the map, and the other way round."""
+    own_sibling(lead, mapped, "Zed5")
+    lead["actor"]["role"] = role
+    for taken, returned in ((label, mapped), (mapped, label)):
+        assert post("take", taken)[0] == 200 and len(buyer_holds.active()) == 1
+        assert post("return", returned) == (200, {"ok": True, "held": False}) and buyer_holds.active() == []
 
 
 def hold_of(account):
@@ -347,13 +362,27 @@ def test_a_publish_for_a_team_account_does_not_fall_on_an_own_one_of_a_similar_n
     assert real_stop == []
 
 
-@pytest.mark.parametrize("warm, mine, name, asked", [(1, 0, "", True), (2, 1, "", True), (1, 1, "", False), (0, 0, "Running", True),
-                                                     (0, 0, "", False)])
-def test_the_lead_agrees_before_the_buyers_window_is_closed(lead, laptop, monkeypatch, warm, mine, name, asked):
+NAMED, NAMELESS = [{"profile_id": TEAM_PROFILE, "name": "Running"}], [{"profile_id": TEAM_PROFILE, "name": ""}]
+
+
+@pytest.mark.parametrize("warm, mine, listed, stopped, here, asked", [
+    (1, 0, [], True, False, True), (2, 1, [], True, False, True), (1, 1, NAMED, False, False, False),      # by the queue
+    (0, 0, NAMED, True, False, True), (0, 0, NAMELESS, True, False, True), (0, 0, None, True, False, True),
+    (0, 0, [], False, False, True), (0, 0, [], True, False, False),            # nothing listed: only Multilogin's own word counts
+    (0, 1, NAMED, False, False, False), (0, 0, NAMED, False, True, False)])     # the lead's own window
+def test_the_lead_agrees_before_the_buyers_window_is_closed(lead, laptop, monkeypatch, warm, mine, listed, stopped, here, asked):
+    from src.fb_api import warm as warm_mod
+
+    def profiles():
+        if listed is None:
+            raise OSError("the list cannot be read")
+        return listed
     monkeypatch.setattr(publish_jobs, "_coordinator", lambda: SimpleNamespace(
         profile_status=lambda pid: {"running": 0, "waiting": 0, "warm": warm}, own_windows=lambda pid: mine,
         drop_profile=lambda pid, reason: True))
-    monkeypatch.setattr(publish_jobs, "_running_profile_name", lambda pid: name)
+    monkeypatch.setattr("src.fb_ads_rpa.mlx_profiles.open_profiles_detailed", profiles)
+    monkeypatch.setattr(publish_jobs, "_profile_gone_on_server", lambda entry: stopped or bool(laptop))
+    monkeypatch.setattr(warm_mod, "registry", lambda: SimpleNamespace(session=lambda pid: SimpleNamespace(dashboard_started=here)))
     code, got = post("take", ACC)
     if not asked:
         assert code == 200, got
@@ -362,6 +391,51 @@ def test_the_lead_agrees_before_the_buyers_window_is_closed(lead, laptop, monkey
     assert laptop == [] and buyer_holds.active() == []
     assert post("take", ACC, close_window="yes")[0] == 409
     assert post("take", ACC, close_window=True)[0] == 200 and laptop == [(ACC, TEAM_PROFILE)]
+
+
+def test_only_a_kept_window_is_an_own_window_and_not_a_running_job():
+    from src.web.profile_slots import RemoteSlots
+
+    child = RemoteSlots.__new__(RemoteSlots)
+    child._lock = __import__("threading").RLock()
+    child._leases = {str(n): {"profile_id": pid, "state": state} for n, (pid, state) in enumerate(
+        [(TEAM_PROFILE.upper(), "warm"), (TEAM_PROFILE, "running"), (OWN_PROFILE, "warm")])}
+    assert child.own_windows(TEAM_PROFILE) == 1
+
+
+def test_the_right_is_checked_before_a_take_or_a_close_does_or_says_anything(lead, laptop, monkeypatch):
+    from src.fb_ads_rpa.profile_lease import physical_profile_key, profile_lock
+
+    key, closed = physical_profile_key(TEAM_PROFILE), []
+    with buyer_holds.bypass(), profile_lock(key):
+        buyer_holds.put(buyer_holds.new_hold(profile_key=key, account=ACC, email=MEMBER, role="buyer", node_id="", problem=None,
+                                             job_id="", profile={}))
+    assert "Already with buyer" in post("take", ACC)[1]["error"]
+    monkeypatch.setattr(warm_api, "_registry", lambda: SimpleNamespace(
+        close_one=lambda label, entry: closed.append(label) or {"ok": True, "code": "closed"}))
+    monkeypatch.setattr(warm_api, "_guard", lambda: None)
+    monkeypatch.setattr(auth, "verify_entry", lambda entry, label: (_ for _ in ()).throw(auth.Denied(403, "The right is gone.")))
+    code, got = post("take", ACC)
+    assert (code, got["error"]) == (403, "The right is gone.") and laptop == []
+    assert warm_api.close_profiles([ACC], True)[0]["results"][ACC]["ok"] is False and closed == []
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_closing_the_window_of_a_team_job_never_means_an_own_account_of_a_similar_name(lead, real_stop, monkeypatch, kept):
+    own_sibling(lead, "Elf191", "Elf191 PE")
+    stopped = []
+    monkeypatch.setattr(publish_jobs, "_stop_idle_profile", lambda label, profile, **kw: stopped.append(profile) or {"ok": True})
+    monkeypatch.setattr(publish_jobs, "_jobs", {"j": {"account_label": "Elf191 PE", "status": "done"}})
+    monkeypatch.setattr(publish_jobs, "_job_grants", {"j": auth.account("Elf191 PE")})
+    monkeypatch.setattr(publish_jobs, "_slots", SimpleNamespace(kept_labels=lambda: ["Elf191 PE"], release_kept=lambda label: 1,
+                                                                release=lambda job: None, wake=lambda: None))
+    def close():
+        return publish_jobs.close_kept_window("Elf191 PE") if kept else publish_jobs.close_profile("j")
+    # a job of a team account needs its row on the map of this workspace; without it nothing is closed
+    assert close()["code"] == "failed" and stopped == []
+    with map_file().open("a") as f:
+        f.write(f"Elf191 PE,act_{fb.ACT_DIGITS},{TEAM_PROFILE},folder-test,B\n")
+    assert close()["ok"] and stopped == [TEAM_PROFILE]
 
 
 @pytest.mark.parametrize("who", ["admin", "buyer", "former lead"])
