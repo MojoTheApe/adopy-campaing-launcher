@@ -18084,6 +18084,23 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   return false;
 }
 
+/* ACL-3118: аккаунт записан за другим байером — называем владельца; переносим только по явному нажатию. */
+async function amapMoveBuyer(name, buyer) {
+  try {
+    var r = await fetch('/api/account-buyer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account_name: name, buyer: buyer }) });
+    var d = await r.json();
+    return d.ok ? '' : (d.error || 'Could not move the account.');
+  } catch (e) { return 'Could not move the account. Try again.'; }
+}
+
+async function amapOfferBuyerMove(d) {
+  if (!await aclConfirm(d.saved + ' is listed under ' + d.other_owner + ', so it is not shown for ' + d.selected + '.',
+      { title: 'Account of another buyer', okLabel: 'Move to ' + d.selected })) return;
+  var error = await amapMoveBuyer(d.saved, d.selected);
+  if (error) await aclAlert(error, { title: 'Could not save' });
+}
+
 /* ACL-1620 notes { */
 /* Заметка к аккаунту (ячейка таблицы).
    Делегирование на document: строки дерева и ячейки, пришедшие через htmx или
@@ -19373,6 +19390,7 @@ async function amapConnect(box, profile, instance, btn, opened) {
   /* ACL-1588: страна необязательна. Пустая не ходит в /account-links — там
      400 «A country or asset name is required», хотя строка в карте уже
      записана и всё получилось. */
+  if (pd.other_owner) await amapOfferBuyerMove(pd);
   if (profile._openTimedOut) {
     /* Строка записана с профилем, но человеку надо успеть прочитать, что
        профиль не ответил, — страницу перезагружаем не сразу (и со страной,
@@ -29120,9 +29138,10 @@ function aclPickerSearchAll(text, insts) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }).then(function (r) { return r.json(); })
-      .then(function (d) {
+      .then(async function (d) {
         if (btn) btn.disabled = false;
         if (!d.ok) { say(d.error || 'failed', 'err'); return; }
+        if (d.other_owner) await amapOfferBuyerMove(d);
         say((d.shared_with && aclSharedNote(d)) || 'Connected: ' + name, 'ok');
         ['ac-new-label', 'ac-new-adid', 'ac-new-country'].forEach(function (id) {
           var f = el(id); if (f) { f.value = ''; delete f.dataset.touched; }
@@ -29133,6 +29152,29 @@ function aclPickerSearchAll(text, insts) {
         aclRefreshBuilderConfig();
       })
       .catch(function (e) { if (btn) btn.disabled = false; say(String(e), 'err'); });
+  }
+
+  /* ACL-3118: чей это аккаунт на этой машине; смена списка переносит только метку байера. */
+  function buyerSelect(d, a) {
+    var buyers = d.buyers || [];
+    if (window.ACL_WEB || !a.buyer_movable || !d.selected_buyer || buyers.length < 2) return '';
+    return '<label class="acc-meta" style="display:block">Buyer <select class="ac-buyer" data-current="'
+      + esc(d.selected_buyer) + '">' + buyers.map(function (b) {
+        return '<option' + (b === d.selected_buyer ? ' selected' : '') + '>' + esc(b) + '</option>';
+      }).join('') + '</select></label>';
+  }
+
+  async function moveBuyer(select) {
+    var label = select.closest('tr').getAttribute('data-label'), to = select.value;
+    if (!await aclConfirm(label + ' will be listed under ' + to + ' and leave this list.',
+        { title: 'Move this account?', okLabel: 'Move to ' + to })) {
+      select.value = select.dataset.current;
+      return;
+    }
+    var error = await amapMoveBuyer(label, to);
+    if (error) { select.value = select.dataset.current; say(error, 'err'); return; }
+    load(true);
+    aclRefreshBuilderConfig();
   }
 
   function render(d) {
@@ -29195,7 +29237,7 @@ function aclPickerSearchAll(text, insts) {
         + '<div class="acc-meta">' + pill + local
         + (a.not_saved ? ' <span class="acc-pill todo" title="ACL sends it again on the next sync.">not saved to the Hub yet</span>' : '')
         + amapOwnerHint(a, esc)
-        + '</div></td>'
+        + '</div>' + buyerSelect(d, a) + '</td>'
         + '<td>' + countryCell(a) + '</td>'
         + '<td><input class="ac-adid" type="text" style="width:12rem" value="'
         + esc(a.ad_account_id || detectedFor(a.suggested_profile))
@@ -29649,9 +29691,10 @@ function aclPickerSearchAll(text, insts) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }).then(function (r) { return r.json(); })
-      .then(function (d) {
+      .then(async function (d) {
         btn.disabled = false;
         if (!d.ok) { show(d.error || 'failed', 'err'); return; }
+        if (d.other_owner) await amapOfferBuyerMove(d);
         show((d.shared_with && aclSharedNote(d)) || '✓ ' + label + ' → ' + country, 'ok');
         box.querySelector('.acq-label').value = '';
         box.querySelector('.acq-adid').value = '';
@@ -29691,6 +29734,7 @@ function aclPickerSearchAll(text, insts) {
       if (field && det && !field.value.trim()) field.value = det;
       return;
     }
+    if (t.classList && t.classList.contains('ac-buyer')) { moveBuyer(t); return; }
     if (t.id === 'ac-check-all') {
       document.querySelectorAll('#ac-list .ac-check').forEach(function (c) { c.checked = t.checked; });
       refreshBulk(); return;
