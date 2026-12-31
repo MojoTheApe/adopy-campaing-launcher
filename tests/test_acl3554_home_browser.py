@@ -140,7 +140,7 @@ def test_colours_results_budgets_and_advice_buttons(home):
     expect(page.locator("#ct-body .ct-table .ct-res")).to_have_count(0)
     assert of("Demo_NV21").locator("td").all_inner_texts()[7:10] == ["0.0%", "-$100", "—"], "no FTDs: no player value"
     assert of("Demo_MS11").locator("td").nth(10).inner_text() == "", "another buyer's budget is unknown"
-    for advice in ("raise", "keep", "stop", "too_early"):
+    for advice in ("raise", "stop", "check"):
         page.locator(f'[data-ct-advice="{advice}"]').click()
         shown = page.locator("#ct-body tr.ct-row .ct-actions")
         want = [r for r in page.served.traffic["rows"] if r["advice"] == advice]
@@ -288,13 +288,14 @@ def test_cpl_of_a_tile_is_the_cpl_of_the_list(home):
         assert sums(page, "ct-total")["Total"][4] == tile_cpl(page, who)
         assert tile_cpl(page) == "$6", "All buyers does not follow the chosen buyer"
     choose(page, "b", [])
-    page.locator('[data-ct-advice="too_early"]').click()
+    page.locator('[data-ct-advice="check"]').click()
     assert tile_cpl(page) == "$6", "nor the chosen advice"
 
 
-@pytest.mark.parametrize("advice", ["raise", "keep", "stop", "too_early"])
+@pytest.mark.parametrize("advice", ["raise", "stop", "check"])
 def test_an_advice_filter_sums_only_campaigns_with_that_advice(home, advice):
-    data = late_money(more=[(b, c, a, n + 6, *rest) for b, c, a, n, *rest in site.LAUNCHES])
+    data = late_money(more=[*((b, c, a, n + 6, *rest) for b, c, a, n, *rest in site.LAUNCHES),
+                            (0, "Mexico", "Demo_AM07", 9, 130, 1, 0)])          # CPL above the limit of Mexico
     page = home(traffic=data)
     page.locator(f'[data-ct-advice="{advice}"]').click()
     want = [r for r in data["rows"] if r["advice"] == advice and (r["spend"] or r["ftds"])]
@@ -342,14 +343,14 @@ def test_board_has_my_raise_and_stop_and_others_to_duplicate(home):
     page = home()
     page.locator('[data-ct-view="board"]').click()
     columns = page.locator("#ct-body .ct-col")
-    expect(columns.locator("h3")).to_have_count(3)
+    expect(columns.locator("h3")).to_have_count(4)
     assert [t.rsplit(" ", 1)[0] for t in columns.locator("h3").all_text_contents()] == [
-        "Raise my budget", "Stop", "Duplicate from others"]
+        "Raise my budget", "Stop", "Check", "Duplicate from others"]
     seen = page.evaluate("""() => [...document.querySelectorAll('#ct-body .ct-col')].map(c =>
       [...c.querySelectorAll('.ct-actions')].map(a => [a.dataset.mine, a.dataset.advice]))""")
-    assert [set(map(tuple, column)) for column in seen] == [{("1", "raise")}, {("1", "stop")}, {("0", "raise")}]
+    assert [set(map(tuple, column)) for column in seen] == [{("1", "raise")}, {("1", "stop")}, set(), {("0", "raise")}]
     rows = page.served.traffic["rows"]
-    assert len(seen[2]) == sum(r["advice"] == "raise" and not r["mine"] for r in rows)
+    assert len(seen[3]) == sum(r["advice"] == "raise" and not r["mine"] for r in rows)
 
 
 def test_my_campaigns_never_changes_with_the_top_of_the_page(home):
@@ -528,7 +529,7 @@ def test_no_teams_and_no_accounts(home):
     expect(page.locator('[data-ct-pop="t"]')).to_be_disabled()
     expect(page.locator("#amap-no-accounts")).to_be_visible()
     page.locator('[data-ct-view="board"]').click()
-    expect(page.locator("#ct-body .ct-col")).to_have_count(3)
+    expect(page.locator("#ct-body .ct-col")).to_have_count(4)
     assert not page.errors, page.errors
 
 
@@ -620,9 +621,9 @@ def test_countries_and_campaigns_without_any_numbers_are_left_out(home):
     traffic = site.answer()
     for row in traffic["rows"]:
         if row["country"] in ("Kuwait", "Chile"):
-            row.update(spend=0, ftds=0, leads=0, net=0, advice="too_early")
+            row.update(spend=0, ftds=0, leads=0, net=0, advice=None)
         if row["country"] == "Mexico":
-            row.update(spend=0, ftds=1, advice="too_early")
+            row.update(spend=0, ftds=1, advice=None)
     page = home(traffic=traffic)
     top = page.locator("#ct-body").inner_text()
     assert "Kuwait" not in top and "Chile" not in top

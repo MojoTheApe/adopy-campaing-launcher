@@ -205,24 +205,95 @@ def test_rows_without_a_country_are_left_out_like_in_the_report(env):
 # -- advice -------------------------------------------------------------------
 
 @pytest.mark.parametrize("spend,ftds,expected", [
-    (199.99, 5, "too_early"), (200, 5, "raise"),
+    (199.99, 5, None), (200, 5, "raise"),
+    (199.99, 0, None), (200, 0, "stop"),
     (500, 0, "stop"),
-    (390, 3, "keep"),      # CPA exactly 30% above the goal
+    (390, 3, None),        # CPA exactly 30% above the goal
     (390.01, 3, "stop"),
     (300, 3, "raise"),     # CPA exactly at the goal
-    (300.01, 3, "keep"),
-    (200, 2, "keep"),      # at the goal but too few FTDs
+    (300.01, 3, None),
+    (200, 2, None),        # at the goal but too few FTDs
 ])
 def test_advice_on_both_sides_of_every_limit(spend, ftds, expected):
-    assert ct.advice(spend, ftds, 100.0) == expected
+    assert ct.advice(spend, 1000, ftds, 100.0, None) == expected
+
+
+@pytest.mark.parametrize("spend,leads,ftds,goal,limit,expected", [
+    (250.00, 10, 1, None, 25.0, None),       # CPL equal to the limit
+    (250.01, 10, 1, None, 25.0, "check"),    # one cent above
+    (100.01, 4, 0, 100.0, 25.0, "check"),    # less than two goals: no raise or stop, still a check
+    (100.00, 4, 0, 100.0, 25.0, None),
+    (390.00, 3, 3, 100.0, 25.0, "check"),    # neither raise nor stop
+    (300.00, 3, 3, 100.0, 25.0, "raise"),    # raise wins
+    (500.00, 3, 0, 100.0, 25.0, "stop"),     # stop wins
+    (900.00, 0, 0, None, 25.0, None),        # no leads
+    (900.00, 1, 0, None, None, None),        # no limit
+])
+def test_check_is_a_cpl_above_the_limit_that_is_neither_raise_nor_stop(spend, leads, ftds, goal, limit, expected):
+    assert ct.advice(spend, leads, ftds, goal, limit) == expected
 
 
 def test_limits_are_named_in_one_place():
-    assert (ct.TOO_EARLY_SPEND_IN_GOALS, ct.STOP_ABOVE_GOAL_PCT, ct.RAISE_MIN_FTDS) == (2, 30, 3)
+    assert (ct.MIN_SPEND_IN_GOALS, ct.STOP_ABOVE_GOAL_PCT, ct.RAISE_MIN_FTDS) == (2, 30, 3)
 
 
 def test_float_sums_do_not_move_a_limit():
-    assert ct.advice(sum([0.1] * 3000), 3, 100.0) == "raise"
+    assert ct.advice(sum([0.1] * 3000), 12, 3, 100.0, 25.0) == "raise"
+    assert ct.advice(sum([0.1] * 3000), 12, 3, None, 25.0) is None
+
+
+def test_check_needs_a_country_limit_but_no_goal(env):
+    env["df"] = _stats([
+        _raw("2026-03-02", "1", "AccA", "over", "Mexico", 250.01, 10, 0),
+        _raw("2026-03-02", "1", "AccA", "equal", "Mexico", 250.0, 10, 0),
+        _raw("2026-03-02", "1", "AccA", "no-leads", "Mexico", 250.0, 0, 0),
+        _raw("2026-03-02", "1", "AccA", "no-limit", "Peru", 900.0, 1, 0),
+        _raw("2026-03-02", "1", "AccA", "short-name", "UAE", 81.0, 1, 0),
+        _raw("2026-03-02", "1", "AccA", "Unknown", "Mexico", 900.0, 1, 0),
+    ])
+    data = read()[1]
+    assert {r["adset"]: r["advice"] for r in data["rows"]} == {
+        "over": "check", "equal": None, "no-leads": None, "no-limit": None, "short-name": "check", "Unknown": None}
+    limits = {c["name"]: c["max_cpl"] for c in data["countries"]}
+    assert (limits["Mexico"], limits["Peru"]) == (25.0, None)
+    assert 80.0 in limits.values(), "the full spelling of a short country name is looked up too"
+
+
+def test_a_country_with_a_limit_and_no_cpa_goal_gets_check(env, monkeypatch):
+    monkeypatch.setattr(ct, "get_benchmark", lambda name: {"max_cpl": 25, "max_cpa": None} if name == "Mexico" else {})
+    env["df"] = _stats([_raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 9000.0, 1, 0)])
+    data = read()[1]
+    assert data["countries"][0]["goal"] is None and data["rows"][0]["advice"] == "check"
+
+
+def test_no_check_for_another_currency(env):
+    env["df"] = _stats([_raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 900.0, 1, 0, STATS_CURRENCY="EUR")])
+    data = read()[1]
+    assert [(r["advice"], r["judged"], r["early"]) for r in data["rows"]] == [(None, False, False)]
+
+
+def test_unreadable_goals_still_give_check(env, monkeypatch):
+    def broken(*_a, **_k):
+        raise OSError("locked")
+
+    monkeypatch.setattr(goals, "for_cm", broken)
+    env["df"] = _stats([_raw("2026-03-02", "1", "AccA", "set-1", "Mexico", 9000.0, 1, 0)])
+    data = read()[1]
+    assert [(r["advice"], r["judged"]) for r in data["rows"]] == [("check", False)]
+
+
+@pytest.mark.parametrize("status,expected", [("PAUSED", None), ("ACTIVE", "stop")])
+def test_a_stopped_campaign_has_no_advice(env, monkeypatch, status, expected):
+    from src.analysis_agent import campaign_inventory as ci
+
+    env["goals"] = [{"country": "Mexico", "cpa": 10.0}]
+    snap = ci.Snapshot(account="AccA", currency="USD", adsets=[
+        {"name": "set-1", "status": status, "effective_status": status, "daily_budget": 100, "lifetime_budget": None}])
+    monkeypatch.setattr(ci, "saved_accounts", lambda: ["AccA"])
+    monkeypatch.setattr(ci, "get_snapshot", lambda account: snap if account == "AccA" else None)
+    got = row(read()[1], "set-1")
+    assert got["advice"] == expected
+    assert got["judged"] is True, "the card colour and My campaigns do not change"
 
 
 def test_viewer_goal_wins_over_benchmark(env):
