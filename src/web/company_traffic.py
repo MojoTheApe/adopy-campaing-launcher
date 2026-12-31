@@ -314,7 +314,7 @@ def own_accounts(amap: Optional[dict]) -> dict:
         code, market = market_of(country)
         rows = block.get("rows") or []
         if block.get("key"):                                   # "" = shown from the statistics, not on the map
-            countries.append({"country": country, "code": code, "key": block["key"], "count": len(rows),
+            countries.append({"country": country, "code": code, "market": market, "key": block["key"], "count": len(rows),
                               "elsewhere": block.get("elsewhere") or 0})
         for row in rows:
             if row.get("own") is False:

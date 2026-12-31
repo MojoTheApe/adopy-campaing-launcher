@@ -50,6 +50,60 @@ def test_a_duplicate_opens_in_the_builder_block_of_its_country(acting):
     assert not page.errors, page.errors
 
 
+def with_empty(page, country, code, market):
+    page.evaluate("""([country, code, market]) => { const n = document.getElementById('ct-own-accounts'), d = JSON.parse(n.textContent);
+      d.countries.push({ country, code, market, key: country, count: 0, elsewhere: 0, slug: country.toLowerCase() });
+      n.textContent = JSON.stringify(d); return window.aclCompanyTraffic.reload(); }""", [country, code, market])
+
+
+def test_a_country_without_accounts_stays_with_its_menu_and_add_account(feed):
+    page = feed()
+    with_empty(page, "Bolivia", "BO", "Latam")
+    head = page.locator('#ct-body tr.ct-group').filter(has_text="Bolivia")
+    expect(head).to_contain_text("No accounts yet")
+    head.locator("[data-ct-country]").click()
+    add = page.locator('#ct-body tr.ct-rest [data-ct-add]')
+    expect(add).to_have_text("Add account")
+    above = page.locator('#ct-body [data-f="add"]')
+    assert add.is_disabled() == above.is_disabled()
+    other = """v => { const n = document.getElementById('ct-own-accounts'), d = JSON.parse(n.textContent); d.other_buyer = v;
+      n.textContent = JSON.stringify(d); return window.aclCompanyTraffic.reload(); }"""
+    for off in (True, False):
+        page.evaluate(other, off)
+        for button in (add, above):
+            expect(button).to_be_disabled() if off else expect(button).to_be_enabled()
+    menu_country(page, "Bolivia")
+    expect(page.locator("#ct-menu").get_by_role("menuitem", name="Remove country")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.locator('[data-ct-market="GCC"]').click()
+    expect(head).to_have_count(0)
+    page.locator('[data-ct-market="All"]').click()
+    page.locator('#ct-body [data-ct-advice="raise"]').click()
+    expect(page.locator("#ct-body tr.ct-group").first).to_be_visible()
+    expect(head).to_have_count(0)
+    page.locator('#ct-body [data-ct-advice=""]').click()
+    page.locator('[data-ct-view="compact"]').click()
+    expect(page.locator('.ct-cline[data-country="Bolivia"]')).to_contain_text("No accounts yet")
+    assert not page.errors, page.errors
+
+
+def test_own_accounts_stay_usable_when_the_traffic_is_not_read(home):
+    page = home(traffic={"error": "The statistics are down."}, status=500)
+    expect(page.locator("#ct-body .ct-bad")).to_contain_text("The statistics are down.")
+    expect(page.locator("#ct-body .ct-tiles")).to_have_count(0)
+    page.locator('#ct-body [data-ct-country="Peru"]').click()
+    own = page.locator("#ct-body tr.ct-acct").filter(has_text="Demo_AM01")
+    expect(own.locator(".ct-notef")).to_have_count(1)
+    expect(own.locator("[data-ct-bin]")).to_have_count(1)
+    for view in ("board", "compact", "list"):
+        page.locator(f'[data-ct-view="{view}"]').click()
+    page.served.status, page.served.traffic = 200, site.answer()
+    page.get_by_role("button", name="Try again").click()
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+    expect(page.locator("#ct-body .ct-bad")).to_have_count(0)
+    assert not page.errors, page.errors
+
+
 def test_the_old_saved_choices_of_the_removed_list_do_no_harm(home):
     page = home()
     page.evaluate("""() => { for (const [k, v] of [['acl.aov.view', 'compact'], ['acl.aov.open', '{"Peru":false}'],

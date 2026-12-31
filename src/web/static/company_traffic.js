@@ -202,6 +202,7 @@
       if (!map.has(key)) map.set(key, { key: key, team: null, country: country, account: account, buyer: buyer, mine: mine, rows: [], late: [], keys: [], map: [], tips: [], alias: '', fits: [] });
       return map.get(key);
     }
+    S.empty = (S.ownMap.countries || []).filter(function (c) { return !c.count; }).map(function (c) { return place(c, c.country); });
     S.ownMap.items.forEach(function (a) {
       var country = place(a, a.country), e = entry(country, meKey, a.account, true);
       e.keys = a.keys; e.alias = a.alias; e.map.push(a.state); if (a.status) e.tips.push(a.status);
@@ -437,9 +438,16 @@
       '<th scope="col">Net Deposit<th scope="col" title="Player value: net deposit per FTD">PV' +
       '<th scope="col">Budget / day<th scope="col"><span class="ct-sr">Actions</span></tr></thead>';
   }
+  /* ACL-3636: a country the person has added but put no account into; it stays in sight, or it could not be filled or removed. */
+  function emptyCountries() {
+    var me = (S.data.buyers.find(function (b) { return b.me; }) || {}).key || '';
+    if (S.advice || S.own || S.q.length || !inTeams(me) || !isPicked({ buyer: me })) return [];
+    return S.empty.filter(function (name) { return inMarket({ country: name }); });
+  }
   /* Countries with campaigns that run by spend, then the others by name. */
   function byCountry(accounts) {
     var map = new Map();
+    emptyCountries().forEach(function (name) { map.set(name, { country: name, accounts: [], rows: [], late: [] }); });
     accounts.forEach(function (e) {
       if (!map.has(e.country)) map.set(e.country, { country: e.country, accounts: [], rows: [], late: [] });
       var g = map.get(e.country);
@@ -455,6 +463,7 @@
   }
   var STOPPED = ' <span class="ct-stopped" title="No spend and no FTDs in this period, but late leads, deposits or withdrawals">stopped</span>';
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+  var NO_ACCOUNTS = '<span class="ct-muted">No accounts yet</span>';
   var NONE = new Array(9).join('<td>');          // the eight number cells of a line without traffic
 
   /* Own accounts first; then by spend, those without spend last, then by name (ACL-3627). */
@@ -1205,6 +1214,11 @@
 
   /* One table row that is not built yet: its data-f and how to make its HTML. */
   function line(f, make) { return { f: f, make: make }; }
+  /* «Add account» in an empty country: there and off exactly when the one above the list is. */
+  function addButton(country) {
+    if (!S.ownMap.available || !document.querySelector('#ual-root, #ua-root')) return 'Put an account here from Available accounts below.';
+    return '<button type="button" data-ct-add data-f="add:' + esc(country) + '"' + (S.ownMap.other_buyer ? ' disabled aria-describedby="ct-otherb"' : '') + '>Add account</button>';
+  }
 
   /* The table rows of one open country. Closed accounts have no campaign rows. */
   function countryRows(country, accounts) {
@@ -1253,21 +1267,26 @@
 
   function list() {
     var accounts = accountsShown().filter(found);
-    if (!accounts.length) return '<div class="ct-card ct-none">' + emptyWords() + '</div>';
     var groups = byCountry(accounts), rows = [], rest = [];
+    if (!groups.length) return '<div class="ct-card ct-none">' + emptyWords() + '</div>';
     groups.forEach(function (g) { rows = rows.concat(g.rows); rest = rest.concat(g.late); });
     if (!S.openSet && rows.length) { S.openSet = true; S.open.add(groups[0].country); }
     var lines = [];
     groups.forEach(function (g) {
       var country = g.country, own = g.rows, open = !!(S.advice || S.own || S.q.length) || S.open.has(country);
       lines.push(line('country:' + country, function () {
-        var mine = ownOf(g.accounts), traffic = own.length || g.late.length;
+        var mine = g.accounts.length ? ownOf(g.accounts) : NO_ACCOUNTS, traffic = own.length || g.late.length;
         return '<tr class="ct-group"><td class="ct-l"><button type="button" class="ct-x" data-ct-country="' + esc(country) + '" data-f="country:' + esc(country) +
           '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '&nbsp; ' + flag(country) + esc(country) + '</button>' + (own.length || !g.late.length ? '' : STOPPED) +
           phoneLine(mine, own, g.late) + '<td class="ct-l ct-owner">' + mine + (traffic ? numbers(own, g.late) : NONE) + '<td>' + budget(own) +
           '<td class="ct-last">' + counts(own, true) + (menuItems(country).length || mapCountry(country) ? '<span data-ct-cm="' + esc(country) + '"></span>' : '') + '</tr>';
       }));
       if (open) lines = lines.concat(countryRows(country, g.accounts));     // closed countries are not drawn at all
+      if (open && !g.accounts.length) {
+        lines.push(line('', function () {
+          return '<tr class="ct-rest"><td class="ct-l ct-in" colspan="12">' + addButton(country) + '</td></tr>';
+        }));
+      }
     });
     S.later = lines;                                                  // draw() puts them into the table
     // The totals are there at once and at the end of the table, whatever is still being drawn above them.
@@ -1287,11 +1306,12 @@
   }
   function compact() {
     var accounts = accountsShown();
-    if (!accounts.length) return '<div class="ct-card ct-none">' + emptyWords() + '</div>';
-    return '<div class="ct-card ct-compact">' + byCountry(accounts).map(function (g) {
+    var groups = byCountry(accounts);
+    if (!groups.length) return '<div class="ct-card ct-none">' + emptyWords() + '</div>';
+    return '<div class="ct-card ct-compact">' + groups.map(function (g) {
       var t = sumAll(g.rows, g.late);
       return '<div class="ct-cline" data-country="' + esc(g.country) + '"><div class="ct-cwho"><b>' + flag(g.country) + esc(g.country) + ' <span class="ct-muted">' + g.accounts.filter(counted).length +
-        '</span></b><span class="ct-muted">' + (g.spend > 0 || t.mixed ? money(t.spend, t.cur) + ' · ' + t.ftds + ' FTDs · CPA ' + per(t, t.ftds) : 'No spend') +
+        '</span></b><span class="ct-muted">' + (g.spend > 0 || t.mixed ? money(t.spend, t.cur) + ' · ' + t.ftds + ' FTDs · CPA ' + per(t, t.ftds) : g.accounts.length ? 'No spend' : NO_ACCOUNTS) +
         '</span></div><div class="ct-chips">' + sortAccounts(g.accounts).map(chip).join('') + '</div></div>';
     }).join('') + '</div>';
   }
@@ -1402,6 +1422,7 @@
 
   function notes() {
     var d = S.data, out = [];
+    if (d.offline) return accountNotes().map(function (t) { return '<p class="ct-note" role="status">' + t + '</p>'; }).join('');
     if (!d.stats_available) out.push('Statistics are not loaded yet. Numbers appear after the next refresh.');
     if (!d.teams.available) out.push('Teams are not available right now, so the team filter is off.');
     if (d.countries.some(function (c) { return c.goal_source === 'unavailable'; })) out.push('Your CPA goals could not be read, so there is no Raise or Stop advice.');
@@ -1436,6 +1457,12 @@
     });
   }
 
+  /* ACL-3636: the traffic was not read. The person's own accounts come with the page, so they stay usable without numbers. */
+  function offline() {
+    return { offline: true, stats_available: false, period: {}, rows: [], buyers: [], countries: [], accounts_without_spend: null,
+      teams: { available: false, items: [], members: {} } };
+  }
+
   function draw() {
     var r = root();
     if (!r) return;
@@ -1446,8 +1473,9 @@
     var row = !kept ? '' : kept.hasAttribute('data-key') ? 'account:' + kept.getAttribute('data-key') : 'country:' + kept.getAttribute('data-country');
     never(S.pending);                                   // the portions of the drawing before this one
     S.later = [];
+    readIsland();
+    if (!S.data && S.error && (S.ownMap.items.length || (S.ownMap.countries || []).length)) S.data = offline();
     if (S.data) {
-      readIsland();
       if (!S.ownMap.available) S.own = '';
       S.accounts = buildAccounts();
     }
@@ -1466,7 +1494,7 @@
           box = body().lastChild;
           body().insertBefore(toolsNode(), box);
         }
-        box.previousSibling.previousSibling.innerHTML = fail + notes() + tiles() + (S.view === 'board' ? '' : buttons());
+        box.previousSibling.previousSibling.innerHTML = fail + notes() + (S.data.offline ? '' : tiles()) + (S.view === 'board' ? '' : buttons());
         box.innerHTML = S.view === 'board' ? board() : S.view === 'compact' ? compact() : list();
         paintTools();
       }
@@ -1651,7 +1679,7 @@
 
   window.addEventListener('beforeprint', function () { never(S.pending); drawRows(S.later.length); });
   /* The account map was redrawn: the feed follows when its accounts or their states changed. */
-  function accountsChanged() { if (S.data && islandText() !== S.island) draw(); }
+  function accountsChanged() { if ((S.data || S.error) && islandText() !== S.island) draw(); }
   /* A part of the map was redrawn from the fragment `fresh`: its accounts come with it. */
   function takeAccounts(fresh) {
     var now = fresh.querySelector('#ct-own-accounts'), cur = document.getElementById('ct-own-accounts');
