@@ -332,10 +332,15 @@ def country_history(country: str, key: str, again: bool = False) -> dict:
 def _country_history(path: str, key: str, again: bool = False) -> dict:
     """The Hub answer, kept for a minute. Requests of one country wait for each other, so opening all accounts asks once."""
     kept = hashlib.sha256(f"{key}\n{path}".encode("utf-8")).hexdigest()
+    with _history_lock:
+        before = _history.get(kept)
     with _reading[int(kept[:8], 16) % len(_reading)]:
         with _history_lock:
-            until, data = _history.get(kept, (0.0, None))
-        if time.monotonic() >= until or again and data is None:
+            entry = _history.get(kept)
+        until, data = entry or (0.0, None)
+        # ``again``: a failure from before this request is not its answer, one read while it waited here is: several
+        # ticked rows ask a silent Hub once, not one after another.
+        if time.monotonic() >= until or again and data is None and entry is before:
             try:
                 data = ha._hub(path, key)  # noqa: SLF001
             except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address

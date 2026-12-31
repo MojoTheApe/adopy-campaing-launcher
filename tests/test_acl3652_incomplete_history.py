@@ -1,6 +1,8 @@
 """ACL-3652: Duplicate and the tabs of an account say the same about a history the Hub gave only in part."""
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -90,6 +92,38 @@ def test_try_again_asks_a_silent_hub_at_once(world, monkeypatch):  # noqa: F811
     world["records"] = [("Bob", record())]
     assert ha.duplicate(*THEIRS, "AccA")[1]["source"] == ha.FROM_ACM
     assert len(world["hub"]) == 1
+
+
+def test_several_rows_ask_a_silent_hub_once(world, monkeypatch):  # noqa: F811
+    asked, waiting, real_lock = [], threading.Semaphore(0), ac._history_lock
+
+    class Counted:
+        """Says when a request has looked at the kept answers, which it does before it waits for the reading."""
+        def __enter__(self):
+            real_lock.acquire()
+
+        def __exit__(self, *exc):
+            real_lock.release()
+            waiting.release()
+
+    def silent(path, key):
+        asked.append(path)
+        if len(asked) == 1:
+            for _ in range(9):          # 8 first looks and the second one of the request that is reading
+                assert waiting.acquire(timeout=20)
+        raise ha._Unread("silent")
+
+    def ask(_n):
+        with pytest.raises(ha._Unread):
+            ac.country_history("Kuwait", "k", again=True)
+
+    monkeypatch.setattr(ac, "_history_lock", Counted())
+    monkeypatch.setattr(ha, "_hub", silent)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(ask, range(8)))
+    assert len(asked) == 1
+    ask(0)
+    assert len(asked) == 2              # Try again after that asks at once
 
 
 def test_the_page_says_the_same_sentence():
