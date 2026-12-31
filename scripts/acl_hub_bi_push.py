@@ -54,6 +54,8 @@ CMS_PER_INSERT = 50      # имён байеров в одном INSERT
 MAX_CODE = 32
 MAX_STMTS = 45           # операторов D1 на пуш (тариф Free: 50 запросов на вызов)
 TIMEOUT_S = 60
+# Свой User-Agent обязателен: подпись Python-urllib Cloudflare отклоняет (403, код 1010) до хаба.
+USER_AGENT = "acl-hub-bi-push/1"
 
 Post = Callable[[str, bytes, Dict[str, str]], Tuple[int, str]]
 
@@ -323,7 +325,8 @@ def _post(url: str, body: bytes, headers: Dict[str, str]) -> Tuple[int, str]:
 def push(payload: Dict[str, Any], hub_url: str, key: str, post: Optional[Post] = None) -> Tuple[int, str]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     url = hub_url.rstrip("/") + "/v1/bi-ftd"
-    return (post or _post)(url, body, {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    return (post or _post)(url, body, {"Content-Type": "application/json", "Authorization": f"Bearer {key}",
+                                   "User-Agent": USER_AGENT})
 
 
 def summary(payload: Dict[str, Any]) -> str:

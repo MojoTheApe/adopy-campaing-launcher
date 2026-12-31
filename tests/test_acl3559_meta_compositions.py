@@ -429,7 +429,8 @@ def test_a_refused_language_or_file_list_costs_only_those_names(local):
     before = meta.calls
     run(meta, meta.snapshot(changed=(0, 1)))
     assert meta.calls - before == 2                               # ad sets and ads only
-    assert [p for path, p in meta.log if path == "/search"][0]["q"] == ""
+    search = [p for path, p in meta.log if path == "/search"][0]
+    assert search["q"] == "" and search["locale"] == "en_US", "names do not depend on the profile's language (ACL-3501)"
 
 
 def test_a_campaign_too_large_to_read_costs_only_itself(local):

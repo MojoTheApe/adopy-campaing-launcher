@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from config.paths import _atomic_write, get_local_config_dir, machine_file_lock, person_dir
 
 NAMES = ("keep", "jobs", "ui")
 #: Потолок одного документа (байт): черновики — десятки КБ, мегабайты — это мусор.
@@ -75,7 +75,7 @@ def for_buyer(buyer: str | None):
 
 
 def path() -> Path:
-    return Path(get_local_config_dir()) / f"builder_drafts{_suffix(_buyer_now())}.json"
+    return Path(person_dir(get_local_config_dir())) / f"builder_drafts{_suffix(_buyer_now())}.json"
 
 
 def _older_path(name: str) -> Path:

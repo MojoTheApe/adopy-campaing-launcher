@@ -148,5 +148,28 @@ const press = (id) => listeners.click({ target: { closest: () => ({ id, disabled
   ctx.location.search = '';
   await ctx.ualShowHubNotes();
   assert.equal(noteAsks, 1, 'ordinary view takes the notes');
+  // 8. ACL-3603: accounts left on this computer stand in one line with one button until the person answers
+  const line = { text: 'On this computer but not in your list in the Hub: A <1>.', accounts: ['A <1>', 'B 2'] };
+  mk('ual-offer'); mk('ual-root');
+  let sent = [], result = { ok: false, error: 'Could not reach the ACL Hub. Try again.' };
+  answer = async (url, body) => {
+    if (url === '/api/user-assign/local-hub-notes') return { ok: true, notes: ['Saved.'], offer: line };
+    if (url === '/api/user-assign/local-offered') { sent.push(body); return result; }
+    return { ok: true };
+  };
+  await ctx.ualShowHubNotes();
+  const box = els['ual-offer'];
+  assert.equal(els['ual-root'].open, true, 'a note inside a closed block is not seen');
+  assert(box.innerHTML.includes('A &lt;1&gt;') && box.innerHTML.split('Add to my accounts').length === 2, box.innerHTML);
+  const pressOffer = (action) => {
+    const b = { disabled: false, getAttribute: () => action };
+    return listeners.click({ target: { closest: (q) => (q.includes('data-ual-offer') ? b : null) } });
+  };
+  await Promise.all([pressOffer('add'), pressOffer('add')]);
+  assert.deepEqual(sent, [{ action: 'add', accounts: ['A <1>', 'B 2'] }], 'one request for a double press');
+  assert(box.innerHTML.includes('Could not reach the ACL Hub. Try again.') && box.innerHTML.includes('Add to my accounts'));
+  result = { ok: true, added: ['A <1>'], message: 'Added 1 account to your list.', offer: null };
+  await pressOffer('add');
+  assert(box.innerHTML.includes('Added 1 account') && !box.innerHTML.includes('Add to my accounts'));
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });

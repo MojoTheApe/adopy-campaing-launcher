@@ -17,7 +17,7 @@ EMAIL = "buyer@example.test"
 
 
 HOME_BLOCKS = ('id="amap-slot"', 'id="aov"', 'id="amap-new-country"', 'onclick="amapAddCountry()"',
-               'class="amap-country amap-available"', 'id="la-root"', 'id="ual-root"', 'id="mb-root"', 'id="bg-own"',
+               'class="amap-country amap-available"', 'id="la-root"', 'id="ual-root"', 'id="mb-root"', 'id="ct-root"',
                '/static/work_identity.js')
 
 

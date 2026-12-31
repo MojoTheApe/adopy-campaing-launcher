@@ -125,7 +125,7 @@ def rig(request, monkeypatch, tmp_path):
 
 
 def state_text(pg):
-    return pg.inner_text(f'tr.aov-row:has(td.amap-list[data-account="{ACC}"]) td:first-child')
+    return pg.inner_text(f'tr.aov-row:has(td.amap-list[data-account="{ACC}"]) td[data-read-at]')
 
 
 def test_only_accounts_with_a_profile_get_the_button_in_both_views(rig):
