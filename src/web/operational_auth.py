@@ -323,7 +323,7 @@ def project_account(assignment_ref: str) -> dict:
             _assert_projection(grant, grant.account)
             return {"ok": True, "changed": False}
         revalidate(grant, projection=False)
-        result = user_accounts.merge_into_map([row], [], sync_hidden=[])
+        result = user_accounts.merge_into_map([row], [])
         _assert_projection(grant, grant.account)
         return {"ok": True, "changed": bool(result.get("changed"))}
 
@@ -488,11 +488,14 @@ def visible_grants() -> dict[str, Grant] | None:
     except Denied:
         return {}
     actor = data["actor"]
-    return Names({account_key(row.get("account_name")): Grant(
+    grants = Names({account_key(row.get("account_name")): Grant(
         actor["email"], actor["role"], _text(row.get("account_name")), _text(row.get("user_email")),
         _text(row.get("assignment_ref")), _canonical(row.get("ad_account_id")), _profile_id(row.get("profile_id")),
         _text(row.get("folder_id")), _instance(row.get("multilogin_instance")), prepare_only=row.get("ready") is not True)
         for row in _rows(data) if account_key(row.get("account_name"))})
+    # ACL-3592: the accounts assigned to the person, also when a colleague's row of a shared account was picked above.
+    grants.own = {account_key(row.get("account_name")) for row in _all_rows(data) if row.get("user_email") == actor["email"]}
+    return grants
 
 
 def unavailable(grants) -> bool:
@@ -618,6 +621,29 @@ async def require_visible(*labels: str) -> None:
     known = Names({account_key(row.get("account_name")): row for row in rows})
     if any(not _text(label) or account_key(label) not in known for label in labels):
         raise HTTPException(403, "This account is outside your current operational scope.")
+
+
+async def require_removable(*labels: str) -> set[str]:
+    """ACL-3592: removal from the person's own countries and list only. Returns the labels outside the current scope.
+
+    Such a label must stand in the person's own placements; it gives no access to the account, so the caller
+    changes nothing but the placements and the hidden mark."""
+    if not web_child.is_web_child():
+        return set()
+    import asyncio
+    from fastapi import HTTPException
+    from src.web import account_links
+
+    try:
+        rows = _rows(await asyncio.to_thread(scope))
+    except Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    known = Names({account_key(row.get("account_name")): row for row in rows})
+    outside = {label for label in labels if account_key(label) not in known}
+    placed = {name.casefold() for kind in account_links.KINDS for name, _ in account_links.all_pairs(kind)}
+    if any(not _text(label) or (label in outside and _text(label).casefold() not in placed) for label in labels):
+        raise HTTPException(403, "This account is outside your current operational scope.")
+    return outside
 
 
 async def require_profile(profile_id: str, folder_id: str, instance: str) -> Grant | None:

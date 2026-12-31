@@ -101,7 +101,15 @@ class Home:
             self.add(name, country)
         for name, place in _left():
             self._left.setdefault(place, set()).add(self.who[name])
-        self._hidden = {self.who[name] for name in _hidden_by_person()}
+        # A removed name the scope no longer has, of an account the scope still has under another name, is a former
+        # name of it and takes nothing away. A removal still on its way to the Hub always counts.
+        name_key = user_accounts._name_key  # noqa: SLF001
+        grants = [v[0] if isinstance(v, tuple) else v for v in accounts.values()]
+        listed = {name_key(g.account) for g in grants}
+        waiting = {name_key(n) for n in user_accounts.pending_removals(user_accounts.me())}
+        active = {self.who[g.account] for g in grants}
+        self._removed = {self.who[n] for n in _removed()
+                         if name_key(n) in waiting or name_key(n) in listed or self.who[n] not in active}
 
     def add(self, name, country):
         self.countries.setdefault(self.who[name], []).append(country)
@@ -114,7 +122,7 @@ class Home:
         """Аккаунта нет в этой стране по решению человека: вынут из неё или убран из ACL и не поставлен обратно.
         Такой не попадает в Builder ни из одной статистики, ни по прежнему выбору."""
         who = self.who[name]
-        return (who in self._hidden or who in self._left.get("*", ()) or who in self._left.get(_country_code(country), ())
+        return (who in self._removed or who in self._left.get("*", ()) or who in self._left.get(_country_code(country), ())
                 ) and not self.on(name, country)
 
 
@@ -128,13 +136,12 @@ def _link_on_home(account, country, home):
     home.add(account, group)
 
 
-def _hidden_by_person():
-    """Remove from ACL / Accounts. Скрытое самой синхронизацией — не выбор человека: это может быть прежнее имя аккаунта."""
-    from src.web import hidden_accounts
-    return hidden_accounts.load() - {hidden_accounts._key(n) for n in user_accounts.load_state()["sync_hidden"]}
+def _removed():
+    """Accounts the person removed (ACL-3601): kept out until they are chosen again."""
+    return user_accounts.removed_keys()
 
 
-def _hidden_in_builder(account, country, who):
+def _out_of_builder(account, country, who):
     from src.web import builder_hidden
     from src.web.buyer import get_selected_cm
     return [n for n in builder_hidden.labels_in(get_selected_cm(), country) if who[n] == who[account]]
@@ -142,12 +149,10 @@ def _hidden_in_builder(account, country, who):
 
 def _show_again(account, country, who):
     """A new explicit choice brings back an account the person removed before."""
-    from src.web import builder_hidden, hidden_accounts
+    from src.web import builder_hidden
     from src.web.buyer import get_selected_cm
-    builder_hidden.unhide(get_selected_cm(), country, _hidden_in_builder(account, country, who))
-    for name in _hidden_by_person():
-        if who[name] == who[account]:
-            hidden_accounts.set_hidden(name, False)
+    builder_hidden.unhide(get_selected_cm(), country, _out_of_builder(account, country, who))
+    user_accounts.restore(name for name in _removed() if who[name] == who[account])
 
 
 def place_earlier_choices():
@@ -164,7 +169,7 @@ def place_earlier_choices():
             if name in placed or item is None:
                 continue        # not confirmed right now: tried again at the next page
             account, country = item[0].account, item[2]
-            if not home.off(account, country) and not _hidden_in_builder(account, country, home.who):
+            if not home.off(account, country) and not _out_of_builder(account, country, home.who):
                 _link_on_home(account, country, home)
             placed.add(name)
         _save(saved, placed)
@@ -199,7 +204,7 @@ def revision(grants=None):
 
     `grants` — уже полученный охват (`auth.visible_grants`): отрисовка страницы не спрашивает Hub ради отметки."""
     from config import paths
-    from src.web import account_links, hidden_accounts
+    from src.web import account_links
     if grants is None:
         grants = auth.visible_grants()
     if not isinstance(grants, auth.Names):      # Hub не ответил; пустой охват — тоже Names
@@ -207,7 +212,7 @@ def revision(grants=None):
     digest = hashlib.sha256()
     # Home тимлида и админа зависит от команды, а не только от файлов этого сервера
     team = sorted((g.account, g.assignment, not g.prepare_only) for g in grants.values())
-    for value in (team, sorted(sorted(row.items()) for row in account_links.load()), sorted(hidden_accounts.load())):
+    for value in (team, sorted(sorted(row.items()) for row in account_links.load()), sorted(user_accounts.removed_keys())):
         digest.update(repr(value).encode())
     try:
         digest.update(Path(paths.get_ad_account_map_path()).read_bytes())
@@ -243,7 +248,7 @@ def select(ref, country):
         grant, row = matches[0]
         local = load_ad_account_map(get_ad_account_map_path())
         if not auth.in_local_map(grant, local):
-            user_accounts.merge_into_map([row], [], sync_hidden=[])
+            user_accounts.merge_into_map([row], [])
         auth._assert_projection(grant, grant.account)
         name = auth.account_key(grant.account)
         accounts = _catalog()

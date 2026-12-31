@@ -629,6 +629,12 @@ def get_snapshot(account: str) -> Snapshot | None:
     return _snapshot_from(snap) if isinstance(snap, dict) else None
 
 
+def saved_accounts() -> list[str]:
+    """Имена аккаунтов, по которым на этой машине что-то сохранено."""
+    with _LOCK:
+        return list(_load_all())
+
+
 def get_attempt(account: str) -> dict | None:
     """Последняя неудачная попытка, если она новее снимка: `{state, at, error, code}`."""
     with _LOCK:
@@ -713,7 +719,8 @@ def _put_result(done: Snapshot) -> None:
         _notify_result(done)
 
 
-_CONFIRMED_FIELDS = {"status": "status", "daily_budget": "daily_budget", "bid_amount": "bid_amount"}
+_CONFIRMED_FIELDS = {"status": "status", "daily_budget": "daily_budget", "lifetime_budget": "lifetime_budget",
+                     "bid_amount": "bid_amount"}
 _LEVEL_LIST = {"campaign": "campaigns", "adset": "adsets", "ad": "ads"}
 
 

@@ -304,7 +304,6 @@ def test_the_record_does_not_name_the_person_and_another_login_does_not_send_it(
     _publisher(FakeMeta()).publish_draft(_draft(tmp_path, ads=1))
     assert ME not in json.dumps(records(queue))
     monkeypatch.setattr(ua, "load_key", lambda: OTHER_KEY)
-    monkeypatch.setattr(ua, "_uses_other_desktop_workspace", lambda _k: False)
     hub = Hub()
     assert br.send_pending(hub) is False and hub.calls == 0 and len(records(queue)) == 1
 
@@ -317,7 +316,6 @@ def test_a_record_made_before_sign_in_goes_with_the_first_person(queue, tmp_path
         assert br.send_pending(Hub()) is False
     assert br.send_pending(Hub(503)) is False
     monkeypatch.setattr(ua, "load_key", lambda: OTHER_KEY)
-    monkeypatch.setattr(ua, "_uses_other_desktop_workspace", lambda _k: False)
     hub = Hub()
     br.send_pending(hub)
     assert hub.calls == 0                          # запись уже за первым вошедшим
@@ -353,7 +351,8 @@ def test_two_web_people_are_not_mixed(tmp_path, monkeypatch):
 def test_a_record_goes_with_its_own_persons_key_on_a_pc_of_somebody_else(queue, monkeypatch):
     """Рабочее место хозяина, а вошёл и публиковал другой: своё уходит его ключом, чужое и ничьё - нет."""
     monkeypatch.setattr(ua, "load_key", lambda: OTHER_KEY)
-    monkeypatch.setattr(ua, "_read_key_record", lambda: {"key": OTHER_KEY, "workspace_email": ME})
+    monkeypatch.setattr(ua, "_read_key_record", lambda: {"key": OTHER_KEY})
+    monkeypatch.setattr(br.signed_in, "tag", lambda: "another-folder")
     assert br._owner() == {"owner": OTHER}
     for n, owner in enumerate((OTHER, ME, ""), 1):
         _save(queue, n, owner=owner)
@@ -373,7 +372,7 @@ def test_a_publish_between_google_sign_in_and_the_key_waits_for_that_sign_in(que
     hub = Hub()
     state["key"] = KEY
     assert br.send_pending(hub) is False and hub.calls == 0
-    state.update(key=OTHER_KEY, record={"key": OTHER_KEY, "google_binding": "second", "workspace_email": ME})
+    state.update(key=OTHER_KEY, record={"key": OTHER_KEY, "google_binding": "second"})
     assert br.send_pending(hub) is True and [who for who, _ in hub.rows.values()] == [OTHER]
 
 
