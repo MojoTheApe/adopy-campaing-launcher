@@ -191,7 +191,7 @@
       // The card must be what the panel said.
       if (madeOf(got) !== pair.said) {
         item.got = got;
-        throw new Error('What is known about this campaign has changed. Check it above and press again.');
+        throw Object.assign(new Error('changed'), { changed: true });
       }
       var cid = builderBlock(name, item.row.country);
       if (!cid) throw new Error('The Builder block of ' + name + ' could not be opened. Try again.');
@@ -207,6 +207,7 @@
     if (panel.busy || !list.length || otherBuyer()) return;
     // what the person saw when they pressed: a change found on the way stops the other cards of this campaign too
     list.forEach(function (pair) { pair.said = madeOf(pair.item.got); });
+    var changed = [];
     panel.busy = true;
     panel.failed = [];
     var run = list.reduce(function (before, pair, n) {
@@ -215,6 +216,10 @@
         panel.status = 'Opening card ' + (n + 1) + ' of ' + list.length + '…';
         paint();
         return open(pair, panel).catch(function (e) {
+          if (e.changed) {                             // said once, however many accounts it was for
+            if (changed.indexOf(nameOf(pair.item)) === -1) changed.push(nameOf(pair.item));
+            return;
+          }
           panel.failed.push(nameOf(pair.item) + ' → ' + pair.account.name + ': ' + (e.message || String(e)));
         });
       });
@@ -223,6 +228,7 @@
       if (P !== panel) return;
       panel.busy = false;
       panel.status = '';
+      if (changed.length) panel.failed.unshift('What is known about ' + changed.join(', ') + ' has changed. Check it above and press again.');
       if (!panel.failed.length) return close();
       var made = panel.made;
       if (made) panel.status = plural(made, 'card') + (made === 1 ? ' is' : ' are') + ' open in Builder.';

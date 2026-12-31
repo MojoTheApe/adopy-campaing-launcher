@@ -423,6 +423,7 @@ def test_any_change_since_the_panel_was_drawn_opens_no_card_in_any_account(feed,
     page.served.card = changed
     go(page).click()
     expect(panel(page).get_by_role("alert")).to_contain_text("has changed")
+    assert panel(page).get_by_role("alert").inner_text().count("press again") == 1        # two accounts, one message
     expect(go(page)).to_be_enabled()
     expect(page.locator(".cb-slot")).to_have_count(0)                      # not in the second account either
     go(page).click()

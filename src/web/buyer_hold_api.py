@@ -40,14 +40,24 @@ async def _body(request: Request) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def account_state(account: str) -> dict[str, Any]:
+def _team_key(row: Any) -> str:
+    """ACL-3635: the profile of a member's account, which is not in the lead's map, by its Hub assignment."""
+    from src.fb_ads_rpa.profile_lease import ProfileLeaseError, physical_profile_key
+
+    try:
+        return physical_profile_key(str(row.get("profile_id") or "").strip()) if row else ""
+    except ProfileLeaseError:
+        return ""
+
+
+def account_state(account: str, team_row: Any = None) -> dict[str, Any]:
     """One account: held (by whom, until when, what was left) or on the server."""
     from src.web import profile_ownership, publish_jobs
 
     if profile_ownership.enabled():
         # Legacy holds do not prove a managed launch or safe expiry.
         return {"account": account, "known": False, "coordinated": True}
-    key = publish_jobs.account_profile_key(account)
+    key = publish_jobs.account_profile_key(account) or _team_key(team_row)
     if not key:
         return {"account": account, "known": False, "held": False}
     hold = buyer_holds.get(key)
@@ -56,6 +66,12 @@ def account_state(account: str) -> dict[str, Any]:
     out = {**hold.public(), "account": account, "known": True, "mine": hold.by_email == web_child.web_user()}
     out["skips"] = buyer_holds.skips(hold)
     return out
+
+
+def _taken(account: str) -> Any:
+    """This person's own hold of an account that is not in their map (ACL-3635: a member's account)."""
+    return next((h for h in buyer_holds.by_email(web_child.web_user())
+                 if operational_auth.account_key(h.account) == operational_auth.account_key(account)), None)
 
 
 def _transfers() -> dict[str, dict[str, Any]]:
@@ -79,9 +95,13 @@ async def holds_state(request: Request) -> JSONResponse:
     names = [a.strip() for a in raw.split(",") if a.strip()][:MAX_ACCOUNTS]
     allowed = await asyncio.to_thread(operational_auth.allowed_labels) or set()
     transfers = await asyncio.to_thread(_transfers)
+
+    def member(account: str) -> Any:
+        row = allowed.get(operational_auth.account_key(account)) if _role(request) == "team_lead" else None
+        return row if isinstance(row, dict) and row.get("user_email") != web_child.web_user() else None
     # An account outside the scope answers exactly like an unknown one.
     states = await asyncio.to_thread(lambda: {
-        a: account_state(a) | transfers.get(operational_auth.account_key(a), {})
+        a: (account_state(a, row) if (row := member(a)) else account_state(a)) | transfers.get(operational_auth.account_key(a), {})
         if operational_auth.account_key(a) in allowed
         else {"account": a, "known": False, "held": False} for a in names})
     return JSONResponse({"accounts": states})
@@ -112,10 +132,12 @@ async def give_back(request: Request) -> JSONResponse:
 
     account = str((await _body(request)).get("account") or "").strip()
     key = await asyncio.to_thread(publish_jobs.account_profile_key, account)
-    hold = await asyncio.to_thread(buyer_holds.get, key) if key else None
+    hold = await asyncio.to_thread(buyer_holds.get, key) if key else await asyncio.to_thread(_taken, account)
     if hold is None or hold.by_email != web_child.web_user():
         # The person who took the profile can always give it back, also after the account went to somebody else.
-        await operational_auth.require_account(account)
+        grant = await operational_auth.require_account(account)
+        key = key or await operational_auth.execute(grant, publish_jobs.account_profile_key, account)
+    key = key or hold.profile_key
     if not key:
         return JSONResponse({"ok": False, "code": "unknown", "error": UNKNOWN_ACCOUNT}, status_code=404)
     status, out = await asyncio.to_thread(publish_jobs.return_hold, key, email=web_child.web_user(),

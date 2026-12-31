@@ -236,7 +236,11 @@
     });
   }
   var UNKNOWN = 'The result is not known. Look at the history of this account or in Meta before trying again.';
-  function failed(rows, e) { say(rows, 'Not sent: ' + reason(String((e && e.message) || e)), 'bad'); }
+  /* `sent`: the person has confirmed. Then only a refusal of the server (it has a status) means that nothing was sent. */
+  function failed(rows, e, sent) {
+    if (sent && !(e && e.status)) say(rows, UNKNOWN, 'warn');
+    else say(rows, 'Not sent: ' + reason(String((e && e.message) || e)), 'bad');
+  }
   function done(rows, results) {
     hold(rows, false);
     if (results.some(function (r) { return r && r.applied.length; }) && window.aclAccountRefresh) window.aclAccountRefresh.load();
@@ -248,7 +252,7 @@
     var home = window.acmCommands.home;
     rows = rows.filter(function (r) { return !busy.has(r.key); });
     if (!rows.length) return;
-    var at = firstOf(rows), refocus = focusOf(at[0], at[1]);
+    var at = firstOf(rows), refocus = focusOf(at[0], at[1]), sent = false;
     hold(rows, true); say(rows, 'Previewing…', 'busy'); feed.redraw(); refocus();
     (avail ? Promise.resolve(avail) : check()).then(function (known) {
       var plan = home.batchPlan(rows, known);
@@ -256,9 +260,9 @@
       var req = Object.assign({ account: plan.account, actor: home.actor(), targets: plan.targets }, request);
       return home.flow(req, {
         onState: function (text) { say(rows, text, 'busy'); feed.redraw(); },
-        confirm: function (op) { return window.aclHomeActions.ask(op, note).then(function (yes) { refocus(); return yes; }); }
+        confirm: function (op) { return window.aclHomeActions.ask(op, note).then(function (yes) { refocus(); sent = !!yes; return yes; }); }
       }).then(function (res) { apply(res); told(rows, res); done(rows, [res]); });
-    }).catch(function (e) { failed(rows, e); done(rows, []); }).then(refocus);
+    }).catch(function (e) { failed(rows, e, sent); done(rows, []); }).then(refocus);
   }
 
   /* Budgets: each amount is its own command. All are previewed first, then one confirmation shows every change.
@@ -269,7 +273,7 @@
     if (new Set(jobs.map(function (j) { return j.account; })).size > 1) {
       say(all, 'Not sent: these budgets are in two accounts. Change them one account at a time.', 'warn'); feed.redraw(); return;
     }
-    var at = firstOf(all), refocus = focusOf(at[0], at[1]);
+    var at = firstOf(all), refocus = focusOf(at[0], at[1]), sent = false;
     hold(all, true); say(all, 'Previewing…', 'busy'); feed.redraw(); refocus();
     var groups = new Map();
     jobs.forEach(function (j) {
@@ -308,6 +312,7 @@
       });
       return window.aclHomeActions.ask(whole, note, why).then(function (yes) {
         refocus();
+        sent = !!yes;
         var results = [], next = Promise.resolve();
         ready.forEach(function (g) {
           var rows = [];
@@ -320,12 +325,12 @@
                 results.push(res); apply(res);
                 told(rows, res);
                 feed.redraw();
-              }, function (e) { failed(rows, e); });
+              }).catch(function (e) { failed(rows, e, true); });
           });
         });
         return next.then(function () { return results; });
       });
-    }).then(function (results) { done(all, results); }, function (e) { failed(all, e); done(all, []); }).then(refocus);
+    }).then(function (results) { done(all, results); }, function (e) { failed(all, e, sent); done(all, []); }).then(refocus);
   }
 
   /* -- the budget window ----------------------------------------------------- */
@@ -586,6 +591,7 @@
     if (!t || !feed || t.disabled || t.getAttribute('aria-disabled') === 'true') return;
     var entry = t.getAttribute('data-fm-of'), key = t.getAttribute('data-fm-key'), what = t.getAttribute('data-fm');
     var x = key && itemOf(entry, key), s = shown[entry];
+    if (x && what !== 'tick' && !own(entry, x)) { feed.redraw(); return; }      // drawn before the line got another account
     if (what === 'tick') {
       if (t.checked) ticks.add(id(entry, key)); else ticks.delete(id(entry, key));
       feed.redraw();

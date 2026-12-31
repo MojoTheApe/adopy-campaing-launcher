@@ -283,13 +283,18 @@
     return list;
   }
   /* Accounts of the chosen market, teams and buyers; only theirs under «My accounts», only matching ones under an advice. */
-  /* ACL-3635: the team account a line of another buyer means: by its name, else the only one of its key. */
+  function spelled(name) { return fold(String(name || '').trim().replace(/\s+/g, ' ')); }
+  /* ACL-3635: the team account a line of another buyer means: by its full name. A line that stops at its number ("Elf191")
+     also means the only account of that number; one with a tail of its own ("Elf191 SA") never means "Elf191 PE".
+     The server checks the same (`short_name_of`). */
   function teamItem(e) {
+    var line = spelled(e.account), short = /^(?:[^0-9 ]+ )*[^ ]*[0-9][^ ]*$/.test(line), row = e.rows.concat(e.late)[0];
     var theirs = S.team.items.filter(function (t) { return t.buyer && t.buyer === e.buyer; });
-    var named = theirs.filter(function (t) { return fold(t.account_name) === fold(e.account); });
-    if (!named.length) {
-      var row = e.rows.concat(e.late)[0];
-      if (row && row.account_key) named = theirs.filter(function (t) { return t.key === row.account_key; });
+    var named = theirs.filter(function (t) { return spelled(t.account_name) === line; });
+    if (!named.length && short) {
+      named = theirs.filter(function (t) {
+        return spelled(t.account_name).indexOf(line + ' ') === 0 || line.indexOf(' ') === -1 && !!row && !!row.account_key && t.key === row.account_key;
+      });
     }
     return named.length === 1 ? named[0] : null;
   }
@@ -536,7 +541,7 @@
       esc(f) + '" hidden>Open</button><span class="ct-opened" role="img" aria-label="Opened" title="Opened" hidden></span>' +
       '<small class="aov-open-msg" role="status" aria-live="polite"></small></span>';
   }
-  /* ACL-3635: an account of the lead's team: the shared note and Open; it is removed only by its buyer. */
+  /* ACL-3635: an account of the lead's team: every control of an own one but the two removals, which are its buyer's. */
   function teamNode(entry) {
     var item = entry.team, sig = JSON.stringify(['team', item.assignment_ref, item.account_name, item.ready]), node = S.acts.get(entry.key);
     if (!node || node._sig !== sig) {
@@ -544,6 +549,7 @@
       node.className = 'ct-own-acts';
       node.setAttribute('data-key', entry.key);
       node.innerHTML = noteField('team', item.assignment_ref, item.account_name, entry.key) + (item.ready ? openControl(item.account_name, entry.key) : '') +
+        (item.ready && window.aclBuyerHold ? '<span class="ct-icons">' + icon('laptop', 'Open on my laptop', item.account_name) + '</span>' : '') +
         '<small class="ct-nerr" role="alert" hidden></small><small class="ct-ndoubt" hidden></small>';
       node._sig = sig; node._account = item.account_name; node._ref = item.assignment_ref;
       S.acts.set(entry.key, node);
@@ -667,6 +673,7 @@
     window.aclBuyerHold.refresh().then(function (states) {
       var st = states[node._account];
       if (!st || !(st.known || st.coordinated)) return fail('This account cannot be opened on your laptop right now.');
+      if (node._ref && st.coordinated && !st.note && !(st.buttons || []).length) return fail('Only the buyer of this account can open it on a laptop.');
       // coordinated by the server, or already taken: the slot shows its own note and buttons
       if (st.coordinated || st.held) { if (st.held) slot.setAttribute('data-bh-open', '1'); window.aclBuyerHold.render(slot, st); button.disabled = false; return null; }
       return window.aclBuyerHold.act(slot, 'take').then(function (data) {
@@ -704,6 +711,11 @@
     return any;
   }
 
+  /* The accounts of the lead's team in a country that can be opened. */
+  function teamIn(name) {
+    return S.accounts.filter(function (e) { return e.team && e.team.ready && e.country === name; })
+      .map(function (e) { return e.team.account_name; });
+  }
   function menuItems(name) {
     var info = mapCountry(name), out = [], avail = window.aclWarmHome && window.aclWarmHome.avail();
     var mine = S.ownMap.items.filter(function (a) { return sameCountry(a, name); });
@@ -713,6 +725,15 @@
         : window.aclWarmHome.busy() ? 'Profiles are being opened or closed' : '';
       out.push({ label: 'Open profiles for today', why: why, run: function (sink) { window.aclWarmHome.openProfiles(profiles, sink); } });
       out.push({ label: 'Close profiles', why: why, run: function (sink) { window.aclWarmHome.closeProfiles(profiles, sink); } });
+    }
+    var team = teamIn(name), closable = team.filter(function (t) {
+      var state = avail && avail.accounts && avail.accounts[t];
+      return state && state.closable;
+    });
+    if (team.length) {
+      var no = !avail || !avail.available || !avail.actions ? (avail && avail.reason) || 'Not available on this computer'
+        : window.aclWarmHome.busy() ? 'Profiles are being opened or closed' : closable.length ? '' : 'You have no profile of your team open here';
+      out.push({ label: 'Close team profiles', why: no, run: function (sink) { window.aclWarmHome.closeProfiles(closable, sink); } });
     }
     if (!info) return out;
     var slug = fold(info.country).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -1010,7 +1031,9 @@
   }
   /* Answers for several statistics names of one account: the same saved item is one row, its numbers added up. */
   function merged(list) {
-    var out = { names: 'ok', saved_partial: list.some(function (d) { return d.saved_partial; }),
+    function every(field) { return list.every(function (d) { return d[field]; }); }
+    // an account under two statistics names is still managed: each command goes to the saved account of its item
+    var out = { names: 'ok', mine: every('mine'), team: every('team'), saved_partial: list.some(function (d) { return d.saved_partial; }),
       team_error: (list.find(function (d) { return d.team_error; }) || {}).team_error || '' };
     ['incomplete', 'unavailable'].forEach(function (state) { if (list.some(function (d) { return d.names === state; })) out.names = state; });
     TABS.forEach(function (t) {
@@ -1025,7 +1048,8 @@
             if (item[f] != null && !(had.mixed && (f === 'spend' || f === 'net'))) had[f] = (had[f] || 0) + item[f];
           });
           had.unsure = had.unsure || item.unsure;
-          had.goal = had.goal == null ? item.goal : item.goal != null && item.goal !== had.goal ? null : had.goal;   // two goals: none is judged by
+          if (item.goal != null && had.goal != null && item.goal !== had.goal) had.goals = true;
+          had.goal = had.goals ? null : had.goal == null ? item.goal : had.goal;   // two goals: none is judged by, whatever comes next
           had.cpl = had.spend > 0 && had.leads > 0 ? had.spend / had.leads : null;
           had.cpa = had.spend > 0 && had.ftds > 0 ? had.spend / had.ftds : null;
         });

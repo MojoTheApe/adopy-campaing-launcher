@@ -2987,10 +2987,12 @@ def _mark_taken(job_id: str) -> None:
 
 
 def _take_entry(account_label: str) -> Any:
+    """The map entry; ACL-3635: for a team lead's work on a member's account, its Hub assignment."""
     from src.fb_ads_rpa.rpa_publisher import _resolve_account
+    from src.web import operational_auth
 
     try:
-        return _resolve_account(account_label)
+        return _resolve_account(account_label) or operational_auth.team_entry(account_label)
     except Exception:
         return None
 
@@ -3076,7 +3078,7 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
     "closed" AND the launcher says "stopped") → drop the coordinator's warm windows → write the hold →
     close the kept job here → audit. A hold never exists for a profile that may still run here.
     """
-    from src.fb_ads_rpa import rpa_publisher as _rp
+    from src.fb_ads_rpa import browser as _rpa_browser, rpa_publisher as _rp
     from src.fb_ads_rpa.profile_lease import physical_profile_key, profile_lock
     from src.fb_api import stop_log as _stop_log
     from src.web import buyer_holds, operational_auth, profile_ownership
@@ -3091,13 +3093,13 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
         return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
     if os.environ.get("ACL_MULTI_NODE", "").strip() == "1":
         return 409, {"ok": False, "code": "multi_node", "error": TAKE_MULTI_NODE}
-    entry = _take_entry(label)
+    entry, team = _take_entry(label), not coordinated and operational_auth.is_team(grant)     # coordinated: the owner only
     pid = str(getattr(entry, "profile_id", "") or "").strip() if entry is not None else ""
     if not pid:
         # M2: only accounts in the caller's own (Hub-assigned) map, admins included.
         return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
     try:
-        profile = profile_key_for(label)
+        profile = physical_profile_key(pid) if team else profile_key_for(label)
     except ProfileLeaseError:
         return 403, {"ok": False, "code": "forbidden", "error": TAKE_NOT_MINE}
     if profile.startswith("dolphin:"):
@@ -3143,7 +3145,8 @@ def take_over(account_label: str, *, email: str, role: str = "", job_id: str = "
         if profile_name:
             profile_view["name"] = profile_name
         try:
-            stopped = _rp.close_account_profile(label)
+            # a member's account is not in the lead's map, where close_account_profile looks
+            stopped = _rpa_browser.stop_profile_on_request(entry, label) if team else _rp.close_account_profile(label)
         except Exception as exc:
             from src.fb_ads_rpa.run_telemetry import scrub
 

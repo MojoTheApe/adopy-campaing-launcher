@@ -705,6 +705,14 @@ def test_a_busy_row_is_not_sent_again_alone_or_in_bulk(feed):
     save(page).click()
     expect(dialog(page).locator("table.acm-diff tr")).to_have_count(1)
     assert sent(page)[1:] == [("set_budget", "55", [("campaign", "100002")], ACC)]
+    dialog(page).get_by_role("button", name="Cancel").click()
+    for name, value in (("Turn off", "PAUSED"), ("Turn on", "ACTIVE")):
+        with page.expect_request("**/campaign-commands/preview"):
+            bar(box).get_by_role("button", name=name).click()
+        assert sent(page)[-1] == ("set_status", value, [("campaign", "100002")], ACC)
+        expect(row(box, "c:100002").locator('[aria-busy="true"]').first).to_be_visible()
+        dialog(page).get_by_role("button", name="Cancel").click()
+        expect(row(box, "c:100002").locator('[aria-busy="true"]')).to_have_count(0)
 
 
 def test_one_refused_budget_is_named_and_the_others_are_saved(feed):
@@ -788,6 +796,53 @@ def test_one_unanswered_availability_question_does_not_switch_the_controls_off(f
     switch(box, "c:100001").click()
     confirm(page)
     expect(row(box, "c:100001").locator(".ct-fm-said")).to_have_text("Saved")
+
+
+@pytest.mark.parametrize("budget_window", [False, True])
+def test_a_page_error_after_the_command_was_sent_does_not_say_not_sent(feed, budget_window):
+    page = feed()
+    page.evaluate("() => { window.acmCommands.home.settle = () => { throw new Error('invented page error'); }; }")
+    box = own(page)
+    if budget_window:
+        budget(box, "c:100001").click()
+        window(page).get_by_role("button", name="+10%").click()
+        save(page).click()
+    else:
+        switch(box, "c:100001").click()
+    confirm(page)
+    said = row(box, "c:100001").locator(".ct-fm-said")
+    expect(said).to_contain_text("The result is not known.")
+    expect(said).not_to_contain_text("Not sent")
+    assert len(page.served.executed) == 1
+
+
+def test_an_account_under_two_statistics_names_is_still_managed(feed):
+    def adjust(served):
+        rows = served.traffic["rows"]
+        rows.append({**next(r for r in rows if r["account"] == ACC), "account": ACC + " PE"})
+        served.answers[ACC + " PE"] = lambda made: served.data
+    page = feed(adjust=adjust)
+    box = own(page)
+    assert {q["account"] for q in page.served.contents} == {ACC, ACC + " PE"}
+    switch(box, "c:100001").click()
+    confirm(page)
+    expect(switch(box, "c:100001")).to_have_attribute("aria-checked", "false")
+    assert sent(page) == [("set_status", "PAUSED", [("campaign", "100001")], ACC)] and not page.errors, page.errors
+
+
+def test_a_row_drawn_for_another_account_is_not_managed(feed):
+    page = feed()
+    box = own(page)
+    at = switch(box, "c:100001")
+    expect(at).to_be_visible()
+    handle = at.element_handle()
+    page.evaluate("""() => { window.__find = Array.prototype.find;
+      Array.prototype.find = function (f, me) { const x = window.__find.call(this, f, me);
+        return x && x.key === 'c:100001' && x.account ? Object.assign({}, x, { account: 'Demo_AM05' }) : x; }; }""")
+    handle.evaluate("n => n.click()")
+    page.evaluate("() => { Array.prototype.find = window.__find; }")
+    page.wait_for_timeout(200)
+    assert page.served.previews == [] and not page.errors, page.errors
 
 
 def test_a_lost_answer_does_not_send_the_person_to_a_button_that_is_not_here(feed):

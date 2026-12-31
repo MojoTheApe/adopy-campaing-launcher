@@ -750,7 +750,7 @@ def apply_confirmed(account: str, items: list[dict]) -> int:
         snap = rec.get("snapshot") if isinstance(rec, dict) and _record_matches(rec, account) else None
         if not isinstance(snap, dict):
             return 0
-        done = put_confirmed(snap, items)
+        done = put_confirmed(snap, items, at=datetime.now(timezone.utc).isoformat())
         if done:
             _save_all(data)
     return done
@@ -761,14 +761,25 @@ def _confirmed(items: list[dict]) -> list[dict]:
             and i.get("level") in _LEVEL_LIST and "saved" in i]
 
 
-def put_confirmed(snap: dict, items: list[dict]) -> int:
-    """Подтверждённые значения — в переданный снимок (словарь). Ничего не сохраняет."""
+def _is_later(one: str, other: str) -> bool:
+    return datetime.fromisoformat(one.replace("Z", "+00:00")) > datetime.fromisoformat(other.replace("Z", "+00:00"))
+
+
+def put_confirmed(snap: dict, items: list[dict], *, at: str) -> int:
+    """Подтверждённые значения — в переданный снимок (словарь). Ничего не сохраняет.
+
+    `at` (ISO с зоной) остаётся у поля строки до следующего чтения списка: более раннее изменение
+    поверх более позднего не ложится (ACL-3635: один аккаунт меняют байер и его тимлид)."""
     done = 0
     for item in _confirmed(items):
         for obj in snap.get(_LEVEL_LIST[item["level"]]) or []:
             if str(obj.get("id")) != str(item["id"]):
                 continue
             field_name = _CONFIRMED_FIELDS[item["field"]]
+            changed = dict(obj.get("changed_at") or {})
+            if changed.get(field_name) and _is_later(changed[field_name], at):
+                continue
+            obj["changed_at"] = {**changed, field_name: at}
             value = item["saved"]
             if field_name == "status":
                 value = str(value or "").upper()

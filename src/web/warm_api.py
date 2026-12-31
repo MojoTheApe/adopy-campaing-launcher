@@ -721,7 +721,10 @@ def close_profiles(labels: Any, confirm: bool) -> tuple[dict, int]:
     results: dict[str, dict] = {}
     for label in labels:
         try:
-            entry = _entry(label)
+            entry = _entry(label) or _team_entry(label)
+        except _operational_auth.Denied as exc:
+            results[label] = {"ok": False, "code": "denied", "message": str(exc)}
+            continue
         except Exception:
             entry = None
         if entry is None:
