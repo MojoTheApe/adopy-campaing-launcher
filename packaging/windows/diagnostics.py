@@ -95,6 +95,43 @@ def _json_strings(value: Any) -> Iterable[str]:
             yield from _json_strings(item)
 
 
+def _account_values(config_dir: Path) -> tuple[set[str], bool]:
+    """(values of the account rows kept on this computer, all of them were read). The settings folder has one map, every
+    other person and the copy of the older version have their own, and accounts taken off a list are in a JSON file."""
+    values: set[str] = set()
+    complete = True
+
+    def add(row: dict) -> None:
+        values.update(str(value).strip() for value in row.values() if value and len(str(value).strip()) >= 4)
+
+    maps = [config_dir / "ad_account_map.csv"]
+    try:
+        with os.scandir(config_dir / "people") as folders:
+            maps += [Path(folder.path) / "ad_account_map.csv" for folder in folders if folder.is_dir()]
+    except FileNotFoundError:
+        pass
+    except OSError:
+        complete = False
+    for path in maps:
+        try:
+            with path.open(newline="", encoding="utf-8-sig") as stream:
+                for row in csv.DictReader(stream):
+                    add(row)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            complete = False
+    try:
+        saved = json.loads((config_dir / "accounts_not_moved.json").read_text(encoding="utf-8"))
+        for entry in saved["entries"]:
+            add(entry["row"])
+    except FileNotFoundError:
+        pass
+    except Exception:
+        complete = False
+    return values, complete
+
+
 def local_values_to_redact(config_directory: str | Path) -> set[str]:
     """Read sensitive local sources only to build a denylist; never export them."""
     config_dir = Path(config_directory)
@@ -112,13 +149,7 @@ def local_values_to_redact(config_directory: str | Path) -> set[str]:
                     pass
     except Exception:
         token_vault = None
-    map_path = config_dir / "ad_account_map.csv"
-    try:
-        with map_path.open(newline="", encoding="utf-8-sig") as stream:
-            for row in csv.DictReader(stream):
-                values.update(str(value).strip() for value in row.values() if value and len(str(value).strip()) >= 4)
-    except Exception:
-        pass
+    values |= _account_values(config_dir)[0]
     for name in ("oauth_client.json", "token_accounts.json", "token_telemetry.json"):
         path = config_dir / name
         try:
@@ -364,9 +395,15 @@ def export_diagnostics(config_directory: str | Path, manifest_path: str | Path) 
     os.close(handle)
     temp = Path(temp_name)
     local_values = local_values_to_redact(config_dir)
+    # Without every account file the logs cannot be masked completely: they stay out, and the bundle says so.
+    account_values, maskable = _account_values(config_dir)
+    local_values |= account_values
     try:
         with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            summary_text = json.dumps(_sanitize_document(build_summary(config_dir, manifest_path), local_values), indent=2, sort_keys=True) + "\n"
+            summary = _sanitize_document(build_summary(config_dir, manifest_path), local_values)
+            if not maskable:
+                summary["logs_left_out"] = True
+            summary_text = json.dumps(summary, indent=2, sort_keys=True) + "\n"
             assert_sanitized(summary_text)
             archive.writestr("summary.json", summary_text)
             comparison_text = json.dumps(
@@ -375,7 +412,7 @@ def export_diagnostics(config_directory: str | Path, manifest_path: str | Path) 
             assert_sanitized(comparison_text)
             archive.writestr("source_vs_account.json", comparison_text)
             last_update = config_dir / "updates" / "last_update.json"
-            if last_update.is_file():
+            if maskable and last_update.is_file():
                 update_text = sanitize_text(_read_bounded(last_update, local_values=local_values), local_values)
                 assert_sanitized(update_text)
                 archive.writestr("updates/last_update.json", update_text)
@@ -384,14 +421,17 @@ def export_diagnostics(config_directory: str | Path, manifest_path: str | Path) 
                 (path for path in log_dir.glob("*.log") if path.is_file()),
                 key=lambda path: path.stat().st_mtime,
                 reverse=True,
-            )[:MAX_LOG_FILES]
+            )[:MAX_LOG_FILES] if maskable else []
             for index, path in enumerate(logs, start=1):
                 sanitized = sanitize_text(_read_bounded(path, local_values=local_values), local_values)
                 assert_sanitized(sanitized)
                 archive.writestr(f"logs/{index:02d}.txt", sanitized)
             archive.writestr(
                 "README.txt",
-                "Sanitized ACL diagnostics. Configuration, account mappings, OAuth files, and tokens are excluded. source_vs_account.json holds saved statistics versus saved account readings.\n",
+                "Sanitized ACL diagnostics. Configuration, account mappings, OAuth files, and tokens are excluded. source_vs_account.json holds saved statistics versus saved account readings.\n"
+                + ("" if maskable else "Logs were left out: a file with account names on this computer could not be "
+                   "read, so the names in the logs could not be hidden. Close the programs that use it and create the "
+                   "bundle again.\n"),
             )
         os.replace(temp, output)
     finally:

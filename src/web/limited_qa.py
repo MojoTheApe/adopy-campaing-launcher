@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import requests
 
 from config.paths import (_atomic_write, get_limited_qa_dev_requesters_path, get_limited_qa_prod_requesters_path,
-                          get_local_config_dir, machine_file_lock)
+                          get_local_config_dir, machine_file_lock, person_dir)
 from src.analysis_agent import account_names, country_names
 from src.keitaro import client as keitaro
 
@@ -756,7 +756,7 @@ class LimitedQaClient:
 
 
 def _history_path() -> Path:
-    return Path(get_local_config_dir()) / _HISTORY_NAME
+    return Path(person_dir(get_local_config_dir())) / _HISTORY_NAME
 
 
 #: ACL-3112 review N2: the history state (path, mtime, size) already reported as broken.

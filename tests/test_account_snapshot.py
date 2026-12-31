@@ -45,6 +45,9 @@ def local(tmp_path, monkeypatch):
     (d / "token.json").write_text('{"refresh_token":"test-google-grant"}', encoding="utf-8")
     monkeypatch.setattr(token_vault, "write_secret_text", lambda p, t: open(p, "w", encoding="utf-8").write(t))
     monkeypatch.setattr(token_vault, "read_secret_text", lambda p: open(p, encoding="utf-8").read())
+    from config import signed_in
+
+    signed_in.write_label(d, signed_in.person_id(EMAIL), [])
     return d
 
 
@@ -166,6 +169,9 @@ def test_workbook_alias_is_used_for_numbers(local):
 
 
 def test_team_lead_install_sends_its_own_assigned_accounts_the_same_way(local):
+    from config import signed_in
+
+    signed_in.write_label(local, signed_in.person_id(ua._email_of(LEAD_KEY)), [])
     synced(local, ["UA-L"])
     hub = Hub([acc("UA-L")])
     send(local, hub, [item("UA-L")], key=LEAD_KEY)
@@ -242,11 +248,14 @@ def test_another_user_signing_in_on_the_machine_starts_from_scratch(local):
     synced(local, ["UA-1"])
     hub = Hub([acc("UA-1")])
     send(local, hub, [item("UA-1")])
-    out = send(local, hub, [item("UA-1")], key=LEAD_KEY)
-    assert out["status"] == "other_workspace" and len(hub.posts) == 1
-    # A workspace already configured for this lead still has its own upload cache.
-    ua._write_key_record({"workspace_email": ua._email_of(LEAD_KEY)})
-    send(local, hub, [item("UA-1")], key=LEAD_KEY)
+    # ACL-3603: the lead has an own list and an own upload cache; the first person's list says nothing about it.
+    assert send(local, hub, [item("UA-1")], key=LEAD_KEY)["status"] == "unchanged" and len(hub.posts) == 1
+    from config import paths
+
+    ua._save_state(["UA-1"], "")
+    assert paths.person_dir() != str(local)
+    assert send(local, hub, [item("UA-1")], key=LEAD_KEY)["status"] == "sent" and len(hub.posts) == 2
+    send(local, hub, [item("UA-1")])
     assert len(hub.posts) == 2
 
 

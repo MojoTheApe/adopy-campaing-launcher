@@ -21,6 +21,32 @@ Resume maintenance with the same owner even if activation fails. Never clear
 another owner's operation to obtain an idle window. The command's existing CLI
 help supplies the selected repository and maintenance identity arguments.
 
+## Explicit conservative repack
+
+An already activated archive can be compacted without waiting for the hard
+live-state bound. In an owned, idle maintenance window with no pending delivery,
+preview `maintenance archive --recompact` using the actual owner/session/claim
+and report. This command alone may run with retained, explicitly stopped Worker
+implementation checkpoints (`kind: implementing`, resource `work`), without
+reviving them; all other busy blockers (including review/integration pauses)
+and pending delivery still refuse. The held gate prevents a paused task from
+resuming during compaction. The repack preview reports `recompact_idle` and
+`retained_worker_pauses`; general `maintenance show` and reservation `idle`
+remain false with any retained checkpoint. Ordinary
+activation and all policy/migration gates continue to reject pauses. This does not activate a new wire version and does not change task,
+review, delivery or acceptance semantics. All non-verified delivery task rows
+remain physically live, even if an earlier rotation archived them. Verified and
+terminal historical records and history prefixes can move into storage only.
+Inspect `live_bytes`, `archive_bytes`, `preserved`, `target_met` (50% of the live
+bound), and the exact `expected_archive` binding. The target is advisory: never
+remove obligations or evidence to reach it. Apply only the inspected preview
+with `--expected-archive` and `--apply`; any main or state SHA change requires a
+new preview. Repack rejects any logical-state difference and uses the existing
+atomic non-forced state/archive transaction; prior archive objects and activation
+metadata remain unchanged. After verification, resume the same maintenance
+claim and check the new active size. If insufficient headroom remains, stop and
+investigate a separate storage-format improvement instead of rewriting history.
+
 ## Repository rename or transfer — TT-282
 
 Readers given the project's declared previous names accept an envelope or archive
