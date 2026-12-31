@@ -96,6 +96,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
        заливка кнопки — `--accent` (primary) с текстом `--on-accent`;
        синий текст на карточке — `--accent-text` (link); кольцо фокуса —
        `--focus-ring`. */
+    /* Ширина ящика не наследуется: иначе каждый шаг протяжки пересчитывал бы стили всей страницы. Её получают
+       только те, кому она нужна, - см. setWidth ящика. */
+    @property --cbd-w { syntax: '<length>'; inherits: false; initial-value: 480px; }
     :root {
       --bg: var(--adopy-bg);
       --bg-elev: var(--adopy-surface);
@@ -519,7 +522,11 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     /* Почта — одной строкой; целиком она в title. */
     #work-identity { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .work-account:has(#work-identity:empty):has(#work-google[hidden]) { display: none; }
+    .work-account:has(#work-identity:empty):has(#work-google[hidden]):not(:has(#work-logout)) { display: none; }
+    .work-account:has(#work-logout) { flex-wrap: nowrap; }
+    .work-account:has(#work-logout) #work-identity { min-width: 0; }
+    #work-logout { margin: 0; flex: none; }
+    @media (pointer: coarse) { #work-logout button { min-height: 44px; } }
     .buyer-pick label { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
     .buyer-pick select {
       min-width: 0; max-width: 100%; flex: 0 1 auto;
@@ -2091,7 +2098,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
       --st-issue: var(--adopy-warning); --st-issue-bg: var(--adopy-warning-bg);
       --st-dead: var(--adopy-danger); --st-dead-bg: var(--adopy-danger-bg);
       --st-new: var(--adopy-selected-text); --st-new-bg: var(--adopy-selected-bg);
-      --st-unknown: var(--adopy-text-muted); --st-unknown-bg: var(--adopy-neutral-bg); padding: 0 0.85rem 0.85rem; }
+      --st-unknown: var(--adopy-text-muted); --st-unknown-bg: var(--adopy-neutral-bg); padding: 0 0 0.85rem; }
     .aov [hidden] { display: none !important; }
     .aov-view { display: inline-flex; border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); overflow: hidden; height: 36px; flex: none; }
     .aov-vbtn { display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 0; background: var(--adopy-surface); color: var(--adopy-text-muted);
@@ -2110,9 +2117,12 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: var(--adopy-border-strong); }
     .aov-sw.active { background: var(--st-active); } .aov-sw.issue { background: var(--st-issue); } .aov-sw.dead { background: var(--st-dead); } .aov-sw.new { background: var(--st-new); }
     .aov-gl { display: none; }
+    .aov-fold { display: inline-flex; gap: 4px; }
+    .aov[data-view="compact"] .aov-fold { display: none; }
     .aov-fnote, .aov-live { font-size: var(--adopy-text-sm); color: var(--adopy-text-muted); }
     .aov-live { margin: -6px 0 8px; min-height: 0; }
-    .aov-block { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 16px; overflow: hidden; }
+    .aov-block { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 16px; overflow: hidden;
+      contain: layout paint; }   /* как .ct-scroll: движение ящика не перерисовывает таблицу */
     .aov-bh { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 14px; background: var(--adopy-surface-subtle); border-bottom: 1px solid var(--adopy-border); }
     .aov-bh > b { font-size: var(--adopy-text-section); }
     .aov-sp { flex: 1; }
@@ -2130,7 +2140,58 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-table th, .aov-table td { padding: 7px 12px; border-bottom: 1px solid var(--adopy-border); text-align: left; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .aov-table th { font-size: var(--adopy-text-sm); font-weight: 600; color: var(--adopy-text-muted); background: var(--adopy-surface); }
     .aov-table th.num, .aov-table td.num { text-align: right; font-variant-numeric: tabular-nums lining-nums; }
-    .aov-table col.c1 { width: 136px; } .aov-table col.c3 { width: 80px; } .aov-table col.c4 { width: 64px; } .aov-table col.c6 { width: 60px; } .aov-table col.c7 { width: 230px; } .aov-table col.c8 { width: 100px; }
+    /* ACL-3554: страны — одна таблица с колонками «Company traffic» сверху (ширины в _home_accounts.html). */
+    .aov-sheet { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); overflow-x: auto; margin-bottom: 16px; }
+    .aov-sheet > section, .aov-sheet > .aov-colhead { min-width: 1040px; }
+    .aov-expanded .aov-sheet .aov-block { margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+    .aov-expanded .aov-sheet .aov-block + .aov-block { border-top: 1px solid var(--adopy-border-strong); }
+    .aov-expanded .aov-sheet .aov-virtual { box-shadow: inset 4px 0 var(--adopy-danger); }
+    .aov-sheet section .aov-table { min-width: 0; }
+    .aov-sheet table.aov-table { margin: 0; }
+    #amap-slot .amap-head, #amap-slot .amap-search-row { padding-left: 0; padding-right: 0; }
+    .aov-sheet .aov-table th, .aov-sheet .aov-table td { padding-left: 10px; padding-right: 10px; }
+    .aov-sheet .aov-block .aov-table thead tr, .aov-sheet .aov-block .aov-table thead th { height: 0; min-height: 0; padding-top: 0; padding-bottom: 0; border: 0; line-height: 0; font-size: 0; }
+    .aov-sheet .aov-colhead th { border-top: 0; font-weight: 400; background: var(--adopy-surface-subtle); }
+    .aov-sheet .aov-table td.aov-x-cell { white-space: normal; overflow: visible; }
+    .aov-table tr.ct-launch td.ct-res { color: var(--k); }
+    .aov-table tr.ct-launch td:first-child { padding-left: 34px; font-weight: 600; }
+    .aov-table .ct-toggle { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+    .ct-goal { color: var(--adopy-text-muted); font-size: var(--adopy-text-sm); }
+    .aov td.acc .amap-caret { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); font-size: 0; border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 0 6px; }
+    .aov td.acc .amap-caret::after { content: 'Ads'; font-size: var(--adopy-text-xs, 11px); }
+    .aov td.acc .amap-caret-off { display: none; }
+    .aov-sheet section .aov-table td { vertical-align: middle; padding-top: 6px; padding-bottom: 6px; }
+    .aov-sheet section .aov-table td.acc { position: relative; }
+    .aov-sheet section .aov-table td.acc .aov-accrow { display: flex; align-items: center; width: calc(100% - 52px); }
+    .aov-sheet section .aov-table tr.ct-launch td:first-child { font-weight: 600; }
+    .aov-sheet section .aov-table td.acc :is(.amap-caret, .aov-acc, .ct-toggle, .aov-nm) { min-height: 0; margin-top: 0; margin-bottom: 0; }
+    .aov-sheet section .aov-table td.acc .amap-caret { height: 24px; }
+    .aov-sheet section .aov-table td.acc .ct-toggle { padding: 2px 0; line-height: 20px; }
+    /* One line across an account row: every cell starts at the top and its first line has the same centre (19px);
+       the ad account id hangs under the name without pushing the rest down. */
+    .aov-sheet section .aov-table tr.aov-row > td { vertical-align: top; line-height: 20px; padding-top: 9px; padding-bottom: 7px; }
+    .aov-sheet section .aov-table tr.aov-row > td.acc { padding-top: 7px; }
+    .aov-sheet section .aov-table tr.aov-row > td:has(> .aov-st) { padding-top: 8px; }
+    .aov-sheet section .aov-table tr.aov-row > td.aov-note { padding-top: 6px; }
+    .aov-sheet section .aov-table tr.aov-row > td.aov-x-cell { padding-top: 7px; }
+    .aov-sheet section .aov-table tr.aov-row td.acc .aov-accrow { align-items: flex-start; }
+    .aov-sheet section .aov-table tr.aov-row td.acc .amap-caret { top: 7px; transform: none; }
+    .aov-sheet section .aov-table tr.aov-row td.acc .aov-acc { gap: 0; }
+    .aov-sheet section .aov-table tr.aov-row td.acc .aov-act { line-height: 14px; margin: 0; }
+    .aov-sheet section .aov-table tr.aov-row > td { padding-bottom: 5px; }
+    .aov-sheet .aov-block > .amap-campaigns, .aov-sheet .aov-block > .amap-campaigns :is(.hc-mount, .hc-mount > *) { margin-top: 0; margin-bottom: 0; }
+    #amap-slot .amap-head { margin-top: 28px; align-items: center; }
+    @media (min-width: 901px) {
+      #amap-slot .amap-head > .amap-add { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
+      #amap-slot .amap-head > .amap-add > input { min-width: 10rem; }
+      #amap-slot .amap-head > .amap-add > select { flex: 0 1 14rem; }
+      #amap-slot .amap-head > .amap-add > button { flex: none; white-space: nowrap; }
+    }
+    .aov-sheet section .aov-table td.acc .aov-acc { flex: 1 1 0; }
+    .aov-sheet .aov-table td.ct-result, .aov-sheet .aov-colhead th { white-space: normal; }
+    .aov-sheet .aov-open-wrap { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+    .aov-sheet .aov-open-wrap .aov-open-msg:empty { display: none; }
+    .aov-sheet .aov-open-wrap .aov-open-msg { flex: 1 0 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: right; }
     .aov-row.s-issue td { background: var(--adopy-warning-bg); } .aov-row.s-dead td { background: var(--adopy-danger-bg); }
     .aov-row.s-dead td.acc { text-decoration: line-through; text-decoration-thickness: 1px; }
     .aov-row.s-new td.acc, .aov-row.s-unknown td.acc { color: var(--adopy-text-muted); }
@@ -2185,7 +2246,6 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .aov-pop h4 { margin: 6px 0 2px; font-size: var(--adopy-text-body); word-break: break-all; } .aov-pop .sub { color: var(--adopy-text-muted); font-size: var(--adopy-text-sm); }
     .aov-pop dl { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px 8px; margin: 10px 0; } .aov-pop dt { font-size: var(--adopy-text-xs); color: var(--adopy-text-muted); }
     .aov-pop dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; } .aov-pop .why { margin: 6px 0 10px; }
-    @media (max-width: 1099px) { .aov-table col.c7 { width: 170px; } }
     /* Колонки CPA / Campaigns / Note и дерево кампаний в таблице страны (ACL-2384). Дерево берёт те же классы, что в Manage. */
     .aov-btn.danger { color: var(--adopy-danger-text, var(--adopy-danger, #b42318)); border-color: currentColor; }
     .aov-table col.c10 { width: 15%; }
@@ -2218,7 +2278,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     /* На Home аккаунты не опрашиваются: кнопки чтения и открытия профиля дерева живут только в Manage. */
     .aov .hc-rc:not([data-hold]), .aov .hc-ro, .aov .amap-pstate { display: none !important; }  /* ACL-2652: Retry stays for a profile with a hold */
     @media (max-width: 699px) {
-      .aov { padding: 0 var(--adopy-space-3) var(--adopy-space-3); }
+      .aov { padding: 0 0 var(--adopy-space-3); }
       .aov-view { width: 100%; height: var(--adopy-touch-target); } .aov-vbtn { flex: 1; justify-content: center; }
       .aov-crow { grid-template-columns: 1fr; } .aov-tile { width: calc(50% - 3px); }
       .aov[data-view="compact"] .aov-fbar { grid-template-columns: repeat(2, 1fr); }
@@ -3142,6 +3202,10 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .cbd-root[data-open="1"] { right: 0; }
     body:not([data-drive="upload"]) .drive-open, body:not([data-drive="offline"]) .drive-offline { display:none; }
     .drive-open { color:var(--accent); background:none; cursor:pointer; border:none; }
+    /* ACL-3521: личный Google Drive — рядом с полем файла, а не внизу его списка */
+    .my-drive-line { grid-column:-2 / -1; font-size:var(--adopy-text-sm); color:var(--muted); }
+    body:not([data-my-drive="connect"]) .my-drive-connect, body:not([data-my-drive="on"]) .my-drive-on { display:none; }
+    .my-drive-on button { color:var(--muted); background:none; border:none; padding:0 0 0 6px; cursor:pointer; text-decoration:underline; font:inherit; }
     .drive-dialog { width:min(390px,80vw); padding:22px; border:none; border-radius:14px; }
     .drive-dialog::backdrop { background:#10182770; }
     .drive-dialog label { display:block; margin-top:14px; }
@@ -4663,6 +4727,9 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     <div class="work-account">
       <span id="work-identity" role="status"></span>
       <button id="work-google" type="button" class="head-btn quiet" hidden>Google account</button>
+      {%- if web_storage_ns is defined and web_storage_ns() %}
+      <form id="work-logout" method="post" action="/web-logout"><button type="submit" class="head-btn">Log out</button></form>
+      {%- endif %}
     </div>
     <label for="buyer-select">Workspace buyer</label>
     <select id="buyer-select" title="Select the buyer for the working account view">
@@ -4736,10 +4803,13 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     (с точным временем) и становится ошибкой после него. Данные — из
     /multilogin-token-expiry: срок читается из самого токена без сети, сам
     токен на страницу не попадает. «Sign in again» открывает обычное подключение
-    Multilogin на странице Accounts. -#}
+    Multilogin на странице Accounts.
+    ACL-3600: в Web кнопка есть у всех; не-админу сервер даёт только продлить вход
+    в то же пространство. Результат входа — рядом с кнопкой. -#}
 <div id="mlx-expiry-banner" class="mlx-expiry" role="status" aria-live="polite" hidden>
   <span id="mlx-expiry-text"></span>
-  {% if wr_admin %}<button type="button" class="head-btn" id="mlx-expiry-signin" onclick="aclMlxSignInAgain()">Sign in again</button>{% endif %}
+  <button type="button" class="head-btn" id="mlx-expiry-signin" onclick="aclMlxSignInAgain()">Sign in again</button>
+  <span id="mlx-expiry-result"></span>
 </div>
 {#- ACL-2645: what ACL repaired (or deferred) about the two Multilogin slots —
     page-wide, not only inside the account-connect blocks. Text only. -#}
@@ -5468,11 +5538,11 @@ function dashRefreshUpdateCheck() {
 </div>
 
 <div id="view-home" class="view-panel active">
-  {# ── Goals: одна полоса вместо решётки на пол-экрана ────────────────────
-     Кнопка на страну, под ней прогресс. Клик открывает Edit / Delete. #}
+  {#- ACL-3554: Company traffic на месте My Goals (и без «You vs Others»). Редактор целей прежний: в Web — общий
+      список Hub, в Desktop — чипы на страну; оба открываются кнопкой Edit goals. #}
+  {% set ct_goals %}
   {% if web_storage_ns is defined and web_storage_ns() %}
-  {#- Без аккаунтов на Home одно сообщение (ACL-3526), цели появятся вместе с первым аккаунтом. -#}
-  {% if not accounts_none %}{% include "_shared_goals.html" %}{% endif %}
+  {% include "_shared_goals.html" %}
   {% else %}
   <div class="gstrip">
     <div class="gstrip-total">
@@ -5494,27 +5564,8 @@ function dashRefreshUpdateCheck() {
     <button type="button" class="gchip gchip-add" onclick="goalEdit(null)">+ country</button>
   </div>
   {% endif %}
-  {#- ACL-1827: «Вы / Другие» по всем странам, над картой аккаунтов. Числа
-      приходят готовыми из app.py (`home_kpis`, формулы те же, что у Workbench
-      страны: взвешенные, пиры без выбранного байера, мало данных — подпись).
-      Данных нет — полосы нет, а не нули. -#}
-  {% if home_kpis %}
-  {% set home_period = compare.home_tiles(report) if compare else {} %}
-  <section class="hk-row{% if report.source_info and not report.source_info.currency_code %} hk-unit-unknown{% endif %}" id="home-kpis" aria-label="Your results compared with other buyers, all countries">
-    <div class="hk-head"><h2 class="hk-title">You vs Others</h2>
-      <span class="hk-sub">All countries · selected period · others exclude {{ report.my_cm or 'the selected buyer' }}</span></div>
-    <div class="hk-grid">
-      {% for t in home_kpis %}
-      <div class="hk-tile" data-kpi="{{ t.key }}">
-        <div class="hk-label"><span>{{ t.label }}</span><span class="hk-chip">You</span></div>
-        <div class="hk-you">{{ t.you }}{% if compare %}{{ mx.cmp_cell(home_period[t.key].you) }}{% endif %}{% if t.you_note %}<small>{{ t.you_note }}</small>{% endif %}</div>
-        <div class="hk-others"><span>Others{% if t.others_note %} <small>{{ t.others_note }}</small>{% endif %}</span><b>{{ t.others }}{% if compare %}{{ mx.cmp_cell(home_period[t.key].others) }}{% endif %}</b></div>
-        {% if t.caption %}<div class="hk-cap{% if t.cls %} {{ t.cls }}{% endif %}">{{ t.caption }}</div>{% endif %}
-      </div>
-      {% endfor %}
-    </div>
-  </section>
-  {% endif %}
+  {% endset %}
+  {% include "_company_traffic.html" %}
   {# Countries overview слился в карту аккаунтов (ACL-356, решение владельца
      10.09): две таблицы с одинаковыми колонками читались как дубль. Книжные
      тоталы страны теперь стоят в свёрнутой строке карты, а страна с деньгами
@@ -6544,7 +6595,9 @@ window.ACL_BUILDER_BUYER = {{ (builder_buyer|default({}))|tojson }};
 window.ACL_BSFX = window.ACL_BUILDER_BUYER.suffix || '';
 window.cbSrv = (function () {
   var BUYER = (window.ACL_BUILDER_BUYER || {}).name || '';
-  var URL = '/api/builder-state' + (BUYER ? '?buyer=' + encodeURIComponent(BUYER) : '');
+  /* ACL-3603: чья страница. Вошёл другой человек — сервер не примет от неё черновики и не отдаст ей чужие. */
+  var PERSON = (window.ACL_BUILDER_BUYER || {}).person || '';
+  var URL = '/api/builder-state' + (BUYER || PERSON ? '?' + new URLSearchParams(Object.assign(BUYER ? { buyer: BUYER } : {}, PERSON ? { person: PERSON } : {})) : '');
   var SYNC_KEY = 'acl.builder.sync' + (window.ACL_BSFX || '');
   var DEBOUNCE_MS = 800;
   var RETRY_MS = 3000, RETRY_MAX_MS = 60000, retries = 0;   // ACL-3526: сервер ответил 503 — повторяем сами, всё реже
@@ -6586,7 +6639,7 @@ window.cbSrv = (function () {
     var reg = regs[name];
     var at = stamp(name);
     var generation = generations[name] || 0;
-    var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
+    var body = JSON.stringify(Object.assign(BUYER ? { buyer: BUYER } : {}, PERSON ? { person: PERSON } : {}, { name: name, saved_at: at, base: meta.base[name] || null, data: reg.snapshot() }));
     var request = { controller: new AbortController() };
     inFlight[name] = request;
     dirty[name] = false;
@@ -6743,6 +6796,13 @@ window.cbSrv = (function () {
       });
     },
     ready: function () { return ready; },
+    /* ACL-3431: Log out waits for the documents the server has not confirmed yet. */
+    settle: function () {
+      if (window.cbKeep) window.cbKeep.flushPendingSave();
+      var self = this;
+      return Promise.all(Object.keys(regs).filter(function (n) { return dirty[n] || inFlight[n] || timers[n]; })
+        .map(function (n) { return self.commit(n); }));
+    },
     commit: function (name) {
       if (!ready || !regs[name]) return Promise.reject(new Error('Wait for the draft server connection, then try again.'));
       if (committing[name]) return committing[name];
@@ -6890,11 +6950,18 @@ window.cbDrawer = (function () {
   }
 
   function pressed(btn, on) { if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+  function mark(name, value) { if (root.getAttribute(name) !== value) root.setAttribute(name, value); }
+  /* Каждое правило с --cbd-w - про один из этих элементов; новому правилу нужен его элемент здесь. */
+  function setWidth(value) {
+    document.querySelectorAll('html, body, #cbd-root, #cbd-root > .cbd-panel, .head-top, #ct-root').forEach(function (el) {
+      if (el.style.getPropertyValue('--cbd-w') !== value) el.style.setProperty('--cbd-w', value);
+    });
+  }
   function applySize() {
     var w = width(), wide = w >= WIDE_AT;
-    document.documentElement.style.setProperty('--cbd-w', w + 'px');
-    root.setAttribute('data-expanded', wide ? '1' : '0');
-    root.setAttribute('data-cover', viewport() - w - HANDLE_W <= EDGE ? '1' : '0');
+    setWidth(w + 'px');
+    mark('data-expanded', wide ? '1' : '0');
+    mark('data-cover', viewport() - w - HANDLE_W <= EDGE ? '1' : '0');
     document.body.classList.toggle('cbd-expanded', wide);
     document.body.classList.toggle('cbd-overlay', w > NORMAL_W && viewport() - w - HANDLE_W < MIN_PAGE);
     syncHeaderTop();
@@ -7660,7 +7727,7 @@ window.cbKeep = (function () {
         return { key: ref.key, id: ref.id, revision: life ? life.revision : 0 };
       });
       return fetch('/api/builder-lifecycle', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', campaigns: campaigns, state: target }) });
+        body: JSON.stringify({ buyer: (window.ACL_BUILDER_BUYER || {}).name || '', person: (window.ACL_BUILDER_BUYER || {}).person || '', campaigns: campaigns, state: target }) });
     }).then(function (r) { return r.json(); }).then(function (j) {
       if (!j || !j.ok || !j.doc) throw new Error((j && j.error) || 'Could not change archive state. Try again.');
       window.cbSrv.apply('keep', j.doc);
@@ -8149,6 +8216,7 @@ window.cbKeep = (function () {
     writeSlot: writeSlot,
     withViewChange: withViewChange,
     reference: reference,
+    stateOf: function (ref) { return !recordOf(ref) ? null : isArchived(ref.key, ref.id) ? 'archived' : 'active'; },
     resolve: function (ref) {
       if (!ref) return null;
       var form = forms().find(function (f) { return stamp(f) === ref.key; });
@@ -11537,9 +11605,25 @@ window.cbTree = (function () {
   }
 
   var archivePending = false;
-  function archiveMessage(text) {
+  /* ACL-3613: the message is state, not DOM text: a repaint replaces the foot. It is kept
+     with the buyer, the campaigns of the attempt and the state it implies for them
+     ('active' or 'archived'), and dropped once that is no longer so. */
+  var archiveNote = null;
+  function archiveMessage(text, refs, state) {
+    var left = refs.filter(function (ref) { return window.cbKeep.stateOf(ref); });   // removed meanwhile
+    archiveNote = left.length ? { text: text, refs: left, state: state, buyer: (window.ACL_BUILDER_BUYER || {}).name || '' } : null;
+    showArchiveMessage();
+  }
+  function showArchiveMessage() {
     var el = foot.querySelector('.cbd-archive-message');
-    if (el) el.textContent = text;
+    if (!el) return;
+    if (archiveNote) {
+      var holds = archiveNote.buyer === ((window.ACL_BUILDER_BUYER || {}).name || '')
+        && archiveNote.refs.every(function (ref) { return window.cbKeep.stateOf(ref) === archiveNote.state; });
+      if (!holds) archiveNote = null;
+    }
+    var text = archiveNote ? archiveNote.text : '';
+    if (el.textContent !== text) el.textContent = text;
   }
   function paintFoot() {
     if (footBusy()) { footPending = true; refreshTicks(); return; }
@@ -11631,6 +11715,7 @@ window.cbTree = (function () {
     /* Аккаунт только что подключили: он выбран внутри «+ Add», поэтому выбор открыт. */
     if (landedMsg || (afterConnect && afterConnect.account)) footAdd = true;
     showFootAdd();
+    showArchiveMessage();
     var landed = landedMsg && foot.querySelector('.cbd-new-msg');
     if (landed && !landed.textContent) { landed.className = 'cbd-new-msg'; landed.textContent = landedMsg; }
     if (window.CB_QUEUE && window.CB_QUEUE.progress) showQueue(window.CB_QUEUE.progress);
@@ -12934,11 +13019,13 @@ window.cbTree = (function () {
       if (!refs.length || archivePending) return;
       archivePending = true;
       hit.disabled = true;
-      archiveMessage('Saving…');
-      window.cbKeep.transition(refs, act === 'archive-selected' ? 'archived' : 'active')
-        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.'); },
-          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.'); })
-        .finally(function () { archivePending = false; hit.disabled = false; });
+      var before = act === 'archive-selected' ? 'active' : 'archived';
+      var after = act === 'archive-selected' ? 'archived' : 'active';
+      archiveMessage('Saving…', refs, before);
+      window.cbKeep.transition(refs, after)
+        .then(function () { archiveMessage(act === 'archive-selected' ? 'Archived. You can restore it here.' : 'Restored to the working set.', refs, after); },
+          function (err) { archiveMessage(err.message || 'Could not change archive state. Try again.', refs, before); })
+        .finally(function () { archivePending = false; hit.disabled = false; refreshTicks(); });
     } else if (act === 'remove-selected') {
       removeSelected();
     } else if (act === 'hidden-show') {
@@ -14648,6 +14735,8 @@ window.cbBuild = (function () {
       apply: function (doc) {
         var added = adopt(doc.data);
         try { localStorage.setItem(KEY, JSON.stringify(snapshot())); } catch (e) { /* не помним */ }
+        /* ACL-3638: ответ может обогнать разбор страницы (cbFormKey ещё нет) — тогда их возьмёт start(). */
+        if (document.readyState === 'loading') return;
         added.forEach(function (id) {
           repaint(jobs[id], true);
           if (!jobs[id].lost) poll(id);
@@ -15577,7 +15666,7 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
   function root() { return document.getElementById('aov'); }
   function narrow() { return window.matchMedia && window.matchMedia('(max-width: 699px)').matches; }
   function chosenView() { var v = lsGet(VIEW_KEY); return v === 'expanded' || v === 'compact' ? v : ''; }
-  function effectiveView() { return chosenView() || (narrow() ? 'compact' : 'expanded'); }
+  function effectiveView() { return chosenView() || 'expanded'; }
   function matches(el, attr) {
     if (st.filter !== 'all' && el.getAttribute('data-state') !== st.filter) return false;
     var hay = el.getAttribute(attr) || '';
@@ -15647,6 +15736,7 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
     /* ACL-3252: buyer groups open while a search or filter matches inside them (buyer_groups.js). */
     if (window.aclBuyerGroups) window.aclBuyerGroups.afterApply(st);
     mountTrees();
+    document.dispatchEvent(new CustomEvent('acl:aov-applied'));    // ACL-3554: запуски прячутся вместе с аккаунтом
     return { rows: rowsShown, countries: countriesShown };
   }
 
@@ -15780,10 +15870,6 @@ document.addEventListener('acl:viewchange', function () { setTimeout(function ()
   function again() { setTimeout(function () { if (st.popFor && !document.body.contains(st.popFor)) st.popFor = null; apply(); }, 0); }
   document.addEventListener('htmx:afterSwap', again);
   document.addEventListener('acl:viewchange', again);
-  if (window.matchMedia) {
-    var mq = window.matchMedia('(max-width: 699px)');
-    if (mq.addEventListener) mq.addEventListener('change', function () { if (!chosenView()) apply(); });
-  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
 })();
 </script>
@@ -18185,12 +18271,18 @@ async function amapUnlink(account, kind, value, anchor, onOk) {
   }
 }
 
+/* ACL-3592: причина отказа из ответа: свои ответы несут `error`, отказ по правам — `detail`. */
+function aclRefusal(data, fallback) {
+  return (data && (data.error || (typeof data.detail === 'string' && data.detail))) || fallback;
+}
+
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL на этой машине. */
 async function amapRemoveFromAcl(account, anchor) {
   /* ACL-3526: в Web назначение остаётся за человеком — это не «этот компьютер». */
   if (!await aclConfirm(typeof window !== 'undefined' && window.ACL_WEB ? 'Remove ' + account + ' from ACL?\n\n'
     + 'This takes it out of every country and disconnects it. It also leaves your countries and the Accounts list in Desktop ACL.\n\n'
     + 'It stays assigned and moves to Available accounts; Save on Accounts connects it again. '
+    + 'An account that is not assigned to you only leaves your countries and lists. '
     + 'Its history, its campaigns in Meta and its Multilogin profile stay as they are.'
     : 'Remove ' + account + ' from ACL on this computer?\n\n'
     + 'This deletes its row in this computer\'s account map (the Multilogin profile link and '
@@ -18206,7 +18298,7 @@ async function amapRemoveFromAcl(account, anchor) {
     body: JSON.stringify({ account_name: account, also_unlink: true })
     });
     var d = null; try { d = await r.json(); } catch (e) {}
-    if (!d || !d.ok) { aclInlineError(anchor, (d && d.error) || 'Could not remove the account'); return; }
+    if (!d || !d.ok) { aclInlineError(anchor, aclRefusal(d, 'Could not remove the account')); return; }
     location.reload();
   } catch (e) { aclInlineError(anchor, String(e && e.message || e)); }
   finally {
@@ -18679,6 +18771,7 @@ async function amapOpenFoundProfile(box, p, inst, btn, row) {
   if ((box.querySelector('.amap-inst').value || 'A') !== inst) return false;
   msg.textContent = (d && (d.message || d.error)) || '';
   msg.className = 'amap-msg' + (d && d.ok ? '' : ' bad');
+  if (d && d.sign_in_required) return null;    /* ACL-3603: без входа подключать некуда */
   if (!d || !d.ok) return false;
   delete p._details;
   try {
@@ -18708,6 +18801,7 @@ async function amapOpenAndConnect(box, p, inst, btn, row) {
   };
   try {
     var opened = await amapOpenFoundProfile(box, p, inst, btn, row);
+    if (opened === null) return;
     if ((box.querySelector('.amap-inst').value || 'A') !== inst) return;
     await amapConnect(box, p, inst, btn, opened);
   } finally {
@@ -18768,7 +18862,8 @@ function amapMlPaint(block) {
   if (alive && state.email) line.appendChild(document.createTextNode(' · ' + state.email));
   if (alive && state.workspace) line.appendChild(document.createTextNode(' · workspace ' + state.workspace));
   if (alive && state.expires_at) line.appendChild(document.createTextNode(' · until ' + state.expires_at));
-  ml.querySelector('.amap-ml-open').hidden = !state || alive;
+  var open = ml.querySelector('.amap-ml-open');  /* ACL-3600: a Web non-admin's block has no buttons */
+  if (open) open.hidden = !state || alive;
   /* Выйти можно из любого слота, где что-то сохранено, — и из просроченного. */
   var out = ml.querySelector('.amap-ml-logout');
   if (out) out.hidden = !(state && state.has_token);
@@ -18789,6 +18884,8 @@ function amapMlRefresh(inst, force) {
         AMAP_ML_STATE[inst] = j || {};
         delete AMAP_ML_PENDING[inst];
         amapMlPaintAll();
+        /* ACL-3600: Multilogin refused a token that has not expired — the server now says so to the banner. */
+        if (window.ACL_WEB && j && j.reason === 'expired' && typeof aclMlxExpiryRefresh === 'function') aclMlxExpiryRefresh();
       }
       return j;
     });
@@ -18829,7 +18926,12 @@ async function amapMlSubmit(btn, paste) {
   /* ACL-1441: выбор рабочего пространства из пикера — тем же запросом. */
   var picker = form.querySelector('.amap-ml-ws');
   if (!paste && picker) data.workspace_id = picker.querySelector('select').value;
-  var keepPass = false;
+  var keepPass = false, fromBanner = !!block.dataset.mlRenew;
+  /* ACL-3600: the result of a sign-in started from the banner is also shown next to its button. */
+  var tell = function (text, bad) {
+    amapMlSay(block, text, bad);
+    if (fromBanner) aclMlxResult(text);
+  };
   if (paste ? !data.token : !data.email || !data.password) {
     amapMlSay(block, paste ? 'Paste the token first' : 'Email and password, please', true); return;
   }
@@ -18872,7 +18974,7 @@ async function amapMlSubmit(btn, paste) {
       var hits = b.querySelector('.amap-hits');
       if (hits) { hits.replaceChildren(); hits.hidden = true; }
     });
-    token.value = '';
+    if (token) token.value = '';
     amapMlSay(block, 'Token saved; checking connection…');
     /* ACL-2185: токен обновлён — форма, открытая кнопкой «Sign in again»,
        больше не нужна (её уберёт перерисовка), плашка о сроке перечитывается. */
@@ -18880,9 +18982,9 @@ async function amapMlSubmit(btn, paste) {
     var state = await amapMlRefresh(inst, true);
     amapMlNoteClearIfConnected();
     aclMlxExpiryRefresh();
-    amapMlSay(block, state && state.alive ? 'Connected' + (j.workspace ? ' to workspace ' + j.workspace : '') + '. Reload to search profiles.' :
+    tell(state && state.alive ? 'Connected' + (j.workspace ? ' to workspace ' + j.workspace : '') + '. Reload to search profiles.' :
       'Token saved, but connection could not be verified. Check Multilogin and try again.', !(state && state.alive));
-  } catch (e) { amapMlSay(block, String(e.message || e), true); }
+  } catch (e) { tell(String(e.message || e), true); aclMlxExpiryRefresh(); }
   finally {
     if (!keepPass) pass.value = '';
     delete form.dataset.busy;
@@ -18923,7 +19025,8 @@ function amapMlSaveToken(btn) { return amapMlSubmit(btn, true); }
    /multilogin-token-expiry (офлайн-разбор exp, токена в ответе нет). Между
    запросами состояние пересчитывается по часам браузера, чтобы плашка
    включилась ровно за час до срока без лишних обращений к серверу. */
-var ACL_MLX_EXPIRY = {slots: [], warn: 3600, timer: 0};
+var ACL_MLX_EXPIRY = {slots: [], warn: 3600, timer: 0, result: ''};
+function aclMlxResult(text) { ACL_MLX_EXPIRY.result = text; aclMlxExpiryPaint(); }
 function aclMlxPad(n) { return ('0' + n).slice(-2); }
 function aclMlxWhen(epoch) {
   var d = new Date(epoch * 1000);
@@ -18934,11 +19037,12 @@ function aclMlxExpiryModel(slots, warn, nowEpoch) {
   /* Самый срочный слот: истёкший важнее скоро истекающего. */
   var worst = null;
   (slots || []).forEach(function (s) {
-    if (typeof s.expires_epoch !== 'number') return;
+    var refused = s.state === 'refused';
+    if (typeof s.expires_epoch !== 'number' && !refused) return;
     var left = s.expires_epoch - nowEpoch;
-    var state = left <= 0 ? 'expired' : left <= warn ? 'warning' : 'ok';
+    var state = typeof s.expires_epoch === 'number' && left <= 0 ? 'expired' : refused ? 'refused' : left <= warn ? 'warning' : 'ok';
     if (state === 'ok') return;
-    var rank = state === 'expired' ? 0 : 1;
+    var rank = state === 'warning' ? 1 : 0;
     if (!worst || rank < worst.rank || (rank === worst.rank && s.expires_epoch < worst.epoch)) {
       worst = {rank: rank, state: state, epoch: s.expires_epoch, instance: s.instance, left: left};
     }
@@ -18949,15 +19053,18 @@ function aclMlxExpiryPaint() {
   var box = document.getElementById('mlx-expiry-banner'), text = document.getElementById('mlx-expiry-text');
   if (!box || !text) return;
   var m = aclMlxExpiryModel(ACL_MLX_EXPIRY.slots, ACL_MLX_EXPIRY.warn, Date.now() / 1000);
-  if (!m) { box.hidden = true; box.classList.remove('mlx-expired'); return; }
+  var result = document.getElementById('mlx-expiry-result'), button = document.getElementById('mlx-expiry-signin');
+  if (result) result.textContent = ACL_MLX_EXPIRY.result;
+  if (button) button.hidden = !m;
+  if (!m) { text.textContent = ''; box.hidden = !ACL_MLX_EXPIRY.result; box.classList.remove('mlx-expired'); return; }
   var label = (window.ACL_MLX_LABELS && window.ACL_MLX_LABELS[m.instance]) || m.instance;
   var when = aclMlxWhen(m.epoch);
-  /* ACL-3526: в Web подключение меняет только админ, у остальных кнопки входа нет. */
-  var own = !!document.getElementById('mlx-expiry-signin') || !window.ACL_WEB;
-  box.classList.toggle('mlx-expired', m.state === 'expired');
+  box.classList.toggle('mlx-expired', m.state !== 'warning');
   text.textContent = m.state === 'expired'
-    ? 'Multilogin token expired at ' + when + ' (' + label + '). ' + (own ? 'Profiles cannot start until you sign in again.' : 'Profiles cannot start until an admin signs in again.')
-    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. ' + (own ? 'Sign in again to renew it.' : 'An admin signs in again to renew it.');
+    ? 'Multilogin token expired at ' + when + ' (' + label + '). Profiles cannot start until you sign in again.'
+    : m.state === 'refused'
+    ? 'Multilogin no longer accepts the saved sign-in (' + label + '). Profiles cannot start until you sign in again.'
+    : 'Multilogin token (' + label + ') expires at ' + when + ' — in ' + Math.max(1, Math.ceil(m.left / 60)) + ' min. Sign in again to renew it.';
   box.hidden = false;
 }
 function aclMlxExpiryRefresh() {
@@ -18972,7 +19079,11 @@ function aclMlxExpiryRefresh() {
     .catch(function () { aclMlxExpiryPaint(); });
 }
 function aclMlxExpiryBoot() {
-  aclMlxExpiryRefresh();
+  aclMlxExpiryRefresh().then(function () {
+    /* ACL-3600: in Web the sign-in is shared; ask once whether Multilogin still accepts it. */
+    if (!window.ACL_WEB) return;
+    ACL_MLX_EXPIRY.slots.forEach(function (s) { if (s.state === 'ok') amapMlRefresh(s.instance, false); });
+  });
   if (!ACL_MLX_EXPIRY.timer) ACL_MLX_EXPIRY.timer = setInterval(aclMlxExpiryRefresh, 60000);
 }
 /* «Sign in again» — то же подключение, что и «Connect Multilogin» на странице
@@ -18988,9 +19099,19 @@ function aclMlxSignInAgain() {
     sel.value = worst.instance;
     amapMlRefresh(worst.instance, false);
   }
+  /* ACL-3600: a Web non-admin has no Multilogin line on the page until they renew from here. */
+  if (!block.querySelector('.amap-ml')) {
+    var box = document.createElement('div'), line = document.createElement('span');
+    box.className = 'amap-ml';
+    line.className = 'amap-ml-line';
+    box.appendChild(line);
+    block.appendChild(box);
+  }
+  ACL_MLX_EXPIRY.result = '';
   block.dataset.mlRenew = '1';
   amapMlPaint(block);
   amapMlOpen(block.querySelector('.amap-ml-open') || block, true);
+  amapMlRefresh(amapMlInstance(block), false);
   block.scrollIntoView({block: 'center'});
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', aclMlxExpiryBoot);
@@ -20030,6 +20151,8 @@ function _mlSaveIds(accLabel, folderId, profileId, instance, triggerBtn, errorAn
   // поиска и при возврате в окно (тот же троттлинг). Старый список остаётся,
   // пока не придёт новый, а запрос идёт в фоне — набор текста не блокируется.
   var CREATIVES = [];  // [{filename, rel_path, folder, type}]
+  var _cbCreativesUnavailable = [];
+  var _cbSharedLoading = false;   // the list of shared files is not known yet: none of them is "missing"
   var CB_CREATIVES_THROTTLE_MS = 10000;
   var CB_CREATIVES_MISS_THROTTLE_MS = 2000;  // промах: свой, короткий порог
   var _cbMissLatched = false;  // защёлка: один запрос на серию промахов
@@ -20190,6 +20313,14 @@ function driveCatalog(data, tag) {
         // Ответ с ошибкой (папка недоступна) не затирает рабочий список.
         if (d.source !== 'drive' && d.error && !(d.files || []).length && CREATIVES.length) return false;
         var files = d.files || [];
+        if (d.main_unavailable) files = CREATIVES.filter(function(f){ return !f.selection; }).concat(files);
+        _cbSharedLoading = !!d.shared_loading;
+        document.body.dataset.myDrive = d.my_drive || '';     // ACL-3521: '' not set up here, 'connect', 'on'
+        if (_cbSharedLoading) {
+          var listed = new Set(files.map(function(f){ return f.selection; }));
+          files = files.concat(CREATIVES.filter(function(f){ return /^(shared|gdrive):/.test(f.selection || '') && !listed.has(f.selection); }));
+        }
+        _cbCreativesUnavailable = d.unavailable || [];   // ACL-3517
         var sig = JSON.stringify(files.map(function(f){ return cbCreativeSig(f); }));
         var changed = sig !== _cbCreativesSig;
         _cbCreativesSig = sig;
@@ -20204,6 +20335,43 @@ function driveCatalog(data, tag) {
       .then(function(changed){ _cbCreativesInflight = null; return changed; });
     return _cbCreativesInflight;
   };
+  // ACL-3521: Google opens in its own tab, so the drafts on this page stay as they are.
+  document.addEventListener('click', function(e) {
+    var button = e.target instanceof Element && e.target.closest('.cb-my-drive');
+    if (button) cbMyDrive(!!button.closest('.my-drive-on'));
+  });
+  // Поле теряет фокус при нажатии, над кнопкой встаёт «File missing», и нажатие пришлось бы мимо.
+  document.addEventListener('mousedown', function(e) {
+    if (e.target instanceof Element && e.target.closest('.cb-my-drive')) e.preventDefault();
+  });
+
+  async function cbMyDrive(disconnect) {
+    var tab = null;
+    // A list requested before the change would bring the old state back.
+    var refresh = function() { return Promise.resolve(_cbCreativesInflight).then(function() { return window.cbRefreshCreatives(0); }); };
+    if (disconnect) {
+      if (!await window.aclConfirm('Creatives picked from your Google Drive cannot be published until you connect it again.',
+          {title: 'Disconnect Google Drive', okLabel: 'Disconnect'})) return;
+    } else {
+      tab = window.open('', '_blank');
+    }
+    var j = await fetch('/api/my-drive/' + (disconnect ? 'disconnect' : 'connect'), {method: 'POST'})
+      .then(function(r) { return r.json(); }).catch(function() { return {}; });
+    if (j.ok && tab) {
+      tab.opener = null;
+      tab.location.replace(j.url);
+      window.addEventListener('focus', refresh, {once: true});
+    } else if (j.ok && !disconnect) {
+      j = {error: 'The browser blocked the Google page. Allow pop-ups for this site and try again.'};
+    } else if (tab) {
+      tab.close();
+    }
+    if (!j.ok) window.aclAlert(j.error || 'Google Drive could not be reached. Try again.');
+    if (j.ok && disconnect && !j.revoked) {
+      window.aclAlert('Disconnected here, but Google did not confirm it. Remove this site in your Google Account, under third-party access.');
+    }
+    if (disconnect) refresh();
+  }
   // Хук для тестов: «состарить» последний запрос, не ожидая 10 секунд.
   window.cbCreativesAge = function(ms) { _cbCreativesLastAt = Date.now() - ms; };
   window.cbRefreshCreatives(0);
@@ -20243,6 +20411,7 @@ function driveCatalog(data, tag) {
     return f ? f.type : '';
   };
   function cbCreativeMissing(v) {
+    if (_cbSharedLoading && /^(shared|gdrive):/.test(v || '')) return false;   // the server checks the exact file before publishing
     return !!v && _cbCreativesLoaded && !CREATIVES.some(function(f) {
       return cbCreativeMatches(f, v);
     });
@@ -20256,6 +20425,9 @@ function driveCatalog(data, tag) {
       var picked = CREATIVES.find(function(f) { return cbCreativeMatches(f, chosen); });
       var visible = wrap.querySelector('.cb-creative-search');
       if (picked && picked.selection && visible && visible.value === picked.selection) visible.value = picked.rel_path;
+      var story = row.querySelector('.cb-vertical-search');
+      var pair = story && /^(shared|gdrive):/.test(story.value) && CREATIVES.find(function(f) { return f.selection === story.value; });
+      if (pair) story.value = pair.rel_path;
       var missing = cbCreativeMissing(chosen);
       row.classList.toggle('cb-file-missing', missing);
       var note = wrap.querySelector('.cb-file-missing-note');
@@ -20278,7 +20450,7 @@ function driveCatalog(data, tag) {
     (scope || document).querySelectorAll('.cb-ad-row.cb-file-missing').forEach(function(row) {
       var slot = row.closest('.cb-slot');
       out.push({slot: slot, ad: Array.prototype.indexOf.call(row.parentNode.querySelectorAll('.cb-ad-row'), row) + 1,
-                file: cbCreativeChosen(row)});
+                file: cbCreativeChosen(row).replace(/^(shared|gdrive):[^\/]*\//, '')});
     });
     return out;
   };
@@ -20371,7 +20543,7 @@ function driveCatalog(data, tag) {
      значение, положенное без ввода (Send-to-Builder, дубль объявления), не трогается. */
   window.cbSameCreativeFile = function(a, b) {
     function norm(value) { return String(value || '').trim().replace(/\\/g, '/').toLowerCase(); }
-    if (/^drive:/.test(a || '') || /^drive:/.test(b || '')) {
+    if (/^(g?drive|shared):/.test(a || '') || /^(g?drive|shared):/.test(b || '')) {
       return !!a && a === b && CREATIVES.some(function(f) { return f.selection === a; });
     }
     a = norm(a); b = norm(b);
@@ -20393,9 +20565,15 @@ function driveCatalog(data, tag) {
   window.cbCreativeTyped = function(input, ev) {
     var wrap = input.closest('.cb-creative-sel-wrap');
     var hidden = wrap && wrap.querySelector('input[type="hidden"]');
+    /* ACL-3555: a duplicate shows the original file name as text, which may name a file that was refused. While the
+       text is that name, only a paste, drop or replacement picks it, or an undo back to a choice the person made. */
+    var bb = input.dataset.bbName, said = input.value.trim(), kind = (ev && ev.inputType) || '';
+    var original = !!bb && said === bb;
+    var may = !original || /^insert(FromPaste|FromDrop|FromYank|ReplacementText)/.test(kind)
+              || (/^history/.test(kind) && !!input.dataset.bbPicked);
     /* Ctrl+Z / Ctrl+Y возвращают в окно прежний текст без выбора: окно полное, в плане пусто.
        Если возвращённый текст — ровно имя одного файла из папки, выбор возвращается вместе с ним. */
-    if (hidden && !hidden.value && ev && /^history/.test(ev.inputType || '')) {
+    if (hidden && !hidden.value && may && /^history/.test(kind)) {
       var t = input.value.trim();
       var hits = t ? CREATIVES.filter(function(f) { return cbCreativeMatches(f, t); }) : [];
       var isVert = wrap.classList.contains('cb-vertical-sel-wrap');
@@ -20408,11 +20586,29 @@ function driveCatalog(data, tag) {
         return;
       }
     }
+    /* ACL-3555: on a duplicated card a typed or pasted name of exactly one file picks it, also over a chosen one. */
+    if (bb && hidden && kind && may && (!hidden.value || /^insert/.test(kind))) {
+      var vert = wrap.classList.contains('cb-vertical-sel-wrap');
+      var one = CREATIVES.filter(function(f) { return f.filename === said || f.rel_path === said || f.selection === said; });
+      if (one.length === 1 && (!vert || one[0].type === (wrap.dataset.ctype || 'Image'))
+          && (one[0].selection || said) !== hidden.value) {
+        if (window.cbDropOldMainFromVertical) cbDropOldMainFromVertical(wrap, hidden.value, one[0].selection || said);
+        hidden.value = one[0].selection || said;
+        wrap.querySelector('.cb-sel-dropdown').hidden = true;
+        if (!vert) cbSetAdType(wrap.closest('.cb-ad-row'), one[0].type);
+        var slot1 = wrap.closest('.cb-slot');
+        if (slot1 && window.cbUpdateName) cbUpdateName(slot1);
+        cbPrefillVertical(wrap, hidden.value);
+        cbMarkMissingCreatives(slot1);
+        return;
+      }
+    }
     var selected = hidden && CREATIVES.find(function(f) { return cbCreativeMatches(f, hidden.value); });
     var heldText = selected && selected.selection ? selected.rel_path : hidden && hidden.value;
     if (hidden && hidden.value && input.value.trim() !== hidden.value && input.value.trim() !== heldText) {
       /* ACL-2084: основной файл снят поиском - его копия в Stories / Reels снимается тоже. */
       if (window.cbDropOldMainFromVertical) cbDropOldMainFromVertical(wrap, hidden.value, '');
+      if (bb && (heldText === bb || hidden.value === bb)) input.dataset.bbPicked = '1';   // ACL-3555: chosen once
       hidden.value = '';
       var slot = wrap.closest('.cb-slot');
       if (slot && window.cbUpdateName) cbUpdateName(slot);
@@ -20426,6 +20622,7 @@ function driveCatalog(data, tag) {
     var dropdown = wrap.querySelector('.cb-sel-dropdown');
     var hidden   = wrap.querySelector('input[type="hidden"]');
     var query    = input.value.trim().toLowerCase();
+    if (input.dataset.bbName === input.value.trim() && hidden && !hidden.value) query = '';   // ACL-3555: the whole list
     /* ACL-3527: основной файл ищется среди картинок и видео сразу, Stories / Reels - только того же типа. */
     var vertical = wrap.classList.contains('cb-vertical-sel-wrap');
     var ctype    = wrap.dataset.ctype || 'Image';
@@ -20477,6 +20674,9 @@ function driveCatalog(data, tag) {
     function said(text) { return '<div class="cb-sel-opt" style="color:var(--muted);font-size:var(--adopy-text-sm);pointer-events:none">' + text + '</div>'; }
     if (found.length > matches.length) html += said('First ' + matches.length + ' of ' + found.length + ' — type a number or a name');
     if (!html) html = said(vertical ? 'No ' + ctype.toLowerCase() + 's found' : 'No files found');
+    html += _cbCreativesUnavailable.map(function(text) {
+      return '<div class="cb-sel-note" style="color:var(--bad);font-size:var(--adopy-text-sm);padding:4px 8px;pointer-events:none">' + aclEscHtml(text) + '</div>';
+    }).join('');
 
     dropdown.innerHTML = html;
     dropdown.hidden = false;
@@ -20725,7 +20925,7 @@ function driveCatalog(data, tag) {
       var isFirstInSet = setFirstRow[rowSet(row)] === row;
       var fileHidden = row.querySelector('input[type="hidden"][name$="_creative_file"]');
       var fileSearch = row.querySelector('.cb-creative-search');
-      var fileVal = ((fileHidden && fileHidden.value) || (fileSearch && fileSearch.value) || '').trim();
+      var fileVal = ((fileHidden && fileHidden.value) || (fileSearch && !fileSearch.dataset.bbName && fileSearch.value) || '').trim();
       var copyHidden = row.querySelector('input[type="hidden"][name$="_copy"]');
       var copySearch = row.querySelector('.cb-adtitle-search');
       var copyVal = ((copyHidden && copyHidden.value) || (copySearch && copySearch.value) || '').trim();
@@ -22290,6 +22490,8 @@ function driveCatalog(data, tag) {
       '<div class="cb-sel-dropdown" hidden></div>' +
       '<input type="hidden" name="' + pfx + 'creative_file" value="">' +
       '</div>' +
+      '<div class="my-drive-line my-drive-connect"><button type="button" class="amap-btn cb-my-drive">Connect Google Drive</button></div>' +
+      '<div class="my-drive-line my-drive-on">Google Drive connected<button type="button" class="cb-my-drive">Disconnect</button></div>' +
       /* ACL-1769: прежний «Ad Title» — это выбор записи библиотеки, из которой
          в черновик идёт основной текст (body), заголовок (headline) и описание.
          Подписан по главному, что он даёт: «Primary text 1». Имя поля `copy`
@@ -29082,7 +29284,7 @@ function aclPickerSearchAll(text, insts) {
     if (hiddenCount) {
       html += '<p class="acc-hidden-bar">'
         + '<span>' + hiddenCount + (hiddenCount === 1 ? ' account hidden' : ' accounts hidden')
-        + ' on this machine</span> '
+        + (window.ACL_WEB ? '' : ' on this machine') + '</span> '
         + '<button type="button" class="acc-btn" id="ac-show-hidden">'
         + (showHidden ? 'hide them again' : 'show them') + '</button></p>';
     }
@@ -29105,9 +29307,11 @@ function aclPickerSearchAll(text, insts) {
            в списке. Что произойдёт под кнопкой, решается по строке. */
         + '<td class="col-pick">'
         + '<input type="checkbox" class="ac-check" data-removable="' + (removable ? '1' : '0')
+        + '" data-assigned="' + (a.assigned === false ? '0' : '1')
         + '" aria-label="select ' + esc(a.label) + '">' + '</td>'
         + '<td><div class="acc-name">' + esc(a.label) + '</div>'
         + '<div class="acc-meta">' + pill + local
+        + (a.not_saved ? ' <span class="acc-pill todo" title="ACL sends it again on the next sync.">not saved to the Hub yet</span>' : '')
         + amapOwnerHint(a, esc)
         + '</div></td>'
         + '<td>' + countryCell(a) + '</td>'
@@ -29136,8 +29340,8 @@ function aclPickerSearchAll(text, insts) {
             ? ' <button type="button" class="acc-btn ac-hide" data-back="1"'
               + ' title="Bring it back into the list">Unhide</button>'
             : ' <button type="button" class="acc-btn danger ac-drop" data-removable="'
-              + (removable ? '1' : '0') + '" title="'
-              + (window.ACL_WEB ? WEB_REMOVE : removable
+              + (removable ? '1' : '0') + '" data-assigned="' + (a.assigned === false ? '0' : '1') + '" title="'
+              + (window.ACL_WEB ? (a.assigned === false ? NOT_MINE_REMOVE : WEB_REMOVE) : removable
                   ? 'Removes the account from ACL on this machine. The shared sheet keeps it.'
                   : 'Comes from the shared sheet — it leaves the list on this machine. The shared sheet keeps it.')
               + '">Remove</button>')
@@ -29236,7 +29440,7 @@ function aclPickerSearchAll(text, insts) {
       .map(function (c) {
         var row = c.closest('tr');
         return { label: row && row.getAttribute('data-label'),
-                 removable: c.dataset.removable === '1' };
+                 removable: c.dataset.removable === '1', notMine: c.dataset.assigned === '0' };
       })
       .filter(function (x) { return x.label; });
   }
@@ -29255,16 +29459,20 @@ function aclPickerSearchAll(text, insts) {
   /* ACL-3526: что делает Remove в Web — строка остаётся, потому что аккаунт назначен человеку. */
   var WEB_REMOVE = 'ACL disconnects the account. It stays assigned and in this list; press Save to connect it again. '
     + 'It leaves the Accounts list in Desktop ACL.';
+  /* ACL-3592: чужой аккаунт уходит из своих стран и своего списка. */
+  var NOT_MINE_REMOVE = 'It is not assigned to you: it leaves your countries and your list. Its assignment does not change.';
   async function removeMany(picked) {
     if (!picked.length) return;
     var labels = picked.map(function (x) { return x.label; });
     var list = labels.slice(0, 8).join(', ') + (labels.length > 8 ? ' and ' + (labels.length - 8) + ' more' : '');
-    var mapped = picked.filter(function (x) { return x.removable; }).map(function (x) { return x.label; });
-    var sheet = picked.filter(function (x) { return !x.removable; }).map(function (x) { return x.label; });
+    var others = picked.filter(function (x) { return x.notMine; }).map(function (x) { return x.label; });
+    var mapped = picked.filter(function (x) { return !x.notMine && x.removable; }).map(function (x) { return x.label; });
+    var sheet = picked.filter(function (x) { return !x.notMine && !x.removable; }).map(function (x) { return x.label; });
     if (!await aclConfirm('Remove ' + labels.length + ' account(s) from ACL?'
         + String.fromCharCode(10, 10) + list + String.fromCharCode(10, 10)
         + (window.ACL_WEB ? 'ACL disconnects them. They stay assigned and in this list; press Save on an account to connect it again. '
-            + 'They leave the Accounts list in Desktop ACL.' :
+            + 'They leave the Accounts list in Desktop ACL.'
+            + (others.length ? ' ' + others.length + ' not assigned to you leave your countries and your list.' : '') :
           (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
         + (sheet.length ? sheet.length + ' came from the shared sheet with nothing stored here — '
             + 'they leave the list on this computer and can be brought back.' + String.fromCharCode(10) : '')
@@ -29273,9 +29481,16 @@ function aclPickerSearchAll(text, insts) {
 
     var btn = el('ac-bulk-drop');
     if (btn) btn.disabled = true;
+    aclInlineError(btn, '');
     say('Working through ' + labels.length + '…');
 
     var jobs = [];
+    if (others.length) {
+      jobs.push(fetch('/account-map-remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_names: others, also_unlink: true })
+      }).then(function (r) { return r.json(); }));
+    }
     if (mapped.length) {
       jobs.push(fetch('/account-map-remove', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -29292,9 +29507,15 @@ function aclPickerSearchAll(text, insts) {
     Promise.all(jobs).then(function (all) {
       if (btn) btn.disabled = false;
       var bad = all.filter(function (d) { return !d || !d.ok; });
-      if (bad.length) { say((bad[0] && bad[0].error) || 'failed', 'err'); load(true); return; }
+      if (bad.length) {
+        var why = aclRefusal(bad[0], 'failed');
+        /* Ничего не вышло — список и галочки не трогаем: причина стоит у кнопки. */
+        say(why, 'err');
+        if (bad.length === all.length) aclInlineError(btn, why); else load(true);
+        return;
+      }
       var parts = [];
-      if (mapped.length) parts.push('removed: ' + mapped.length);
+      if (mapped.length + others.length) parts.push('removed: ' + (mapped.length + others.length));
       if (sheet.length) parts.push('removed from the list: ' + sheet.length);
       say(parts.join(' · '), 'ok');
       load(true);
@@ -29316,7 +29537,7 @@ function aclPickerSearchAll(text, insts) {
     }).then(function (r) { return r.json(); })
       .then(function (d) {
         btn.disabled = false;
-        if (!d.ok) { say(d.error || 'failed', 'err'); return; }
+        if (!d.ok) { aclInlineError(btn, aclRefusal(d, 'failed')); return; }
         say(back ? ('Back in the list: ' + label) : ('Hidden here: ' + label), 'ok');
         load(true);
       })
@@ -29332,9 +29553,10 @@ function aclPickerSearchAll(text, insts) {
     var row = btn.closest('tr'); if (!row) return;
     var label = row.getAttribute('data-label');
     var hasRow = btn.dataset.removable === '1';
+    var notMine = !!window.ACL_WEB && btn.dataset.assigned === '0';
     if (!await aclConfirm('Remove "' + label + '" from ACL?'
         + String.fromCharCode(10, 10)
-        + (window.ACL_WEB ? WEB_REMOVE : hasRow
+        + (window.ACL_WEB ? (notMine ? NOT_MINE_REMOVE : WEB_REMOVE) : hasRow
             ? 'This computer drops its row for the account and the account leaves '
               + 'the Accounts list. It stays in the shared sheet with all its '
               + 'history; add it again any time.'
@@ -29344,26 +29566,27 @@ function aclPickerSearchAll(text, insts) {
         { okLabel: 'Remove', danger: true })) return;
     if (!btn.isConnected) return;
     btn.disabled = true;
+    aclInlineError(btn, '');
     var done = function (ok, err) {
       btn.disabled = false;
-      if (!ok) { say(err || 'failed', 'err'); return; }
+      if (!ok) { aclInlineError(btn, err || 'failed'); return; }
       say('Removed from ACL: ' + label, 'ok');
       load(true);
     };
-    if (!hasRow) {
+    if (!hasRow && !notMine) {
       fetch('/api/accounts-hidden', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: label, hidden: true })
       }).then(function (r) { return r.json(); })
-        .then(function (d) { done(d && d.ok, d && d.error); })
+        .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
         .catch(function (e) { done(false, String(e)); });
       return;
     }
     fetch('/account-map-remove', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account_name: label })
+      body: JSON.stringify(notMine ? { account_name: label, also_unlink: true } : { account_name: label })
     }).then(function (r) { return r.json(); })
-      .then(function (d) { done(d && d.ok, d && d.error); })
+      .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
       .catch(function (e) { done(false, String(e)); });
   }
 
@@ -29973,7 +30196,9 @@ window.aclTeamLibrary = (function () {
     }
     name = t.getAttribute('data-tg-restore');
     if (name) { send({action:'restore', name:name}); return; }
-    if (t.getAttribute('data-view') === 'targets') load();
+  });
+  document.addEventListener('acl:viewchange', function (e) {
+    if (e.detail && e.detail.view === 'targets') load();
   });
   if ((location.hash || '').indexOf('targets') !== -1) document.addEventListener('DOMContentLoaded', function () { load(); });
 })();
@@ -30697,8 +30922,10 @@ window.aclTeamLibrary = (function () {
     <input type="email" class="amap-ml-email" placeholder="Multilogin email" autocomplete="username" size="18">
     <input type="password" class="amap-ml-pass" placeholder="password" autocomplete="current-password" size="14">
     <button type="button" class="amap-btn" onclick="amapMlSignin(this)">Connect</button>
+    {%- if wr_admin %}
     <input type="password" class="amap-ml-token" placeholder="or paste automation token" size="22" autocomplete="off">
     <button type="button" class="amap-btn" onclick="amapMlSaveToken(this)">Save token</button>
+    {%- endif %}
   </div>
 </template>
 {% if not wr %}<dialog id="amap-rpa-help">
@@ -31564,6 +31791,7 @@ window.cwWorkbench = (function () {
 <script src="/static/recent_runs.js"></script>
 <script src="/static/connections.js"></script>
 <script src="/static/work_identity.js" defer></script>
+{% if web_storage_ns is defined and web_storage_ns() %}<script src="/static/web_logout.js"></script>{% endif %}
 <script src="/static/user_assign.js"></script>
 <script src="/static/user_assign_local.js"></script>
 <script src="/static/user_accounts_sync.js"></script>

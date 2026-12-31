@@ -528,7 +528,6 @@ def test_only_web_asks_the_hub_to_share(scoped, monkeypatch):
     monkeypatch.setattr(user_accounts, "_web_child", lambda: False)
     monkeypatch.setattr(user_accounts, "load_key", lambda: "key")
     monkeypatch.setattr(user_accounts, "_email_of", lambda key: EMAIL)
-    monkeypatch.setattr(user_accounts, "_uses_other_desktop_workspace", lambda key: False)
     user_accounts.add_to_hub([{"account_name": "A1"}], http)
     assert [r.get("share") for r in sent] == [True, None]
 

@@ -23,7 +23,7 @@ import os
 import uuid
 from pathlib import Path
 
-from config.paths import get_local_config_dir
+from config.paths import get_local_config_dir, person_dir
 
 #: Цель по FTD, с которой человек начинает, пока не задал свою.
 #:
@@ -72,7 +72,7 @@ _FIELDS = ("country", "code", "market", "ftd", "cpa", "cr", "leads_per_day")
 
 
 def goals_path() -> Path:
-    return Path(get_local_config_dir()) / "goals.json"
+    return Path(person_dir(get_local_config_dir())) / "goals.json"
 
 
 def is_team_lead() -> bool:

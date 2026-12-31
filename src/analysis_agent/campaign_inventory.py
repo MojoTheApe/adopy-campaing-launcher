@@ -629,6 +629,12 @@ def get_snapshot(account: str) -> Snapshot | None:
     return _snapshot_from(snap) if isinstance(snap, dict) else None
 
 
+def saved_accounts() -> list[str]:
+    """Имена аккаунтов, по которым на этой машине что-то сохранено."""
+    with _LOCK:
+        return list(_load_all())
+
+
 def get_attempt(account: str) -> dict | None:
     """Последняя неудачная попытка, если она новее снимка: `{state, at, error, code}`."""
     with _LOCK:
@@ -713,7 +719,8 @@ def _put_result(done: Snapshot) -> None:
         _notify_result(done)
 
 
-_CONFIRMED_FIELDS = {"status": "status", "daily_budget": "daily_budget", "bid_amount": "bid_amount"}
+_CONFIRMED_FIELDS = {"status": "status", "daily_budget": "daily_budget", "lifetime_budget": "lifetime_budget",
+                     "bid_amount": "bid_amount"}
 _LEVEL_LIST = {"campaign": "campaigns", "adset": "adsets", "ad": "ads"}
 
 
@@ -1086,6 +1093,7 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
     started = time.monotonic()
     notes: dict = {}
     stop = ""
+    act = ""
     try:
         with _api._session(account) as sess:  # noqa: SLF001
             from src.analysis_agent.account_refresh_machine import verify_session
@@ -1093,6 +1101,12 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
             try:
                 try:
                     read_into(snap, sess.client, sess.act, structure_only=structure_only)
+                    act = sess.act
+                    from src.web import meta_compositions
+                    if meta_compositions.wanted_by(act, snap):
+                        sess.park_tab = True        # ACL-3559: the composition read follows in the same tab
+                        if not _api._as._keep_profiles_open():  # noqa: SLF001 - else the window stays anyway
+                            sess.keep_next = True
                 finally:
                     snap.calls = int(getattr(sess.client, "calls", 0) or 0)
                 if sess.client.stopped is not None:
@@ -1119,6 +1133,13 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
         notes = {**notes, "trigger": trigger}
     _api._telemetry("campaigns", account, read_succeeded(snap), time.monotonic() - started, notes,  # noqa: SLF001
                     error=snap.error, stop=stop)
+    if act and read_succeeded(snap):
+        # ACL-3559: starts its own thread and waits for this read's profile lock; the result does not wait for it.
+        from src.web import meta_compositions
+        meta_compositions.after_refresh(account, act, snap)
+    elif act:
+        from src.web import meta_compositions
+        meta_compositions._drop_tab(account)  # noqa: SLF001
     return snap
 
 
