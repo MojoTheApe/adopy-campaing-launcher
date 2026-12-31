@@ -57,7 +57,8 @@ def account_state(account: str, team_row: Any = None) -> dict[str, Any]:
     if profile_ownership.enabled():
         # Legacy holds do not prove a managed launch or safe expiry.
         return {"account": account, "known": False, "coordinated": True}
-    key = publish_jobs.account_profile_key(account) or _team_key(team_row)
+    # another person's account by its Hub row: the map could answer with an own account of a similar name
+    key = _team_key(team_row) if team_row else publish_jobs.account_profile_key(account)
     if not key:
         return {"account": account, "known": False, "held": False}
     hold = buyer_holds.get(key)
@@ -69,9 +70,19 @@ def account_state(account: str, team_row: Any = None) -> dict[str, Any]:
 
 
 def _taken(account: str) -> Any:
-    """This person's own hold of an account that is not in their map (ACL-3635: a member's account)."""
+    """This person's own hold taken under exactly this name."""
     return next((h for h in buyer_holds.by_email(web_child.web_user())
-                 if operational_auth.account_key(h.account) == operational_auth.account_key(account)), None)
+                 if operational_auth.spelled(h.account) == operational_auth.spelled(account)), None)
+
+
+def _gone_from_team(grant: Any, account: str, body: dict) -> JSONResponse | None:
+    """ACL-3635: the page of a lead names a team account that is not in the scope any more, and an own account of a similar
+    name answered instead ("Elf191" for "Elf191 PE"). Its window can be open, so nothing is done to it."""
+    if (body.get("team") is not True or grant is None or operational_auth.is_team(grant)
+            or operational_auth.account_key(grant.account) == operational_auth.account_key(account)):
+        return None
+    return JSONResponse({"ok": False, "code": "not_in_team",
+                         "error": "This account is no longer in your team. Refresh the page."}, status_code=409)
 
 
 def _transfers() -> dict[str, dict[str, Any]]:
@@ -117,9 +128,12 @@ async def take(request: Request) -> JSONResponse:
     body = await _body(request)
     account = str(body.get("account") or "").strip()
     grant = await operational_auth.require_account(account)
+    refused = _gone_from_team(grant, account, body)
+    if refused:
+        return refused
     status, out = await operational_auth.execute(
         grant, publish_jobs.take_over, account, email=web_child.web_user(), role=_role(request),
-        job_id=str(body.get("job_id") or ""))
+        job_id=str(body.get("job_id") or ""), **({"close_window": True} if body.get("close_window") is True else {}))
     return JSONResponse(out, status_code=status)
 
 
@@ -130,14 +144,18 @@ async def give_back(request: Request) -> JSONResponse:
         return refused
     from src.web import publish_jobs
 
-    account = str((await _body(request)).get("account") or "").strip()
-    key = await asyncio.to_thread(publish_jobs.account_profile_key, account)
-    hold = await asyncio.to_thread(buyer_holds.get, key) if key else await asyncio.to_thread(_taken, account)
-    if hold is None or hold.by_email != web_child.web_user():
-        # The person who took the profile can always give it back, also after the account went to somebody else.
+    body = await _body(request)
+    account = str(body.get("account") or "").strip()
+    # The person who took the profile can always give it back, also after the account went to somebody else.
+    hold = await asyncio.to_thread(_taken, account)
+    if hold is not None:
+        key = hold.profile_key
+    else:
         grant = await operational_auth.require_account(account)
-        key = key or await operational_auth.execute(grant, publish_jobs.account_profile_key, account)
-    key = key or hold.profile_key
+        refused = _gone_from_team(grant, account, body)
+        if refused:
+            return refused
+        key = await operational_auth.execute(grant, publish_jobs.account_profile_key, account)
     if not key:
         return JSONResponse({"ok": False, "code": "unknown", "error": UNKNOWN_ACCOUNT}, status_code=404)
     status, out = await asyncio.to_thread(publish_jobs.return_hold, key, email=web_child.web_user(),

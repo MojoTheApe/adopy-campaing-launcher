@@ -400,17 +400,24 @@ def test_profile_search_needs_a_name(scoped, monkeypatch):
 
 
 def test_the_holder_gives_a_profile_back_after_losing_the_account(scoped, monkeypatch):
+    from src.fb_ads_rpa.profile_lease import physical_profile_key, profile_lock
     from src.web import buyer_holds
 
     returned = []
-    monkeypatch.setattr(jobs, "account_profile_key", lambda account: PROFILE)
-    monkeypatch.setattr(jobs, "return_hold", lambda key, **k: returned.append(k["email"]) or (200, {"ok": True}))
+    key = physical_profile_key(PROFILE)
+    monkeypatch.setattr(jobs, "return_hold", lambda key, **k: returned.append((key, k["email"])) or (200, {"ok": True}))
     scoped["accounts"].clear()
-    monkeypatch.setattr(buyer_holds, "get", lambda key: SimpleNamespace(by_email="somebody@example.test"))
+
+    def held_by(email):
+        with buyer_holds.bypass(), profile_lock(key):
+            buyer_holds.delete(key)
+            buyer_holds.put(buyer_holds.new_hold(profile_key=key, account=ACCOUNT, email=email, role="buyer", node_id="",
+                                                 problem=None, job_id="", profile={}))
+    held_by("somebody@example.test")
     assert client_call("POST", "/api/buyer-holds/return", json={"account": ACCOUNT}).status_code == 403
-    monkeypatch.setattr(buyer_holds, "get", lambda key: SimpleNamespace(by_email=EMAIL))
+    held_by(EMAIL)
     assert client_call("POST", "/api/buyer-holds/return", json={"account": ACCOUNT}).status_code == 200
-    assert returned == [EMAIL]
+    assert returned == [(key, EMAIL)]
 
 
 def test_a_second_name_never_changes_the_account_it_belongs_to(hub):

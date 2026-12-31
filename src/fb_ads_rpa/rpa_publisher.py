@@ -28,6 +28,15 @@ from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_
 log = logging.getLogger(__name__)
 
 
+def _mapped(account_label: str):
+    """The map entry of the label. ACL-3635: in work on a team account another account of the map, found by a similar
+    name, is no answer: a publish needs the account's own row."""
+    from src.web import operational_auth
+
+    entry = resolve_account_entry(load_ad_account_map(get_ad_account_map_path()), account_label)
+    return entry if operational_auth.entry_for(account_label, entry) is entry else None
+
+
 def profile_key_for(account_label: str, *, provider: str | None = None) -> str:
     """Whose browser a publish of this account occupies: the profile, not the label.
 
@@ -39,7 +48,7 @@ def profile_key_for(account_label: str, *, provider: str | None = None) -> str:
     """
     label = str(account_label or "").strip()
     try:
-        entry = resolve_account_entry(load_ad_account_map(get_ad_account_map_path()), label)
+        entry = _mapped(label)
     except Exception:
         entry = None
     profile = (getattr(entry, "profile_id", "") or "").strip() if entry else ""
@@ -79,7 +88,7 @@ def _on_campaign_list(url: str) -> bool:
 
 def _resolve_account(account_label: str):
     try:
-        return resolve_account_entry(load_ad_account_map(get_ad_account_map_path()), account_label)
+        return _mapped(account_label)
     except Exception:
         return None
 
@@ -205,8 +214,7 @@ class RpaPublisher:
         return drafts
 
     def _resolve_entry(self, account_label: str):
-        account_map = load_ad_account_map(get_ad_account_map_path())
-        return resolve_account_entry(account_map, account_label)
+        return _mapped(account_label)
 
     def _reset_browser(self, *, keep_browser_open: bool = False) -> None:
         # ACL-1702 (ревью PR #704, m3): адрес CDP старого соединения сторожу больше не нужен.

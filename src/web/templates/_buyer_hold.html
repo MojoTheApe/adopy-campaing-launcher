@@ -191,6 +191,20 @@
       .then(function () { say(el, text, bad); });
   }
 
+  /* ACL-3635: a lead takes a profile that is open on the server only after agreeing that the buyer's window closes. */
+  function take(el, body) {
+    return post('/take', body).then(function (data) {
+      if (!data || data.code !== 'window_open' || body.close_window) return data;
+      say(el, '');
+      var ask = root.aclConfirm ? root.aclConfirm(data.error, { title: "Close the buyer's window?", okLabel: 'Close and take it' }) : Promise.resolve(false);
+      return ask.then(function (yes) {
+        if (!yes) return { ok: false, cancelled: true };
+        say(el, 'Closing the profile on the server…');
+        return post('/take', Object.assign({ close_window: true }, body));
+      });
+    });
+  }
+
   function act(el, kind) {
     var account = el.getAttribute('data-bh-account');
     var job = el.getAttribute('data-bh-job') || '';
@@ -202,7 +216,8 @@
       if (btn) btn.disabled = true;
       say(el, kind === 'take' ? 'Closing the profile on the server…' : 'Returning…');
       var body = kind === 'take' ? { account: account, job_id: job } : { account: account };
-      return post(kind === 'take' ? '/take' : '/return', body).then(function (data) {
+      if (el.getAttribute('data-bh-team') === '1') body.team = true;   // ACL-3635: never an own account of a similar name
+      return (kind === 'take' ? take(el, body) : post('/return', body)).then(function (data) {
         if (data && data.ok) {
           if (kind === 'take') {
             el.setAttribute('data-bh-open', '1');
@@ -215,6 +230,7 @@
           return data;
         }
         if (btn) btn.disabled = false;
+        if (data && data.cancelled) { say(el, ''); return data; }
         say(el, (data && data.error) || 'Transfer unconfirmed. Refresh and check ownership before continuing.', true);
         return data;
       }, function () {
