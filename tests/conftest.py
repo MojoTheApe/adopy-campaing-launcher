@@ -24,6 +24,11 @@ _PROJ_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJ_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJ_ROOT))
 
+# ACL-3650: before any test module is imported, move this machine's settings out of reach (child processes
+# included) and refuse the production Hub. Here, not in the root conftest: a run started from tests/ loads only this.
+sys.path.insert(0, str(_PROJ_ROOT / "tests" / "_guard"))
+from acl_test_guard_plugin import _no_production_address, pytest_sessionfinish  # noqa: E402,F401
+
 # Тесты не докладывают об отказах наружу (ACL-354).
 #
 # Отчёты в Sentry подвешены к `run_telemetry.record()`, а его зовут десятки
