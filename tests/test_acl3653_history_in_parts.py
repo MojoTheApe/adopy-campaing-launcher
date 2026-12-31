@@ -1,6 +1,7 @@
 """ACL-3653: the app reads a large campaign history of the Hub in parts. Invented data only."""
 from __future__ import annotations
 
+import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -51,8 +52,9 @@ def test_a_name_from_a_later_part_is_shown_and_every_part_is_asked_once(hub):
 
 def test_all_parts_are_one_answer(hub):
     hub["parts"] = {"": {**part(next_="b"), "records": [1], "specs": [2]}, "b": {**part(), "records": [3], "specs": [4]}}
-    assert ac._in_parts("/v1/build-history?cursor=", "k") == (
-        {"me": "Ann", "records": [1, 3], "specs": [2, 4], "truncated": False}, False)
+    data, failed, size = ac._in_parts("/v1/build-history?cursor=", "k")
+    assert data == {"me": "Ann", "records": [1, 3], "specs": [2, 4], "truncated": False} and failed is False
+    assert size == sum(len(json.dumps(p)) for p in hub["parts"].values())
 
 
 def test_a_failed_part_leaves_the_loaded_ones_and_is_asked_again_soon(hub, monkeypatch):
@@ -95,8 +97,33 @@ def test_no_new_part_after_the_time_is_over(hub, monkeypatch):
 
     hub["parts"] = {"": part(record(1), next_="1"), **{str(n): part(record(n + 1), next_=str(n + 1)) for n in range(1, 40)}}
     monkeypatch.setattr(ac.time, "monotonic", tick)
-    got, failed = ac._in_parts("/v1/build-history?cursor=", "k")
+    got, failed, _size = ac._in_parts("/v1/build-history?cursor=", "k")
     assert len(hub["asked"]) == 2 and got["truncated"] is True and failed is False
+
+
+def test_no_new_part_after_the_size_is_reached(hub, monkeypatch):
+    hub["parts"] = {"": part(record(1), next_="1"), **{str(n): part(record(n + 1), next_=str(n + 1)) for n in range(1, 40)}}
+    monkeypatch.setattr(ac, "HISTORY_CHARS", len(json.dumps(hub["parts"][""])) * 2)
+    got, failed, size = ac._in_parts("/v1/build-history?cursor=", "k")
+    assert len(hub["asked"]) == len(got["records"]) <= 3 and size >= ac.HISTORY_CHARS
+    assert got["truncated"] is True and failed is False
+    ac.forget()
+    assert ok("AccB", "Bob", "Kuwait")["names"] == "incomplete"
+
+
+def test_large_histories_of_several_countries_are_not_kept_together(hub, monkeypatch):
+    hub["parts"] = {"": part(record(1))}
+    one = len(json.dumps(hub["parts"][""]))
+    monkeypatch.setattr(ac, "HISTORY_CHARS", int(one * 2.5))
+    for name in "abc":
+        ac._country_history(f"/v1/build-history?country={name}&cursor=", "k")
+    assert len(ac._history) == 2 and len(hub["asked"]) == 3
+    ac._country_history("/v1/build-history?country=c&cursor=", "k")
+    assert len(hub["asked"]) == 3                               # the newest ones stay
+    monkeypatch.setattr(ac, "HISTORY_CHARS", 1)
+    ac._country_history("/v1/build-history?country=d&cursor=", "k")
+    ac._country_history("/v1/build-history?country=d&cursor=", "k")
+    assert len(ac._history) == 1 and len(hub["asked"]) == 4     # a history above the bound alone is still kept
 
 
 @pytest.mark.parametrize("cut", (False, True))
