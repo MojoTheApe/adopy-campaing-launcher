@@ -7,6 +7,13 @@ for every Python process a test starts (the folder is put on PYTHONPATH). Standa
   Hub and event log addresses at a closed local port. A test that needs its own values sets them itself.
 * Every process gets an audit hook: the machine's own settings folders and files look absent, and a
   connection to a production address raises at once and is written to the refusal log, which fails the test.
+
+Not covered: requests or httpx sent through a proxy (only the proxy's name is seen), traffic of Chromium, node
+and other non-Python programs, Python started with -I, -E or without PYTHONPATH, and packaging/windows/tests
+(unittest, run only for a release).
+
+Tests patch ``open``, ``Path`` and ``os`` functions, and the guard runs while those patches are still in place:
+whatever it does after ``install()`` uses the functions captured here at import.
 """
 from __future__ import annotations
 
@@ -18,6 +25,10 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
+
+_open, _read, _write, _close, _unlink = os.open, os.read, os.write, os.close, os.unlink
+_abspath, _normcase, _fsdecode = os.path.abspath, os.path.normcase, os.fsdecode
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -34,6 +45,7 @@ _MACHINE_NAMES = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "SENT
 _CHECKOUT_FILES = (".env", "config/ad_account_map.csv", "config/google_credentials.json",
                    "config/oauth_client.json", "config/token_accounts.json")
 _installed = False
+_log = ""  # this process's refusal log; kept here because a test may clear the environment
 
 
 class ProductionAddressRefused(OSError):
@@ -41,7 +53,7 @@ class ProductionAddressRefused(OSError):
 
 
 def _norm(path) -> str:
-    return os.path.normcase(os.path.abspath(os.fsdecode(path)))
+    return _normcase(_abspath(_fsdecode(path)))
 
 
 def _machine_paths() -> list[str]:
@@ -86,9 +98,12 @@ def _refuse(host: str) -> None:
     who = os.environ.get("PYTEST_CURRENT_TEST") or " ".join(sys.argv[:2])
     message = f"refused a connection to the production address {host} (test: {who})"
     try:
-        with open(os.environ[LOG_ENV], "a", encoding="utf-8") as log:
-            log.write(message + "\n")
-    except (KeyError, OSError):
+        log = _open(_log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            _write(log, (message + "\n").encode("utf-8", "replace"))
+        finally:
+            _close(log)
+    except OSError:
         pass
     raise ProductionAddressRefused(message)
 
@@ -110,13 +125,14 @@ def _audit_hook(protected: tuple[str, ...]):
                 path = _norm(args[0])
                 if path in exact or path.startswith(inside):
                     raise FileNotFoundError(errno.ENOENT, "this machine's own settings are hidden from tests",
-                                            os.fsdecode(args[0]))
+                                            _fsdecode(args[0]))
         elif event in ("socket.getaddrinfo", "socket.gethostbyname"):
             if _is_production(args[0]):
                 _refuse(str(args[0]))
+        elif event == "socket.connect":  # connect((name, port)) resolves the name without the events above
+            if isinstance(args[1], tuple) and args[1] and _is_production(args[1][0]):
+                _refuse(str(args[1][0]))
         elif event == "urllib.Request":  # seen even when a proxy would resolve the name
-            from urllib.parse import urlsplit
-
             host = urlsplit(args[0]).hostname
             if _is_production(host):
                 _refuse(host)
@@ -125,26 +141,33 @@ def _audit_hook(protected: tuple[str, ...]):
 
 
 def install() -> None:
-    global _installed
+    global _installed, _log
     if _installed:
         return
     _installed = True
     if not os.environ.get(PROTECTED_ENV):
         _move_machine_settings()
+    _log = os.environ.get(LOG_ENV, "")
     sys.addaudithook(_audit_hook(tuple(json.loads(os.environ[PROTECTED_ENV]))))
 
 
 def own_log() -> None:
     """A pytest process (each xdist worker too) keeps its own refusal log; its children write to it."""
-    os.environ[LOG_ENV] = os.path.join(os.environ[SANDBOX_ENV], f"refused-{os.getpid()}.log")
+    global _log
+    _log = os.environ[LOG_ENV] = os.path.join(os.environ[SANDBOX_ENV], f"refused-{os.getpid()}.log")
 
 
 def take_refusals() -> list[str]:
     """The refusals recorded since the last call."""
     try:
-        path = Path(os.environ[LOG_ENV])
-        lines = path.read_text(encoding="utf-8").splitlines()
-        path.unlink()
-    except (KeyError, OSError):
+        log = _open(_log, os.O_RDONLY)
+        try:
+            data = b""
+            while chunk := _read(log, 65536):
+                data += chunk
+        finally:
+            _close(log)
+        _unlink(_log)
+    except OSError:
         return []
-    return lines
+    return data.decode("utf-8", "replace").splitlines()

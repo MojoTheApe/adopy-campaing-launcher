@@ -9,10 +9,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import acl_test_guard as guard
+import acl_test_guard_plugin as plugin
 from config import paths
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +76,7 @@ def test_the_app_in_a_child_process_reads_neither_the_machine_env_nor_its_tokens
 @pytest.mark.parametrize("event, args, host", [
     ("socket.getaddrinfo", (HUB_HOST, 443, 0, 0, 0), HUB_HOST),
     ("urllib.Request", (f"https://{EVENT_LOG_HOST}/api", None, {}, "POST"), EVENT_LOG_HOST),
+    ("socket.connect", (None, (HUB_HOST, 443)), HUB_HOST),
 ])
 def test_a_production_address_is_refused_and_named(event, args, host):
     with pytest.raises(guard.ProductionAddressRefused, match=host):
@@ -107,3 +110,32 @@ def test_a_refusal_the_code_swallowed_still_fails_the_test(tmp_path):
                          cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert out.returncode == 1, out.stdout + out.stderr
     assert "A test must not reach production" in out.stdout and HUB_HOST in out.stdout
+
+
+def test_the_guard_works_while_a_test_patches_the_file_functions_and_clears_the_environment(monkeypatch):
+    def patched(*args, **kwargs):
+        raise AssertionError("the guard must not call a function a test can patch")
+
+    with monkeypatch.context() as patch:
+        for target, name in ((Path, "read_text"), (Path, "open"), (Path, "unlink"), (os, "open"), (os, "read"),
+                             (os, "unlink"), (os.path, "abspath"), (os.path, "normcase")):
+            patch.setattr(target, name, patched)
+        patch.setattr("builtins.open", patched)
+        patch.delenv(guard.LOG_ENV)
+        with pytest.raises(guard.ProductionAddressRefused):
+            sys.audit("socket.getaddrinfo", HUB_HOST, 443, 0, 0, 0)
+        refused = guard.take_refusals()
+    assert len(refused) == 1 and HUB_HOST in refused[0]
+
+
+def test_under_xdist_a_refusal_after_a_workers_last_test_fails_the_run(monkeypatch, capsys):
+    """xdist ignores a worker's exit status: the worker hands the names over, the controller fails and prints."""
+    worker = SimpleNamespace(config=SimpleNamespace(workeroutput={}), exitstatus=0)
+    monkeypatch.setattr(plugin, "_from_workers", [])
+    monkeypatch.setattr(guard, "take_refusals", lambda: [f"refused {HUB_HOST}"])
+    plugin.pytest_sessionfinish(worker)
+    plugin.pytest_testnodedown(SimpleNamespace(workeroutput=worker.config.workeroutput), None)
+    monkeypatch.setattr(guard, "take_refusals", lambda: [])
+    controller = SimpleNamespace(config=SimpleNamespace(), exitstatus=0)
+    plugin.pytest_sessionfinish(controller)
+    assert controller.exitstatus == 1 and HUB_HOST in capsys.readouterr().out
