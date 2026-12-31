@@ -27604,19 +27604,22 @@ function _doCbPublish(form) {
     var about = [when, status].filter(Boolean).join(', ');
     return '“' + r.name + '” already exists on the account' + (about ? ' (' + about + ')' : '') + '. '
       + (r.acl ? 'It looks like an earlier attempt from ACL, so publishing makes a duplicate.'
-               : 'It was not created by ACL.');
+               : 'It has no ACL tag.');
   }
-  /* One plain answer: can Publish create duplicates now. items: [{checked, reason}] */
+  /* One plain answer: can Publish create duplicates now. items: [{checked, reason, existing}] */
   function rvDupVerdict(items) {
-    var acl = 0, other = 0, unchecked = 0;
+    var acl = 0, other = 0, unchecked = 0, reused = 0;
     items.forEach(function (x) {
       if (!x.checked) unchecked++;
       else if (x.reason && x.reason.name) { if (x.reason.acl) acl++; else other++; }
+      else if (x.existing) reused++;
     });
     if (acl) return { bad: true, text: 'Publishing now can create duplicates: ' + acl + (acl === 1 ? ' campaign looks' : ' campaigns look')
       + ' like an earlier ACL attempt. Safe choice: Cancel and check Ads Manager first.' };
     if (unchecked) return { bad: false, text: 'Not every campaign was checked with Meta, so duplicates cannot be ruled out.' };
     if (other) return { bad: false, text: 'Some names are already taken on the account; publishing adds separate “copy” campaigns.' };
+    if (reused) return { bad: false, text: 'Publishing now creates no duplicates: it reuses '
+      + (reused === 1 ? 'a campaign' : reused + ' campaigns') + ' already on the account.' };
     return { bad: false, text: 'Publishing now creates no duplicates: Meta shows no other campaign with these names.' };
   }
   /* ACL-3181 end */
@@ -27980,8 +27983,9 @@ function _doCbPublish(form) {
   function dupHtml(ev) {
     if (model.checking || !ev.create.length) return '';
     var v = rvDupVerdict(ev.create.map(function (x) {
-      var hit = hitOf(x.c);
-      return { checked: checkedOk(x.c), reason: hit && hit.result && hit.result.name_reason };
+      var hit = hitOf(x.c), sum = summaryOf(x.c);
+      return { checked: checkedOk(x.c), reason: hit && hit.result && hit.result.name_reason,
+        existing: !!(sum && sum.existing) };
     }));
     return '<div class="pc-note rv-dup' + (v.bad ? ' pc-block' : '') + '">' + esc(v.text) + '</div>';
   }

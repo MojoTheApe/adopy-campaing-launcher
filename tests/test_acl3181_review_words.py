@@ -59,11 +59,14 @@ assert.equal(said(long, ''), 'One — Link: ' + long.slice(0, 40) + '… → emp
 const acl = { name: 'One', created: '2026-12-01T10:00:00+0000', status: 'PAUSED', acl: true };
 assert.ok(rvNameReason(acl).includes('(created 2026-12-01, status PAUSED)'));
 assert.ok(rvNameReason(acl).includes('earlier attempt from ACL'));
-assert.ok(rvNameReason({ ...acl, acl: false }).includes('not created by ACL'));
+assert.ok(rvNameReason({ ...acl, acl: false }).includes('It has no ACL tag.'));
 assert.equal(rvNameReason({}), '');
 assert.ok(rvDupVerdict([{ checked: true, reason: acl }]).bad);
 assert.ok(rvDupVerdict([{ checked: true, reason: { ...acl, acl: false } }]).text.includes('separate'));
 assert.ok(rvDupVerdict([{ checked: true, reason: {} }]).text.includes('no duplicates'));
+const resumed = rvDupVerdict([{ checked: true, reason: {}, existing: true }, { checked: true, reason: {} }]);
+assert.ok(!resumed.bad && resumed.text.includes('reuses a campaign already on the account'));
+assert.ok(!resumed.text.includes('no other campaign'));
 assert.ok(rvDupVerdict([{ checked: false }]).text.includes('cannot be ruled out'));
 """
 
