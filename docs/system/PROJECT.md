@@ -670,6 +670,13 @@ account map under it holds Available accounts, the assignment blocks, My buyers
 and Campaign managers, and carries the feed's own accounts. Its list of countries
 and accounts, with totals and search, is drawn only in a period comparison.
 
+The feed draws the accounts of `#ct-own-accounts` without waiting for
+`/api/company-traffic` (`offline()` in `company_traffic.js`), and keeps them when
+that request fails or takes over a minute. They can be opened and managed then.
+A lead's team accounts, from `/api/team-accounts`, stand in the group "Team
+accounts" until the traffic says their countries. `why`, `next` and `held` of an
+account are the words under its line and its Retry, one queued status read.
+
 Open, Prepare Builder and device transfers require the current assignment.
 [Status details](OPERATIONAL_STATUS.md) distinguish the last successful Hub
 check from an account observation. Manage campaigns opens the existing country

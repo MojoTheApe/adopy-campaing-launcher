@@ -665,7 +665,8 @@
     + '.ct-fm-window h2 { font-size: 1.05rem; margin: 0; overflow-wrap: anywhere; } .ct-fm-window h3 { font-size: .95rem; margin: 14px 0 6px; }'
     + '.ct-fm-head button { font: inherit; min-height: 34px; padding: 0 14px; cursor: pointer; color: inherit; background: var(--adopy-surface); border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); }'
     + '.ct-fm-grid { width: 100%; table-layout: fixed; } .ct-fm-grid td { white-space: normal; }'   // the campaign table scrolls in itself
-    + '.ct-fm-grid > tbody > tr:not(.hc-acct-child) { display: none; }'
+    // the account's own row says nothing here, except why its list was not read, with Retry (ACL-3636)
+    + '.ct-fm-grid > tbody > tr:not(.hc-acct-child):not(:has(.hc-rc:not([hidden]))) { display: none; }'
     + '.ct-fm-history { margin: 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }'
     + '@media (max-width: 600px) {'
     + ' .ct-table .ct-items td:has(.ct-fm-bud) { display: block; border-top: 0; padding-top: 0; text-align: left; }'

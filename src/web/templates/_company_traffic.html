@@ -134,6 +134,10 @@
 /* An account of stopped campaigns has no arrow: its name stands under the names of the others. */
 .ct-still { display: flex; align-items: baseline; gap: 6px; font-weight: 600; padding-left: 16px; outline-offset: -2px; }
 .ct-group .ct-stopped { margin-left: 2px; }
+/* ACL-3636: why an own or team account is red, under its line. */
+.ct-table .ct-reason td { border-top: 0; padding: 0 12px 8px 68px; white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
+.ct-reason b { color: var(--ct-rk); }
+#ct-root .ct-reason button { margin-left: 6px; min-height: 28px; padding: 2px 10px; font-size: 13px; }
 .ct-acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* An account name stands further in than the country name (which follows its arrow and flag), campaigns further still. */
 .ct-table .ct-acct .ct-in { padding-left: 52px; }
@@ -237,6 +241,7 @@
   #ct-search { width: 100%; }
   .ct-table td.ct-last:has(.ct-full, .ct-link, .ct-why) { display: block; border-top: 0; padding-top: 0; background: inherit; text-align: left; }
   .ct-table .ct-acct td.ct-last { padding-left: 52px; }
+  .ct-table tr.ct-reason { border-top: 0; } .ct-table .ct-reason td { padding-left: 52px; }
   .ct-table td.ct-cell { padding: 8px 8px 10px; }
   .ct-items, .ct-items tbody { display: block; width: 100%; }
   .ct-table .ct-items td { background: transparent; }

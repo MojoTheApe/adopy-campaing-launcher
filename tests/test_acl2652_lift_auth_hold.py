@@ -243,8 +243,9 @@ def test_the_row_retry_is_not_gated_on_a_failed_read_and_shows_on_home():
     assert "!bad && !closed && !hold && !S.uncertain[account]" in table
     assert "h.readBtn.dataset.hold = '1'" in table
     assert "S.holds[account].at" in table                       # since-when beside the reason
-    report = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
-    assert ".hc-rc" not in report                      # ACL-3636: nothing on Home hides Retry any more
+    # ACL-3636: "Rules and history" of the feed hides the account's own row only while there is no Retry in it
+    feed = (ROOT / "src/web/static/feed_manage.js").read_text(encoding="utf-8")
+    assert "tr:not(.hc-acct-child):not(:has(.hc-rc:not([hidden]))) { display: none; }" in feed
 
 
 BANNER_JS = r"""

@@ -3,15 +3,23 @@
 Offline browser, invented data."""
 from __future__ import annotations
 
+import os
+import time
+from urllib.parse import urlparse
+
 import pytest
 from playwright.sync_api import expect
 
+from src.web import account_state
 from tests import _acl3554_home_site as site
+from tests import test_acl3631_manage_in_feed_browser as managing
+from tests import test_acl3635_team_feed_browser as team
 from tests.test_acl3554_home_browser import home  # noqa: F401
 from tests.test_acl3555_home_actions_browser import duplicate_their_mexico_launch
 from tests.test_acl3555_home_actions_browser import home as acting  # noqa: F401
-from tests.test_acl3630_account_actions_browser import feed, menu as menu_country  # noqa: F401
+from tests.test_acl3630_account_actions_browser import Stand as ActionsStand, feed, line, menu as menu_country  # noqa: F401
 from tests.test_builder_duplicate_buttons import browser  # noqa: F401
+from tests.test_web_home import EMAIL
 
 
 @pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
@@ -124,3 +132,269 @@ def test_a_period_comparison_still_draws_its_numbers():
     html = templates.env.get_template("_account_map.html").render(amap=amap, compare=compare, mlx={})
     assert 'class="amap-head"' in html and 'id="amap-search-all"' in html and 'class="amap-grid-head"' in html
     assert 'id="amap-totals"' in html and 'class="amap-country' in html and "cmp-" in html
+
+
+# -- before the traffic is read, and without it --------------------------------
+
+SHOTS = os.environ.get("ACL_SHOTS", "")
+HOLD = {"person_lock": True, "at": time.time() - 86400, "seen": time.time() - 3600, "title": "",
+        "next": "Solve it in the open profile window, then press Retry."}
+
+
+@pytest.fixture
+def stand(browser, monkeypatch, tmp_path):  # noqa: F811
+    """A page over any stand; `held` keeps the answer of /api/company-traffic back until `release`."""
+    contexts = []
+
+    def make(cls=managing.Stand, held=False, status=200, width=1440, lead=False, theme="", clock=False, view=None, adjust=None):
+        monkeypatch.setitem(templates_globals(), "web_storage_ns", lambda: "demo")
+        amap = site.amap(monkeypatch, tmp_path) if view is None else view(site.amap(monkeypatch, tmp_path))
+        monkeypatch.setenv("MY_CM_NAME", site.ME)
+        html = site.render(monkeypatch, tmp_path, amap, "", EMAIL)
+        if lead:
+            html = html.replace('"lead": false', '"lead": true')
+        served = cls(html, team.lead_traffic() if lead else site.answer())
+        served.status, waiting = status, []
+        if adjust:
+            adjust(served)
+        plain = served.route
+
+        def route(r):
+            if held and not served.released and urlparse(r.request.url).path == "/api/company-traffic":
+                return waiting.append(r)
+            return plain(r)
+        served.released = False
+        context = browser.new_context(viewport={"width": width, "height": 900})
+        contexts.append(context)
+        page = context.new_page()
+        if clock:
+            page.clock.install()
+        page.errors, page.served, page.waiting = [], served, waiting
+        page.on("pageerror", lambda error: page.errors.append(str(error)))
+        page.route("**/*", route)
+        page.goto("https://acl.test/")
+        if theme:
+            page.evaluate("t => document.documentElement.setAttribute('data-theme', t)", theme)
+
+        def release():
+            served.released = True
+            for r in waiting:
+                plain(r)
+            waiting.clear()
+        page.release = release
+        return page
+    yield make
+    for context in contexts:
+        context.close()
+
+
+def templates_globals():
+    from src.web.app import templates
+
+    return templates.env.globals
+
+
+def country(page, name):
+    head = page.locator(f'#ct-body [data-ct-country="{name}"]')
+    if head.get_attribute("aria-expanded") != "true":
+        head.click()
+
+
+def shot(page, name):
+    if SHOTS:
+        page.screenshot(path=os.path.join(SHOTS, name + ".png"))
+
+
+def account_line(page, name):
+    return page.locator("#ct-body tr.ct-acct").filter(has=page.locator(f'.ct-acct-name:text-is("{name}")'))
+
+
+@pytest.mark.parametrize("state", ["waiting", "failed"])
+def test_an_own_account_is_opened_and_managed_without_the_traffic(stand, state):
+    page = stand(held=state == "waiting", status=200 if state == "waiting" else 500)
+    if state == "waiting":
+        expect(page.locator("#ct-body [role=status]").first).to_contain_text("Loading company traffic")
+    else:
+        expect(page.locator("#ct-body .ct-bad")).to_contain_text("could not be read")
+    expect(page.locator("#ct-body [data-ct-newcountry]")).to_be_visible()
+    expect(page.locator("#ct-body .ct-tiles, #ct-body [data-ct-advice]")).to_have_count(0)
+    country(page, "Peru")
+    account_line(page, "Demo_AM01").locator("[data-ct-account]").click()
+    box = managing.inside(page, "Demo_AM01")
+    managing.switch(box, "c:100001").click()
+    expect(page.locator("dialog[open]")).to_be_visible()
+    page.locator("dialog[open]").get_by_role("button", name="Cancel", exact=True).click()
+    shot(page, f"without-traffic-{state}")
+    if state == "waiting":
+        page.release()
+        expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+        expect(managing.switch(managing.inside(page, "Demo_AM01"), "c:100001")).to_be_visible()     # it stays open
+        expect(page.locator('#ct-body [data-ct-country][aria-expanded="true"]')).to_have_count(1)
+    assert not page.errors, page.errors
+
+
+def test_a_traffic_request_without_an_end_is_given_up_and_can_be_repeated(stand):
+    page = stand(held=True, clock=True)
+    expect(page.locator("#ct-body [role=status]").first).to_contain_text("Loading company traffic")
+    page.clock.run_for(59_000)
+    expect(page.locator("#ct-body .ct-bad")).to_have_count(0)
+    page.clock.run_for(2_000)
+    expect(page.locator("#ct-body .ct-bad")).to_contain_text("Company traffic did not answer in time.")
+    country(page, "Peru")
+    expect(account_line(page, "Demo_AM01")).to_have_count(1)
+    page.waiting.clear()
+    page.served.released = True
+    page.get_by_role("button", name="Try again").click()
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+    assert not page.errors, page.errors
+
+
+def test_a_lead_has_the_team_accounts_without_the_traffic_and_they_go_to_their_countries_with_it(stand):
+    page = stand(cls=team.Stand, held=True, lead=True)
+    country(page, "Team accounts")
+    line_ = account_line(page, team.TEAM)
+    expect(line_.locator("td.ct-owner .ct-teamtag")).to_have_count(1)
+    line_.locator("[data-ct-account]").click()
+    expect(managing.switch(managing.inside(page, team.TEAM), "c:100001")).to_be_visible()
+    assert page.served.refs[-1] == (team.TEAM, team.team_item()["assignment_ref"])
+    red = page.locator("#ct-body tr.ct-reason.ct-team")
+    expect(red).to_contain_text("Payment failed")
+    expect(red.locator("button")).to_have_count(0)                      # the buyer reads it again
+    page.release()
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+    expect(page.locator('#ct-body [data-ct-country="Team accounts"]')).to_have_count(0)
+    assert not page.errors, page.errors
+
+
+# -- the reason of a red account -------------------------------------------------
+
+def locked(view):
+    for block in view["countries"]:
+        for row in block.get("rows") or []:
+            if row["account"] == "Demo_AM02":
+                row["hold"] = HOLD
+                row["state"] = account_state.account_state(row)
+    return view
+
+
+class Reads(ActionsStand):
+    """Keeps the queue of status reads: a Retry stays in it until `reading` is emptied."""
+    reading: list = []
+
+    def route(self, r):
+        path = urlparse(r.request.url).path
+        if path == "/account-refresh/request":
+            self.reading = self.reading + [r.request.post_data]
+            return r.fulfill(json={"ok": True})
+        if path == "/account-refresh/state":
+            return r.fulfill(json={"running": False, "queued": [{"account": "Demo_AM02"}] if self.reading else [], "rows": {}, "holds": {}})
+        return super().route(r)
+
+
+@pytest.mark.parametrize("width,theme", [(1440, ""), (390, "dark")])
+def test_a_locked_account_says_why_since_when_and_what_to_do_in_sight(feed, width, theme):
+    page = feed(width=width, theme=theme, adjust=locked)
+    line(page, "Demo_AM02", "Colombia")
+    reason = page.locator("#ct-body tr.ct-reason").filter(has_text="Facebook locked")
+    expect(reason).to_be_visible()
+    expect(reason).to_contain_text("Facebook locked · since ")
+    expect(reason).to_contain_text("Solve it in the open profile window, then press Retry.")
+    expect(reason.get_by_role("button", name="Retry Demo_AM02")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    country(page, "Mexico")                                             # a disabled one: the reason, nothing to retry
+    dead = page.locator("#ct-body tr.ct-reason").filter(has_text="blocked")
+    expect(dead).to_be_visible()
+    expect(dead.locator("button")).to_have_count(0)
+    reason.scroll_into_view_if_needed()
+    shot(page, f"locked-{width}")
+    assert not page.errors, page.errors
+
+
+def test_retry_asks_for_one_read_and_takes_the_new_state_when_it_is_over(feed, monkeypatch):
+    import tests.test_acl3630_account_actions_browser as actions
+
+    monkeypatch.setattr(actions, "Stand", Reads)
+    page = feed(adjust=locked)
+    line(page, "Demo_AM02", "Colombia")
+    page.get_by_role("button", name="Retry Demo_AM02").click()
+    wait = page.get_by_role("button", name="Retry Demo_AM02")
+    expect(wait).to_have_text("Reading…")
+    expect(wait).to_be_disabled()
+    assert len(page.served.reading) == 1 and "Demo_AM02" in page.served.reading[0] and "retry" in page.served.reading[0]
+    page.served.adjust = lambda view: view                              # the read found the profile unlocked
+    page.served.reading = []
+    expect(page.locator("#ct-body tr.ct-reason").filter(has_text="Facebook locked")).to_have_count(0)
+    assert not page.errors, page.errors
+
+
+def test_retry_in_rules_and_history_is_seen_with_its_reason(stand):
+    class Held(managing.Stand):
+        asked_reads: list = []
+
+        def route(self, r):
+            path = urlparse(r.request.url).path
+            if path == "/account-refresh/state":
+                return r.fulfill(json={"ok": True, "queued": [], "rows": {}, "accounts": {}, "needs_api": False, "holds": {managing.ACC: {
+                    "kind": "checkpoint", "at": 1_800_000_000.0, "reason": "Meta asks to confirm this account.", "next": "Then press Retry."}}})
+            if path == "/account-refresh/request":
+                self.asked_reads = self.asked_reads + [r.request.post_data]
+                return r.fulfill(json={"ok": True})
+            return super().route(r)
+
+    page = stand(cls=Held)
+    expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+    country(page, "Peru")
+    account_line(page, managing.ACC).locator("[data-ct-account]").click()
+    page.locator('[data-fm="tools"]').first.click()
+    window = page.locator("dialog[open]")
+    expect(window).to_contain_text("Meta asks to confirm this account.")
+    window.get_by_role("button", name="Retry", exact=True).click()
+    page.wait_for_timeout(200)
+    assert len(page.served.asked_reads) == 1 and managing.ACC in page.served.asked_reads[0]
+    assert not page.errors, page.errors
+
+
+# -- a country known only from the accounts' own reading ---------------------------
+
+def test_a_country_only_the_own_reading_knows_is_said(feed):
+    def uruguay(view):
+        view["countries"].append({"country": "Uruguay", "key": "", "virtual": True, "from_reading": True, "rows": []})
+        return view
+    page = feed(adjust=uruguay)
+    head = page.locator("#ct-body tr.ct-group").filter(has_text="Uruguay")
+    expect(head).to_contain_text("Not on your map")
+    expect(head.locator("[data-ct-menu]")).to_have_count(0)
+    country(page, "Uruguay")
+    said = page.locator("#ct-body tr.ct-rest").filter(has_text="Uruguay is not on your map, but your accounts recorded spend here")
+    expect(said.locator("[data-ct-add]")).to_have_text("Add account")
+    assert not page.errors, page.errors
+
+
+# -- where "Open account" and Duplicate lead --------------------------------------
+
+def test_open_account_goes_to_the_account_in_the_country_of_the_campaign(feed):
+    page = feed()                                       # Demo_AM01 stands in Peru and in Chile
+    for name in ("Chile", "Peru"):
+        assert page.evaluate("c => window.aclCompanyTraffic.openAccount('Demo_AM01', c)", name)
+        at = page.evaluate("document.activeElement.getAttribute('data-f')")
+        assert at.startswith(f'account:["{name}",') and "Demo_AM01" in at
+    assert not page.errors, page.errors
+
+
+def test_open_account_takes_off_the_filters_that_hide_it_and_keeps_the_others(feed):
+    page = feed()
+    page.locator('[data-ct-market="Latam"]').click()
+    assert page.evaluate("window.aclCompanyTraffic.openAccount('Demo_AM01', 'Peru')")
+    expect(page.locator('[data-ct-market="Latam"]')).to_have_attribute("aria-pressed", "true")
+    page.locator('[data-ct-market="GCC"]').click()
+    page.locator('.ct-tile[data-ct-who="ben ortega"]').click()
+    assert page.evaluate("window.aclCompanyTraffic.openAccount('Demo_AM01', 'Peru')")
+    expect(page.locator('[data-ct-market="All"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('.ct-tile[data-ct-who="ben ortega"]')).to_have_attribute("aria-pressed", "false")
+    assert page.evaluate("document.activeElement.getAttribute('data-f')").startswith('account:["Peru",')
+    assert not page.errors, page.errors
+
+
+def test_the_builder_block_is_the_one_of_the_campaigns_country(feed):
+    page = feed()
+    assert page.evaluate("['Chile', 'Peru'].map(c => window.aclCompanyTraffic.builderSlug('Demo_AM01', c))") == ["chile", "peru"]

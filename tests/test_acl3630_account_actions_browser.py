@@ -566,7 +566,7 @@ def other_buyer(view):
     own = view["countries"]
     theirs = [{**c, "rows": [], "key": c["key"]} for c in own if c["country"] == "Peru"]
     for mc in theirs:
-        mc.update(rows_aov=[], state_counts={})
+        mc.update(state_counts={})
     return {**view, "countries": theirs, "own_countries": own}
 
 

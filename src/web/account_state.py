@@ -292,14 +292,3 @@ def state_counts(states) -> dict:
         out[s["key"]] += 1
     out["all"] = sum(out[k] for k in STATE_ORDER)
     return out
-
-
-def sort_rows(rows: list[dict]) -> list[dict]:
-    """Active → Issue → Dead → New → Unknown, внутри — по спенду убыв."""
-    def key(r):
-        try:
-            sp = float(r.get("spend") or 0)
-        except (TypeError, ValueError):
-            sp = 0.0
-        return (STATE_ORDER.index(r["state"]["key"]), -sp, str(r.get("account") or "").casefold())
-    return sorted(rows, key=key)

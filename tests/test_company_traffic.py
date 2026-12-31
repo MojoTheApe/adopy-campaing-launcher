@@ -621,13 +621,13 @@ def test_own_accounts_carry_the_keys_the_traffic_rows_are_matched_by():
                                {"account": "Demo_A2"}))
     # ACL-3630: each item also carries what the actions of an own account need, without ids of profiles or proxies
     actions = {"key": "CR", "note": "", "has_profile": False, "act_id": "", "read_at": "|"}
-    assert got == {"available": True, "choices": [], "empty": False, "other_buyer": False,
+    assert got == {"available": True, "choices": [], "empty": False, "other_buyer": False, "reading": [],
                    "countries": [{"country": "Costa Rica", "code": "CR", "market": "Latam", "key": "CR", "count": 2, "elsewhere": 0}],
                    "items": [
         {"country": "Costa Rica", "code": "CR", "market": "Latam", "account": "Demo_A1 CR", "alias": "Demo_B1",
-         "keys": ["demo_a1", "demo_b1"], "state": "issue", "status": "blocked", **actions},
+         "keys": ["demo_a1", "demo_b1"], "state": "issue", "status": "blocked", "why": "blocked", "next": "", "held": False, **actions},
         {"country": "Costa Rica", "code": "CR", "market": "Latam", "account": "Demo_A2", "alias": "",
-         "keys": ["demo_a2", "demo_a2"], "state": "unknown", "status": "", **actions}]}
+         "keys": ["demo_a2", "demo_a2"], "state": "unknown", "status": "", "why": "", "next": "", "held": False, **actions}]}
 
 
 @pytest.mark.parametrize("amap", [None, {"accounts_unavailable": True, "countries": []}])
