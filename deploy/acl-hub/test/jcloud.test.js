@@ -319,6 +319,27 @@ test("a shorter pause does not cut a longer one", async (t) => {
   assert.ok((await findStocks(api(env), "abc")).error.retry_after_seconds > 290);
 });
 
+test("a pause wins over another failure of a parallel read, and a longer stored pause is shown", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const rows = Array.from({ length: 300 }, (_, i) => landing(i + 1, `p${i}_i_1_sa`));
+  const env = hub();
+  upstream(t, { rows, hook: (url) => (/page=2&/.test(url.search) ? new Response("", { status: 500 })
+    : /page=3&/.test(url.search) ? new Response("", { status: 429, headers: { "retry-after": "200" } }) : null) });
+  const expected = { ok: false, error: { code: "upstream_error", retry_after_seconds: 200, paused: true } };
+  assert.deepEqual(await (await search(env, body)).json(), expected);
+  // The failure was not stored with the search: the next request meets the pause itself.
+  assert.deepEqual(await (await search(env, body)).json(), expected);
+
+  const other = hub();
+  upstream(t, { hook: () => {
+    other.DB.raw.prepare("INSERT OR REPLACE INTO jcloud_limits (key, expires_at) VALUES ('pause', ?)").run(now + 300_000);
+    return new Response("", { status: 429, headers: { "retry-after": "40" } });
+  } });
+  assert.equal((await findStocks(api(other), "abc")).error.retry_after_seconds, 300);
+});
+
 test("repeated pauses do not keep an old partial list", async (t) => {
   t.mock.method(console, "error", () => {});
   let now = Date.now(), limited = true;

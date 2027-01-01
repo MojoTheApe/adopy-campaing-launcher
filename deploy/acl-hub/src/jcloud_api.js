@@ -100,8 +100,11 @@ export class JCloudApi {
   async #pause(retryAfter) {
     const seconds = Math.min(PAUSE_S[1], Math.max(PAUSE_S[0], Math.ceil(retryAfter)));
     const refusal = this.#refuse(seconds);
-    await this.db.prepare(`INSERT INTO jcloud_limits (key, expires_at) VALUES ('pause', ?)
-      ON CONFLICT (key) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at)`).bind(Date.now() + seconds * 1000).run();
+    const stored = await this.db.prepare(`INSERT INTO jcloud_limits (key, expires_at) VALUES ('pause', ?)
+      ON CONFLICT (key) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at)
+      RETURNING expires_at`).bind(Date.now() + seconds * 1000).first();
+    // A longer pause stored meanwhile (another isolate) is the one the caller has to wait out.
+    refusal.retryAfter = Math.max(refusal.retryAfter, Math.ceil((stored.expires_at - Date.now()) / 1000));
     console.error(`jcloud: HTTP 429, all calls paused for ${seconds} s`);
     return refusal;
   }
