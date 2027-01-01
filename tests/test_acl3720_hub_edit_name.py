@@ -9,7 +9,7 @@ from config import paths
 from src.web import account_move
 from src.web import user_accounts as ua
 from tests.test_acl3603_accounts_follow_the_person import (  # noqa: F401 - the Hub double
-    A, _save, computer, hub, shown, sign_in, write_map)
+    A, Client, _save, computer, hub, shown, sign_in, write_map)
 
 ONE, TWO, THREE = "Alpha 1", "Alpha  1", "Alpha   1"
 
@@ -310,3 +310,68 @@ def test_the_builder_drops_twins_only_when_both_are_removed(hub, computer, monke
     ua.remove_accounts([TWO], http)
     ua.sync()
     assert ua._name_key(ONE) in access._removed() and shown() == {}
+
+
+def remove_on_screen(name):
+    from src.web import app
+
+    answer = Client(app.app).post("/account-map-remove", json={"account_name": name}).json()
+    assert answer["ok"], answer
+
+
+@pytest.mark.parametrize("gone, there", [(ONE, TWO), (TWO, ONE)])
+def test_removing_a_second_row_of_this_computer_leaves_the_hub_account(hub, computer, monkeypatch, gone, there):
+    computer()
+    hub.give(A, there, profile_id="p-2")
+    sign_in(A)
+    write_map(paths.get_ad_account_map_path(), [{"account_name": there, "profile_id": "p-2"},
+                                                {"account_name": gone, "profile_id": "p-1"}])
+    ua.sync()
+    monkeypatch.setattr(ua, "_urllib_http", removing(hub))
+
+    remove_on_screen(gone)
+    ua.sync()
+
+    assert hub.names(A) == [there] and list(shown()) == [there]
+
+
+@pytest.mark.parametrize("gone", [ONE, TWO])
+def test_an_updated_computer_reads_the_list_again_and_knows_its_twins(hub, computer, monkeypatch, gone):
+    other = TWO if gone == ONE else ONE
+    computer()
+    give(hub, ONE, TWO)
+    sign_in(A)
+    ua.sync()
+    monkeypatch.setattr(ua, "_urllib_http", removing(hub))
+    path = ua._own(ua._STATE_FILE)                  # the state as the previous version saved it: etag, no `hub`
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert state.pop("etag") and state.pop("hub")
+    ua.sync()                                       # a fresh etag, as that version would hold
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state.pop("hub"), state.pop("twins", None)
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    ua.sync()
+    hub.rows[A][gone]["removed_at"] = "2026-02-02"
+    ua.sync()
+    assert list(shown()) == [other]
+    remove_on_screen(gone)
+
+    assert hub.names(A) == [other]
+
+
+def test_a_sheet_name_spelled_like_the_removed_twin_keeps_the_other_on_the_overview(hub, computer, monkeypatch):
+    from src.analysis_agent import gsheet_accounts
+    from src.web import app
+
+    computer()
+    give(hub, ONE, TWO)
+    sign_in(A)
+    ua.sync()
+    monkeypatch.setattr(ua, "_urllib_http", removing(hub))
+    monkeypatch.setattr(gsheet_accounts, "fetch_account_rows", lambda: [{"account_label": ONE}])
+
+    remove_on_screen(ONE)
+    accounts = Client(app.app).get("/api/accounts-overview").json()["accounts"]
+
+    assert [a["label"] for a in accounts] == [TWO]

@@ -214,13 +214,15 @@ def _save_state(names: list[str], etag: str, removed: list[str] | None = None,
                 twins: set[str] | None = None) -> None:
     old = load_state()
     removed = old["removed"] if removed is None else removed
+    # ACL-3720: no `hub` key until a list of the Hub was read: without it the next sync asks for the whole list.
+    known = hub is not None or "hub" in _load_json(_own(_STATE_FILE))
     _write_json(_own(_STATE_FILE), {
         "names": sorted(set(names), key=str.casefold), "etag": etag,
         "removed": sorted(set(removed), key=str.casefold),
         "twins": sorted(set(old["twins"] if twins is None else twins) & {_exact(n) for n in removed}),
         "signin_prompted": old["signin_prompted"] if signin_prompted is None else signin_prompted,
         "placed": sorted(set(old["placed"] if placed is None else placed)),
-        "hub": sorted(set(old["hub"] if hub is None else hub)),
+        **({"hub": sorted(set(old["hub"] if hub is None else hub))} if known else {}),
     })
 
 
@@ -711,7 +713,9 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
 
     mark = next(_order)                          # removals made from here on are newer than anything read below
     state = load_state()
-    etag = "" if not web and hub_fill.map_changed() else state["etag"]
+    # ACL-3720: after an update the Hub spellings are not known yet; "not modified" would keep it so.
+    unread = "hub" not in _load_json(_own(_STATE_FILE))
+    etag = "" if unread or (not web and hub_fill.map_changed()) else state["etag"]
     for attempt in (0, 1):
         try:
             status, hdrs, data = _get_my_accounts(http, key, etag)
@@ -1149,9 +1153,10 @@ def restore(names: Iterable[str]) -> None:
         _save_state(state["names"], "", removed=[n for n in state["removed"] if not back(n)])
 
 
-def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]:
+def remove_accounts(names: Iterable[str], http: Http | None = None, *, rows: "Iterable[str]" = ()) -> list[str]:
     """Remove the person's accounts: gone from the lists at once, then told to the Hub.
 
+    `rows`: the map names as they were before the caller took the removed rows out (ACL-3720: to see twins).
     Returns the names still waiting for the Hub; they are sent with a later sync and never dropped before it
     accepted them."""
     names = list({_exact(n): str(n).strip() for n in names if str(n or "").strip()}.values())
@@ -1164,10 +1169,11 @@ def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]
     # A removal still waiting for a name that differs only in spaces stays.
     spelled = {_exact(n) for n in names}
     waiting = [n for n in pending_removals(email) if _name_key(n) in keys and _exact(n) not in spelled]
-    _edit_queue(email, drop=keys, add=waiting + names, drop_adds=spelled)
     state = load_state()
+    # ACL-3720: the twin marks are saved before the queue: a sync running meanwhile must not see one without the other.
     _save_state(state["names"], "", removed=[n for n in state["removed"] if _exact(n) not in spelled] + names,
-                twins=_twin_marks(names, state["hub"]))
+                twins=_twin_marks(names, state["hub"], [*rows] or [*_map_countries()]))
+    _edit_queue(email, drop=keys, add=waiting + names, drop_adds=spelled)
     key = load_key()
     if key:
         flush_removals(http or _urllib_http, key)
