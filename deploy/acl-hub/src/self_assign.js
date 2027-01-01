@@ -253,15 +253,15 @@ export async function handleSelfRemove(request, env) {
     return json({ error: "account_names required" }, 400);
   }
   if (names.length > SELF_ADD_MAX_ROWS) return json({ error: "too many rows" }, 400);
-  const wanted = new Set(names.map((n) => keyOf(n.trim())));
+  const wanted = new Set(names.map((n) => assignmentNameKey(n.trim())));
   try {
     const [rows, links] = await env.DB.batch([
       env.DB.prepare("SELECT account_name FROM account_assignments WHERE user_email = ? AND removed_at IS NULL").bind(user.email),
       env.DB.prepare("SELECT DISTINCT account_name FROM user_links WHERE user_email = ? AND removed_at IS NULL").bind(user.email),
     ]);
     const nowIso = new Date().toISOString();
-    const mine = rows.results.map((r) => r.account_name).filter((n) => wanted.has(keyOf(n)));
-    const linked_ = links.results.map((r) => r.account_name).filter((n) => wanted.has(keyOf(n)));
+    const mine = rows.results.map((r) => r.account_name).filter((n) => wanted.has(assignmentNameKey(n)));
+    const linked_ = links.results.map((r) => r.account_name).filter((n) => wanted.has(assignmentNameKey(n)));
     const statements = [
       ...mine.flatMap((n) => [logRemove(env, nowIso, user.email, user.email, n), env.DB.prepare(
         "UPDATE account_assignments SET removed_at = ? WHERE user_email = ? AND account_name = ? AND removed_at IS NULL")
