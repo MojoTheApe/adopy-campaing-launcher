@@ -202,17 +202,22 @@ def load_state() -> dict:
             "signin_prompted": bool(state.get("signin_prompted")),
             # ACL-3720: active names exactly as the last list of the Hub spelled them (`names` are map spellings)
             "hub": [n for n in state.get("hub") or [] if isinstance(n, str)],
+            # ACL-3720: removed names saved as twins: the Hub listed both spellings when they were removed
+            "twins": [n for n in state.get("twins") or [] if isinstance(n, str)],
             # ACL-2950: аккаунты, которым синхронизация уже определила страну на карте Home (ключи имён)
             "placed": [n for n in placed if isinstance(n, str)] if isinstance(placed, list) else []}
 
 
 def _save_state(names: list[str], etag: str, removed: list[str] | None = None,
                 signin_prompted: bool | None = None,
-                placed: list[str] | None = None, hub: list[str] | None = None) -> None:
+                placed: list[str] | None = None, hub: list[str] | None = None,
+                twins: set[str] | None = None) -> None:
     old = load_state()
+    removed = old["removed"] if removed is None else removed
     _write_json(_own(_STATE_FILE), {
         "names": sorted(set(names), key=str.casefold), "etag": etag,
-        "removed": sorted(set(old["removed"] if removed is None else removed), key=str.casefold),
+        "removed": sorted(set(removed), key=str.casefold),
+        "twins": sorted(set(old["twins"] if twins is None else twins) & {_exact(n) for n in removed}),
         "signin_prompted": old["signin_prompted"] if signin_prompted is None else signin_prompted,
         "placed": sorted(set(old["placed"] if placed is None else placed)),
         "hub": sorted(set(old["hub"] if hub is None else hub)),
@@ -343,6 +348,17 @@ def _name_key(name: str) -> str:
 def _exact(name: str) -> str:
     """One spelling of a name: letter case aside, spaces as they are (unlike `_name_key`)."""
     return str(name or "").strip().casefold()
+
+
+def _twin_marks(new: Iterable[str], *lists: "list[str]") -> set[str]:
+    """ACL-3720: the saved twin marks with those for the names `new`, removed just now; `lists` are Hub lists."""
+    marks = set(load_state()["twins"])
+    known = {_name_key(n) for n in marks}
+    for names in lists:
+        spellings = {_exact(n) for n in names}
+        keys = [_name_key(n) for n in spellings]
+        known |= {k for k in keys if keys.count(k) > 1}
+    return marks | {_exact(n) for n in new if _name_key(n) in known}
 
 
 def _rule_split(name: str):
@@ -762,16 +778,21 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     # only, another spelling). What is assigned on the Hub now (re-added on another computer) is listed again.
     listed = [str(a.get("account_name") or "").strip() for a in data["accounts"]
               if isinstance(a, dict) and not a.get("removed_at")]
-    active = {_exact(n) for n in listed}          # ACL-3720: a twin being listed does not bring the removed one back
     now = load_state()["removed"]                # the person may have removed or added while the list was read
     removed_now = _since(me(), mark, "remove")
     waiting = pending_removals(_email_of(key)) + [n for n in now if _name_key(n) in removed_now]
-    leaving = {_exact(n) for n in waiting}
-    kept = [n for n in now if _exact(n) not in active]
-    removed = list({_exact(n): n for n in kept + result["removed"] + waiting
-                    if _exact(n) not in active or _exact(n) in leaving}.values())
+    before = {_exact(n) for n in now}
+    marks = _twin_marks([n for n in result["removed"] + waiting if _exact(n) not in before], state["hub"], listed)
+
+    def among(names: "list[str]"):  # ACL-3720: a saved twin is its exact spelling; any other name ignores spaces
+        exact, keys = {_exact(n) for n in names}, {_name_key(n) for n in names}
+        return lambda n: _exact(n) in exact if _exact(n) in marks else _name_key(n) in keys
+
+    active, leaving = among(listed), among(waiting)
+    kept = [n for n in now if not active(n)]
+    removed = list({_exact(n): n for n in kept + result["removed"] + waiting if not active(n) or leaving(n)}.values())
     changed = result["changed"] or {_exact(n) for n in removed} != {_exact(n) for n in state["removed"]}
-    _save_state(result["names"], str(hdrs.get("etag") or ""), removed=removed, hub=listed)
+    _save_state(result["names"], str(hdrs.get("etag") or ""), removed=removed, hub=listed, twins=marks)
     out = {"ok": True, "status": "updated", "changed": changed, "removed": len(removed), **_flush_out(flushed)}
     if waits or not completed:
         out["message"] = STILL_WAITING
@@ -1083,14 +1104,11 @@ EXACT = "\x00"
 
 
 def removed_keys() -> set[str]:
-    """Name keys of the accounts this person removed (or had removed): no list of accounts shows them. While the Hub
-    lists the name under another spacing (a twin), only the exact spelling is hidden (`EXACT` + name)."""
+    """Name keys of the accounts this person removed (or had removed): no list of accounts shows them. Of a saved
+    twin only the exact spelling is hidden (`EXACT` + name)."""
     state = load_state()
-    out = set()
-    for n in state["removed"] + pending_removals(me()):
-        twin = any(_name_key(h) == _name_key(n) and _exact(h) != _exact(n) for h in state["hub"])
-        out.add(EXACT + _exact(n) if twin else _name_key(n))
-    return out
+    return {EXACT + _exact(n) if _exact(n) in state["twins"] else _name_key(n)
+            for n in state["removed"] + pending_removals(me())}
 
 
 def is_removed(label: str, removed: "set[str] | None" = None) -> bool:
@@ -1148,7 +1166,8 @@ def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]
     waiting = [n for n in pending_removals(email) if _name_key(n) in keys and _exact(n) not in spelled]
     _edit_queue(email, drop=keys, add=waiting + names, drop_adds=spelled)
     state = load_state()
-    _save_state(state["names"], "", removed=[n for n in state["removed"] if _exact(n) not in spelled] + names)
+    _save_state(state["names"], "", removed=[n for n in state["removed"] if _exact(n) not in spelled] + names,
+                twins=_twin_marks(names, state["hub"]))
     key = load_key()
     if key:
         flush_removals(http or _urllib_http, key)
@@ -1158,16 +1177,16 @@ def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]
 def listed_as(names: "list[str]", name: str) -> "str | None":
     """ACL-3720: the one rule for everything sent to the Hub - which account of its list `name` is.
 
-    Its exact spelling; else the single one differing in spaces, and only while this computer knows no other spelling
-    (a map row, a removed name). `name` itself when nothing like it is listed. None: nothing may be sent."""
+    Its exact spelling; else the single one differing in spaces - unless the name is a known twin (two spellings in the
+    map, or a removed name saved as a twin). `name` itself when nothing like it is listed. None: nothing may be sent."""
     key = _name_key(name)
     near = [n for n in names if _name_key(n) == key]
     if own := [n for n in near if _exact(n) == _exact(name)]:
         return own[0]
     if not near:
         return hub_name(names, name) or name           # another name of the account by an explicit rule
-    here = [*_map_countries(), *load_state()["removed"], *pending_removals(me())]
-    if len(near) > 1 or any(_name_key(x) == key and _exact(x) != _exact(name) for x in here):
+    rows = {_exact(n) for n in _map_countries() if _name_key(n) == key}
+    if len(near) > 1 or len(rows) > 1 or any(_name_key(n) == key for n in load_state()["twins"]):
         return None
     return near[0]
 

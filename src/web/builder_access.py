@@ -138,8 +138,12 @@ def _link_on_home(account, country, home):
 
 def _removed():
     """Accounts the person removed (ACL-3601): kept out until they are chosen again."""
-    # ACL-3720: a removed twin takes nothing away here - the Builder reads both spellings as one account.
-    return {n for n in user_accounts.removed_keys() if not n.startswith(user_accounts.EXACT)}
+    # ACL-3720: the Builder reads both spellings of a twin as one account: it goes out when no spelling of it is left.
+    keys, mark = user_accounts.removed_keys(), user_accounts.EXACT
+    left = {user_accounts._name_key(n) for n in user_accounts.load_state()["hub"]  # noqa: SLF001
+            if not user_accounts.is_removed(n, keys)}
+    gone = {user_accounts._name_key(k[len(mark):]) for k in keys if k.startswith(mark)}  # noqa: SLF001
+    return {k for k in keys if not k.startswith(mark)} | (gone - left)
 
 
 def _out_of_builder(account, country, who):
@@ -153,7 +157,9 @@ def _show_again(account, country, who):
     from src.web import builder_hidden
     from src.web.buyer import get_selected_cm
     builder_hidden.unhide(get_selected_cm(), country, _out_of_builder(account, country, who))
-    user_accounts.restore(name for name in _removed() if who[name] == who[account])
+    if any(who[name] == who[account] for name in _removed()):        # ACL-3720: a saved twin needs its exact name
+        gone = user_accounts.load_state()["removed"] + user_accounts.pending_removals(user_accounts.me())
+        user_accounts.restore([name for name in gone if who[name] == who[account]])
 
 
 def place_earlier_choices():

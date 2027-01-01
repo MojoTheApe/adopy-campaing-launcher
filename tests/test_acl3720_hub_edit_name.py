@@ -248,11 +248,65 @@ def test_an_account_without_a_twin_is_saved_and_removed_as_before(hub, computer,
     assert hub.names(A) == [] and shown() == {}
 
 
-def test_another_spacing_than_the_only_map_row_has_is_not_sent(signed):
-    give(signed, ONE)
-    write_map(paths.get_ad_account_map_path(), [{"account_name": ONE}])
+@pytest.mark.parametrize("typed, there", [(ONE, TWO), (TWO, ONE)])
+def test_a_removal_under_another_spacing_of_an_account_without_a_twin_is_sent(hub, computer, monkeypatch, typed, there):
+    computer()
+    hub.give(A, there, profile_id="p-2")
+    sign_in(A)
+    write_map(paths.get_ad_account_map_path(), [{"account_name": there, "profile_id": "p-2"}])
+    ua.sync()
+    http = removing(hub)
+    monkeypatch.setattr(ua, "_urllib_http", http)
 
-    ua.remove_accounts([THREE], signed)
+    ua.remove_accounts([typed], http)
+    ua.sync()
 
-    assert signed.sent("/v1/my-accounts/remove") == []
-    assert [(n["account_name"], n["reason"]) for n in ua.take_attention(A)] == [(THREE, "not_removed")]
+    assert hub.names(A) == [] and shown() == {} and ua.take_attention(A) == []
+
+
+@pytest.mark.parametrize("mapped, there", [(TWO, ONE), (ONE, TWO)])
+def test_an_account_without_a_twin_assigned_again_elsewhere_is_listed_again(hub, computer, mapped, there):
+    computer()
+    hub.give(A, there, profile_id="p-2")
+    sign_in(A)
+    write_map(paths.get_ad_account_map_path(), [{"account_name": mapped, "profile_id": "p-2"}])
+    ua.sync()
+    hub.rows[A][there]["removed_at"] = "2026-02-02"
+    ua.sync()
+    assert shown() == {}
+
+    hub.rows[A][there]["removed_at"] = None
+    ua.sync()
+
+    assert list(shown()) == [mapped]
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_a_change_queued_with_single_spaces_still_reaches_its_account(signed, edit):
+    give(signed, TWO)
+    if edit:
+        ua.queue_pending(A, [{"account_name": ONE, "folder_id": "f-9"}], edit=True)
+        ua.flush_pending(signed, ua.load_key())
+        assert signed.rows[A][TWO]["folder_id"] == "f-9" and ua.load_pending(A) == []
+    else:
+        ua._edit_queue(A, drop=set(), add=[ONE])
+        ua.flush_removals(removing(signed), ua.load_key())
+        assert signed.names(A) == [] and ua.pending_removals(A) == []
+
+
+def test_the_builder_drops_twins_only_when_both_are_removed(hub, computer, monkeypatch):
+    from src.web import builder_access as access
+
+    computer()
+    give(hub, ONE, TWO)
+    sign_in(A)
+    http = removing(hub)
+    monkeypatch.setattr(ua, "_urllib_http", http)
+
+    ua.remove_accounts([ONE], http)
+    ua.sync()
+    assert ua._name_key(ONE) not in access._removed()
+
+    ua.remove_accounts([TWO], http)
+    ua.sync()
+    assert ua._name_key(ONE) in access._removed() and shown() == {}
