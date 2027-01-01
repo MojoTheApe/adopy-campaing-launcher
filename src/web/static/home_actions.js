@@ -78,7 +78,7 @@
     var s = said[box._haId], line = box.querySelector('.ha-said');
     if (line) line.remove();
     box.querySelectorAll('button[data-ha="raise"], button[data-ha="stop"]').forEach(function (b) { b.disabled = !!s && s.tone === 'busy'; });
-    if (!s) return;
+    if (!s || box.dataset.quiet) return;
     line = el('span', s.text, 'ha-said ha-' + s.tone);
     line.setAttribute('role', 'status');
     line.title = s.text;
@@ -230,7 +230,7 @@
       var b = el('button', text, 'ha-b' + (cls ? ' ' + cls : ''));
       b.type = 'button';
       b.setAttribute('data-ha', kind);
-      b.setAttribute('data-f', 'ha:' + kind + ':' + box._haId);   // keeps the focus over redraws
+      b.setAttribute('data-f', 'ha:' + kind + ':' + box._haId + (box.dataset.place || ''));   // keeps the focus over redraws
       b.addEventListener('click', function () { action(row, b); });
       if (kind === 'stop') { b.title = stopsWhat(row); b.setAttribute('aria-label', 'Stop: ' + stopsWhat(row)); }
       box.appendChild(b);

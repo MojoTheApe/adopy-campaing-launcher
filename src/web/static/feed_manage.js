@@ -14,7 +14,7 @@
   var ticks = new Set();                // entry + item of the ticked rows
   var notes = Object.create(null);      // entry + item -> { text, tone }: what the last command said
   var busy = new Set();
-  var shown = Object.create(null);      // entry -> { kind, items, data } as drawn last
+  var shown = Object.create(null);      // entry -> { items, kinds, data } as drawn last; kinds: key -> campaigns, adsets or ads
   var pop = null;                       // the budget window: what it was opened for and what is typed in it
   var tools = new Map();                // account -> its window with the campaign table
 
@@ -57,10 +57,11 @@
     if (!window.acmCommands) return 'Commands unavailable: the command helper did not load';
     return avail && !avail.available ? 'Commands unavailable' + (avail.reason ? ': ' + avail.reason : '') : '';
   }
-  function disabled(key) {
+  /* `target`: what the button changes. A campaign and its only ad set below it can change the same one (ACL-3682). */
+  function disabled(key, target) {
     var why = off();
     // a busy button keeps the focus, its presses do nothing
-    return why ? ' disabled title="' + esc(why) + '"' : busy.has(key) ? ' aria-disabled="true" aria-busy="true"' : '';
+    return why ? ' disabled title="' + esc(why) + '"' : busy.has(key) || (target && busy.has('id:' + target.id)) ? ' aria-disabled="true" aria-busy="true"' : '';
   }
   function plainName(v) { return String(v || '').trim().toLowerCase(); }
   /* A saved item of the account of its line. Only these are managed: each command goes to the account it is shown in. */
@@ -97,29 +98,31 @@
 
   /* -- what the rows get ---------------------------------------------------- */
 
-  /* The controls of one tab of an own account. */
-  function panel(entry, kind, data, items) {
+  /* The controls of one tab of an own account. `nodes`: its rows, { kind, x }; on Campaigns they can be of all levels. */
+  function panel(entry, data, nodes) {
     availability();
-    var drawnTab = shown[entry] = { kind: kind, items: items, data: data, rows: {}, sets: {} };
-    var level = LEVEL[kind];
+    var items = nodes.map(function (n) { return n.x; }), kinds = {};
+    nodes.forEach(function (n) { kinds[n.x.key] = n.kind; });
+    var drawnTab = shown[entry] = { items: items, kinds: kinds, data: data, rows: {}, sets: {} };
     function attrs(what, x) {
       return ' data-fm="' + what + '" data-fm-of="' + esc(entry) + '" data-fm-key="' + esc(x.key) + '" data-f="fm:' + what + ':' + esc(id(entry, x.key)) + '"';
     }
-    function button(what, x, text, cls, title) {
-      return '<button type="button" class="ha-b' + cls + '"' + attrs(what, x) + disabled(id(entry, x.key)) +
+    function button(what, x, target, text, cls, title) {
+      return '<button type="button" class="ha-b' + cls + '"' + attrs(what, x) + disabled(id(entry, x.key), target) +
         (off() ? '' : ' title="' + esc(title) + '"') + ' aria-label="' + esc(text + ': ' + title) + '">' + text + '</button>';
     }
     return {
       own: function (x) { return own(entry, x); },
-      lead: function (x) {
-        if (!own(entry, x)) return '';
-        var key = id(entry, x.key), words = 'the ' + WORD[level] + ' ' + name(x);
+      /* `arrow` opens the row: it stands between the checkbox and the switch. */
+      lead: function (x, arrow) {
+        if (!own(entry, x)) return arrow;
+        var key = id(entry, x.key), words = 'the ' + WORD[LEVEL[kinds[x.key]]] + ' ' + name(x);
         var box = '<input type="checkbox" class="ct-fm-tick"' + attrs('tick', x) + (ticks.has(key) ? ' checked' : '') +
-          ' aria-label="' + esc('Tick ' + words) + '">';
+          ' aria-label="' + esc('Tick ' + words) + '">' + arrow;
         if (!on(x) && x.status !== 'PAUSED') return box;
         var say = (on(x) ? 'Turn off ' : 'Turn on ') + words;
         return box + '<button type="button" role="switch" class="ct-fm-sw"' + attrs('switch', x) + ' aria-checked="' + on(x) + '" aria-label="' + esc(say) +
-          '"' + disabled(key) + (off() ? '' : ' title="' + esc(say) + '"') + '></button>';
+          '"' + disabled(key, x) + (off() ? '' : ' title="' + esc(say) + '"') + '></button>';
       },
       note: function (x) {
         var n = notes[id(entry, x.key)];
@@ -127,23 +130,24 @@
       },
       budget: function (x, plain) {
         if (!own(entry, x)) return plain;
-        var o = owner(x, kind, data);
+        var o = owner(x, kinds[x.key], data);
         if (!o) return plain || (x.budget && x.budget.kind === 'ad_sets' ? '<span class="ct-muted">ad sets</span>' : '');
         if (o.shared) return '<span class="ct-muted ct-fm-bud" title="The budget is set on the campaign">campaign</span>';
         var b = o.x.budget;
-        return '<button type="button" class="ct-fm-bud"' + attrs('budget', x) + disabled(id(entry, x.key)) + (off() ? '' : ' title="Change the budget"') +
+        return '<button type="button" class="ct-fm-bud"' + attrs('budget', x) + disabled(id(entry, x.key), o.x) + (off() ? '' : ' title="Change the budget"') +
           ' aria-label="' + esc('Budget ' + money(b.amount, b.currency) + ' of the ' + WORD[o.level] + ' ' + name(o.x) + ', change') + '">' +
           money(b.amount, b.currency) + (b.kind === 'lifetime' ? ' <span class="ct-muted">lifetime</span>' : '') + ' <span aria-hidden="true">✎</span></button>';
       },
       actions: function (x, rows) {
+        var kind = kinds[x.key];
         if (!own(entry, x) || kind === 'ads') return '';
         var html = '', o = owner(x, kind, data), t = stops(x, kind, data);
         function advised(a) { return rows.some(function (r) { return r.advice === a; }); }
         if (o && on(x)) {
-          html += button('raise', x, 'Raise budget', advised('raise') ? ' ha-go' : '',
+          html += button('raise', x, o.x, 'Raise budget', advised('raise') ? ' ha-go' : '',
             'Raises the budget of the ' + WORD[o.level] + ' ' + name(o.x));
         }
-        if (on(t.x)) html += button('stop', x, 'Stop', advised('stop') ? ' ha-no' : '', 'Stops the ' + WORD[t.level] + ' ' + name(t.x));
+        if (on(t.x)) html += button('stop', x, t.x, 'Stop', advised('stop') ? ' ha-no' : '', 'Stops the ' + WORD[t.level] + ' ' + name(t.x));
         return html && '<span class="ct-fm-acts">' + html + '</span>';
       },
       /* The statistics rows that stand on a drawn item: Duplicate copies from them. */
@@ -153,6 +157,7 @@
       /* The bar beside the tabs, asked after the rows: only rows that are on the screen count. */
       bar: function () {
         var picked = ticked(entry), n = picked.length;
+        var sets = ofKind(entry, picked, 'adsets').length, ads = ofKind(entry, picked, 'ads').length;
         var html = '<span class="ct-fm-bar">';
         function act(what, text, why) {
           return '<button type="button" data-fm="' + what + '" data-fm-of="' + esc(entry) + '" data-f="fm:' + what + ':' + esc(entry) + '"' +
@@ -161,9 +166,9 @@
         if (!n) html += items.some(function (x) { return own(entry, x); }) ? '<span class="ct-muted">Tick rows to change several at once</span>' : '';
         else {
           var copies = withTraffic(entry, picked).length;
-          html += '<span class="ct-muted" role="status">' + n + ' ticked</span>' + act('on', 'Turn on') + act('off', 'Turn off') +
-            (kind === 'ads' ? '' : act('bulkraise', 'Raise budget')) + (kind === 'adsets' ? act('bid', 'Set bid') : '') +
-            (kind === 'ads' ? '' : act('duplicate', 'Duplicate', copies ? '' : 'The ticked rows have no traffic to copy'));
+          html += '<span class="ct-muted" role="status">' + n + ' ticked' + (waiting === entry ? '. Still being changed: wait for the result' : '') + '</span>' + act('on', 'Turn on') + act('off', 'Turn off') +
+            (ads === n ? '' : act('bulkraise', 'Raise budget')) + (sets ? act('bid', 'Set bid') : '') +
+            (ads === n ? '' : act('duplicate', 'Duplicate', copies ? '' : 'The ticked rows have no traffic to copy'));
         }
         // ACL-3635: rules are each person's own, so a lead has only the history of a team account
         var team = (feed.entry(entry) || {}).team;
@@ -176,6 +181,7 @@
     var s = shown[entry];
     return s ? s.items.filter(function (x) { return own(entry, x) && ticks.has(id(entry, x.key)); }) : [];
   }
+  function ofKind(entry, picked, kind) { return picked.filter(function (x) { return shown[entry].kinds[x.key] === kind; }); }
   /* The ticked rows that have a Duplicate button: only those with traffic. */
   function withTraffic(entry, picked) {
     return picked.filter(function (x) { return shown[entry].rows[x.key]; });
@@ -207,7 +213,18 @@
     };
   }
   function firstOf(rows) { return JSON.parse(rows[0].key); }
-  function hold(rows, yes) { rows.forEach(function (r) { if (yes) busy.add(r.key); else busy.delete(r.key); }); }
+  function hold(rows, yes) {
+    rows.forEach(function (r) { [r.key, 'id:' + r.id].forEach(function (k) { if (yes) busy.add(k); else busy.delete(k); }); });
+  }
+  function taken(r) { return busy.has(r.key) || busy.has('id:' + r.id); }
+  /* Every ticked row is being changed already: the bar says so until a result comes or the ticks change. */
+  var waiting = '';
+  function wait(entry) { waiting = entry; feed.redraw(); }
+  /* `s`: the rows `x` was ticked in. An open window keeps its own: a refresh can take the row away. */
+  function raising(entry, x, s) {
+    var o = owner(x, s.kinds[x.key], s.data);
+    return busy.has(id(entry, x.key)) || !!(o && busy.has('id:' + o.x.id));
+  }
 
   /* Only what Meta confirmed changes on the screen. */
   function apply(res) {
@@ -243,6 +260,7 @@
   }
   function done(rows, results) {
     hold(rows, false);
+    waiting = '';                                     // the account can also stand in the line of another country
     if (results.some(function (r) { return r && r.applied.length; }) && window.aclAccountRefresh) window.aclAccountRefresh.load();
     feed.redraw();
   }
@@ -250,7 +268,8 @@
   /* One command of one account: `note` says in the confirmation what it does. */
   function command(rows, request, note) {
     var home = window.acmCommands.home;
-    rows = rows.filter(function (r) { return !busy.has(r.key); });
+    if (rows.length && rows.every(taken)) { wait(firstOf(rows)[0]); return; }
+    rows = rows.filter(function (r) { return !taken(r); });
     if (!rows.length) return;
     var at = firstOf(rows), refocus = focusOf(at[0], at[1]), sent = false;
     hold(rows, true); say(rows, 'Previewing…', 'busy'); feed.redraw(); refocus();
@@ -398,7 +417,7 @@
     return b;
   }
   function openBudget(entry, x, anchorKey) {
-    var s = shown[entry], o = s && owner(x, s.kind, s.data);
+    var s = shown[entry], o = s && owner(x, s.kinds[x.key], s.data);
     if (!o) return;
     var b = o.x.budget, now = b.amount, cur = b.currency, tip = suggestion(o.x), node = box();
     var every = b.kind === 'daily' ? ' a day' : ' lifetime';
@@ -456,6 +475,7 @@
   function openBulkRaise(entry, anchorKey) {
     var s = shown[entry], picked = ticked(entry), node = box();
     if (!picked.length) return;
+    if (picked.every(function (x) { return raising(entry, x, s); })) { wait(entry); return; }
     start(node, { entry: entry, anchor: anchorKey }, 'Raise budget of the ticked rows');
     node.appendChild(el('div', 'Raise the budget of ' + picked.length + ' ticked by', 'ct-fm-what'));
     var percent = field('Raise in percent', 'ct-fm-pct'), go;
@@ -476,8 +496,8 @@
       var p = Number(percent.value), jobs = new Map(), shared = [];
       close(true);
       picked.forEach(function (x) {
-        if (busy.has(id(entry, x.key))) return;          // its own command is still running
-        var o = owner(x, s.kind, s.data);
+        if (raising(entry, x, s)) return;                   // a command for it or for its budget is still running
+        var o = owner(x, s.kinds[x.key], s.data);
         if (!o) { say([{ key: id(entry, x.key) }], 'Skipped: no budget to raise here', 'warn'); return; }
         var r = row(entry, o, x), had = jobs.get(r.id);
         if (o.shared && shared.indexOf(name(o.x)) === -1) shared.push(name(o.x));
@@ -562,11 +582,12 @@
     return s && s.items.find(function (x) { return x.key === key; });
   }
   function switchMany(entry, value) {
-    var s = shown[entry], rows = ticked(entry).map(function (x) { return row(entry, { x: x, level: LEVEL[s.kind] }, x); });
+    var s = shown[entry], rows = ticked(entry).map(function (x) { return row(entry, { x: x, level: LEVEL[s.kinds[x.key]] }, x); });
     command(rows, { command: 'set_status', value: value }, (value === 'ACTIVE' ? 'Turns on ' : 'Turns off ') + 'the ticked rows.');
   }
   function bid(entry) {
-    var picked = ticked(entry), rows = picked.map(function (x) { return row(entry, { x: x, level: 'adset' }, x); });
+    var picked = ofKind(entry, ticked(entry), 'adsets'), rows = picked.map(function (x) { return row(entry, { x: x, level: 'adset' }, x); });
+    if (rows.length && rows.every(taken)) { wait(entry); return; }
     var currency = (picked.find(function (x) { return x.budget; }) || {}).budget;
     window.acmCommands.home.editValue({ title: 'Set bid', label: 'New bid', currency: (currency && currency.currency) || picked[0].currency || 'USD',
       value: '', hint: rows.length + ' ad sets. Ad sets without a manual bid are skipped.' }).then(function (v) {
@@ -593,14 +614,15 @@
     var x = key && itemOf(entry, key), s = shown[entry];
     if (x && what !== 'tick' && !own(entry, x)) { feed.redraw(); return; }      // drawn before the line got another account
     if (what === 'tick') {
+      waiting = '';
       if (t.checked) ticks.add(id(entry, key)); else ticks.delete(id(entry, key));
       feed.redraw();
     } else if (what === 'switch' && x) {
-      var level = LEVEL[s.kind], next = on(x) ? 'PAUSED' : 'ACTIVE';
+      var level = LEVEL[s.kinds[key]], next = on(x) ? 'PAUSED' : 'ACTIVE';
       command([row(entry, { x: x, level: level }, x)], { command: 'set_status', value: next },
         (next === 'ACTIVE' ? 'Turns on the ' : 'Turns off the ') + WORD[level] + ' ' + name(x) + '.');
     } else if (what === 'stop' && x) {
-      var target = stops(x, s.kind, s.data);
+      var target = stops(x, s.kinds[key], s.data);
       command([row(entry, target, x)], { command: 'set_status', value: 'PAUSED' }, 'Stops the ' + WORD[target.level] + ' ' + name(target.x) + '.' +
         (target.x === x ? '' : ' The switch of the campaign ' + name(x) + ' is not changed.'));
     } else if ((what === 'budget' || what === 'raise') && x) {
@@ -634,7 +656,7 @@
     + '#ct-root .ct-fm-sw[aria-checked="true"] { background: var(--adopy-primary); } #ct-root .ct-fm-sw[aria-checked="true"]::after { left: 16px; }'
     + '#ct-root [data-fm][aria-disabled="true"] { opacity: .55; cursor: default; }'
     + '#ct-root button.ct-fm-bud { border-style: dashed; background: none; padding: 2px 7px; min-height: 28px; white-space: nowrap; }'
-    + '.ct-items td:has(> .ct-fm-bud) { overflow: visible; }'
+    + '.ct-items td:has(> .ct-fm-bud) { overflow: visible; } .ct-items span.ct-fm-bud { font-size: 12px; white-space: nowrap; }'
     + '.ct-fm-said { display: block; font-size: 12.5px; font-weight: 400; color: var(--adopy-text-muted); white-space: normal; overflow-wrap: anywhere; }'
     + '.ct-fm-said[data-tone="ok"] { color: var(--ct-gk); } .ct-fm-said[data-tone="bad"] { color: var(--ct-rk); } .ct-fm-said[data-tone="warn"] { color: var(--ct-yk); }'
     + '.ct-fm-acts { display: inline-flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; vertical-align: middle; margin-right: 4px; }'

@@ -211,6 +211,18 @@
 @container (max-width: 1100px) { .ct-table .ct-items col:nth-child(1) { width: 20.8%; } .ct-table .ct-items col:nth-child(10) { width: 6%; } .ct-table .ct-items col:is(:nth-child(5), :nth-child(6)) { width: 6.3%; } .ct-table .ct-items col:nth-child(11) { width: 22%; } }
 .ct-table .ct-items td { white-space: normal; overflow-wrap: anywhere; }
 .ct-table .ct-items td:first-child { padding-left: 10px; }
+/* ACL-3682: a campaign opens its ad sets, an ad set its ads; each level stands further in. */
+#ct-root .ct-branch { display: inline-block; width: 20px; min-height: 24px; padding: 0; margin: 0 3px 0 0; font-size: 15px; border: 0; background: none; text-align: center; color: inherit; vertical-align: -1px; }
+.ct-table .ct-items .ct-d1 td:first-child { padding-left: 32px; } .ct-table .ct-items .ct-d2 td:first-child { padding-left: 77px; }
+@container (max-width: 1100px) { .ct-table .ct-items .ct-d1 td:first-child { padding-left: 22px; } .ct-table .ct-items .ct-d2 td:first-child { padding-left: 34px; } }
+.ct-table .ct-items .ct-d1 td { background: color-mix(in srgb, var(--adopy-surface-subtle) 55%, var(--adopy-surface)); } .ct-table .ct-items .ct-d2 td { background: var(--adopy-surface-subtle); }
+/* Lines on the left join the rows of one campaign, as in the campaign table. */
+.ct-table .ct-items .ct-d1 td:first-child { background-image: linear-gradient(var(--adopy-border-strong), var(--adopy-border-strong)); background-repeat: no-repeat; background-size: 2px 100%; background-position: 14px 0; }
+.ct-table .ct-items .ct-d2 td:first-child { background-image: linear-gradient(var(--adopy-border-strong), var(--adopy-border-strong)), linear-gradient(var(--adopy-border-strong), var(--adopy-border-strong)); background-repeat: no-repeat; background-size: 2px 100%; background-position: 14px 0, 42px 0; }
+@container (max-width: 1100px) { .ct-table .ct-items .ct-d1 td:first-child { background-position: 10px 0; } .ct-table .ct-items .ct-d2 td:first-child { background-position: 10px 0, 22px 0; } }
+/* A long name goes on under itself, not under the arrow, checkbox and switch. */
+.ct-hang { display: flex; align-items: baseline; } .ct-hang > span { flex: none; white-space: nowrap; } .ct-hang > div { min-width: 0; }
+.ct-d2 b { font-weight: 400; } .ct-kids { font-size: 12.5px; white-space: nowrap; }
 .ct-under { display: block; color: var(--adopy-text-muted); font-size: 12.5px; }
 .ct-items .ct-stopped { margin-left: 4px; }
 .ct-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--adopy-border); }
@@ -249,6 +261,9 @@
   .ct-table td.ct-cell { padding: 8px 8px 10px; }
   .ct-items, .ct-items tbody { display: block; width: 100%; }
   .ct-table .ct-items td { background: transparent; }
+  #ct-root .ct-items .ct-it td:not(:first-child) { padding-left: 10px; } #ct-root .ct-items .ct-d1 td:not(:first-child) { padding-left: 22px; } #ct-root .ct-items .ct-d2 td:not(:first-child) { padding-left: 34px; }
+  /* A finger gets more room around the arrow than it takes in the row. */
+  #ct-root .ct-branch { position: relative; } .ct-branch::after { content: ""; position: absolute; inset: -9px -3px -9px -7px; }
   .ct-items .ct-actions { justify-content: flex-start; }
   .ct-left .ct-actions { margin-left: 0; }
   .ct-cline { grid-template-columns: minmax(0, 1fr); gap: 6px; }
