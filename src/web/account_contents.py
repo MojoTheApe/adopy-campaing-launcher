@@ -238,13 +238,14 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
 
 
 def _mark_changes(campaigns: list[dict], adsets: list[dict], ads: list[dict], which: dict) -> None:
-    """ACL-3656: ``changed`` = {by, at} on a row whose last change, here or below it, was made by another person."""
+    """ACL-3656: ``changed`` = {by, at} on a row whose last change, here or below it, was made by another person than
+    the viewer and the owner of the opened assignment."""
     from src.web import team_accounts, web_child
 
     if not any(item["id"] for item in (*campaigns, *adsets, *ads)):
         return
     last: dict[str, dict] = {}
-    for change in sorted(team_accounts.changes(**which), key=lambda c: str(c.get("created_at") or "")):
+    for change in sorted(team_accounts.changes(**which) or [], key=lambda c: str(c.get("created_at") or "")):
         last.update(dict.fromkeys(change.get("saved") or [], change))
     if not last:
         return
@@ -256,7 +257,7 @@ def _mark_changes(campaigns: list[dict], adsets: list[dict], ads: list[dict], wh
             continue
         latest = max(found, key=lambda c: str(c.get("created_at") or ""))
         below.setdefault(item["parent"], []).append(latest)
-        if latest.get("by") != me and latest.get("name"):
+        if latest.get("by") != me and not latest.get("owner") and latest.get("name"):
             item["changed"] = {"by": latest["name"], "at": latest.get("created_at")}
 
 

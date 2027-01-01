@@ -41,6 +41,8 @@ INVENTORY_FILE = "campaign_inventory.json"
 NOTES_FILE = "account_notes.json"
 HISTORY_FILE = "campaign_command_history.jsonl"
 CHANGES_MAX = 200
+#: Читается только конец каждого журнала: он дописывается, то есть это свежие команды.
+HISTORY_TAIL_BYTES = 4 * 1024 * 1024
 HUB_TIMEOUT_S = 10.0
 NOTE_WAIT_S = 5.0         # вместе с Hub меньше, чем ждёт ребёнок: отказ не должен означать запись позже
 ROLES = frozenset({"admin", "team_lead", "buyer"})
@@ -257,7 +259,10 @@ def save_note(cfg: GatewayConfig, allowed: list, body: dict) -> dict:
 def _journal(path, act: str) -> list[dict]:
     """Последнее состояние каждой команды кабинета из журнала. Только чтение: `OperationStore` при загрузке пишет."""
     try:
-        lines = path.read_bytes().split(b"\n")
+        with path.open("rb") as fh:
+            start = max(0, fh.seek(0, 2) - HISTORY_TAIL_BYTES)
+            fh.seek(start)
+            lines = fh.read().split(b"\n")        # обрезанная первая строка не разберётся и пропадёт
     except OSError:
         return []
     ops: dict[str, dict] = {}
@@ -271,6 +276,11 @@ def _journal(path, act: str) -> list[dict]:
         if isinstance(op, dict) and op.get("op_id") and _canonical(op.get("act")) == act and op.get("state") != "Preview":
             ops[str(op["op_id"])] = op
     return list(ops.values())
+
+
+def _at(op: dict) -> str:
+    """Время подтверждения; у команд до ACL-3656 его нет — время превью."""
+    return str(op.get("confirmed_at") or op.get("created_at") or "")
 
 
 def _names(ask: Callable[[str], "tuple[int, Any]"]) -> dict:
@@ -291,19 +301,23 @@ def _match(email: str) -> str:
 
 def changes(cfg: GatewayConfig, allowed: list, body: dict, ask: Callable) -> dict:
     """ACL-3656: команды всех людей над одним кабинетом, который человеку виден: по `assignment_ref` или по имени
-    своего аккаунта."""
+    своего аккаунта. Только по назначению, которое Hub считает готовым; `owner` — команда владельца этого назначения."""
     if body.get("assignment_ref"):
         rows = [_row(allowed, body.get("assignment_ref"))[0]]
     else:
         rows = _named([row for row, own in allowed if own], _text(body.get("account")))
+    if body.get("assignment_ref") and rows[0].get("ready") is not True:
+        raise Refused(403, OUTSIDE)
+    rows = [row for row in rows if row.get("ready") is True]
     acts = {_canonical(row.get("ad_account_id")) or _canonical(row.get("canonical_id")) for row in rows} - {""}
     if len(acts) != 1:                          # неясно, какой это кабинет: имён нет
         return {"ok": True, "changes": []}
     act = acts.pop()
     folders = [p for p in cfg.users_dir.iterdir() if p.is_dir()] if cfg.users_dir.is_dir() else []
     found = [(folder.name, op) for folder in folders for op in _journal(folder / HISTORY_FILE, act)]
-    found.sort(key=lambda pair: str(pair[1].get("created_at") or ""), reverse=True)
+    found.sort(key=lambda pair: _at(pair[1]), reverse=True)
     viewer = {holder_of(row["user_email"]) for row, own in allowed if own}
+    owners = {holder_of(row["user_email"]) for row in rows}
     names: dict | None = None
     out = []
     for holder, op in found[:CHANGES_MAX]:
@@ -315,8 +329,8 @@ def changes(cfg: GatewayConfig, allowed: list, body: dict, ask: Callable) -> dic
             if not name or "@" in name:
                 name = display_name(author)
         saved = [str(i.get("id")) for i in op.get("affected") or [] if isinstance(i, dict) and i.get("result") == "saved"]
-        out.append({**{k: op.get(k) for k in ("op_id", "state", "command", "value", "currency", "created_at",
-                                              "summary", "message")}, "saved": saved, "by": holder, "name": name})
+        out.append({**{k: op.get(k) for k in ("op_id", "state", "command", "value", "currency", "summary", "message")},
+                    "created_at": _at(op), "saved": saved, "by": holder, "name": name, "owner": holder in owners})
     return {"ok": True, "changes": out}
 
 

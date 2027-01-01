@@ -9,6 +9,9 @@ from src.fb_api import commands
 from src.web import account_contents as ac, campaign_commands, company_teams, team_accounts, web_child
 from src.web_gateway import team_data
 from src.web_gateway.children import user_dir
+from tests import test_acl1800_campaign_commands as fb
+from tests.test_acl3369_operational_auth import scoped  # noqa: F401
+from tests.test_acl3635_team_lead import STOP, budgets, execute, lead, meta  # noqa: F401
 from tests.test_acl3634_team_accounts import (ADMIN, BUYER, BUYER_ROW, KEYS, LEAD, MATE, MATE_ROW,  # noqa: F401
                                               call, cfg, client, hub)
 
@@ -133,5 +136,53 @@ def test_an_older_gateway_leaves_only_the_own_history(cfg, client, monkeypatch):
     did(cfg, BUYER, "2027-01-01T09:00:00Z")
     signed_in(monkeypatch, client, BUYER)
     monkeypatch.setattr(team_accounts, "call", lambda path, body: (503, {"ok": False, "error": "Not Found"}))
-    assert [e["created_at"] for e in history()] == ["2027-01-01T09:00:00Z"]
+    data, _ = campaign_commands.account_history("Demo One", assignment_ref=REF)
+    assert [e["created_at"] for e in data["entries"]] == ["2027-01-01T09:00:00Z"] and data["others_unread"] is True
     assert marked({"account": "Demo One"}) == [None, None, None]
+
+
+def test_a_lead_does_not_see_the_owner_named_in_a_row_but_does_in_history(cfg, client, monkeypatch):  # noqa: F811
+    did(cfg, BUYER, "2027-01-01T10:00:00Z")
+    signed_in(monkeypatch, client, LEAD)
+    assert marked({"assignment_ref": REF}) == [None, None, None]
+    assert [e["by"] for e in history()] == ["Bo Buyer"]
+
+
+def test_an_assignment_that_is_not_ready_gives_nothing(cfg, client, hub):  # noqa: F811
+    did(cfg, LEAD, "2027-01-01T10:00:00Z")
+    hub.rows[0]["ready"] = False
+    status, data = call(client, "/team/changes", BUYER, {"assignment_ref": REF})
+    assert status == 403 and "changes" not in data
+    assert call(client, "/team/changes", BUYER, {"account": "Demo One"})[1]["changes"] == []
+
+
+def test_only_the_end_of_a_long_journal_is_read(cfg, client, monkeypatch):  # noqa: F811
+    did(cfg, LEAD, "2027-01-01T10:00:00Z")
+    did(cfg, LEAD, "2027-01-01T11:00:00Z")
+    path = user_dir(cfg, LEAD) / team_data.HISTORY_FILE
+    monkeypatch.setattr(team_data, "HISTORY_TAIL_BYTES", len(path.read_bytes().splitlines()[-1]) + 10)
+    [change] = call(client, "/team/changes", BUYER, {"assignment_ref": REF})[1]["changes"]
+    assert change["created_at"] == "2027-01-01T11:00:00Z"
+
+
+@pytest.mark.parametrize("confirm_first", [False, True])
+def test_the_real_web_command_names_who_confirmed_last(cfg, client, hub, meta, monkeypatch, confirm_first):  # noqa: F811
+    """The journal is the one the web command writes itself. A lead previews, the account's buyer changes, the lead
+    confirms: the lead is the last. Here MATE is the buyer; the lead is the web user of the command stand."""
+    lead_mail = web_child.web_user()
+    assert lead_mail != MATE
+    ticks = iter(range(1_800_000_000, 1_800_001_000, 10))
+    store = commands.OperationStore(user_dir(cfg, lead_mail) / team_data.HISTORY_FILE, clock=lambda: next(ticks))
+    monkeypatch.setattr(budgets.commands, "get_store", lambda: store)
+    op, code = budgets.dispatch("preview", STOP)
+    assert code == 200, op
+    hub.rows[1].update(ad_account_id=fb.ACT_DIGITS, canonical_id=fb.ACT_DIGITS)
+    between = commands.OperationStore.now_iso(1_800_000_000 + (500 if confirm_first else 5))
+    did(cfg, MATE, between, act=fb.ACT_DIGITS, target=fb.CAMP_CBO)
+    execute(op)
+    signed_in(monkeypatch, client, MATE)
+    campaigns = [{"key": "c", "parent": None, "id": fb.CAMP_CBO}]
+    ac._mark_changes(campaigns, [], [], {"account": MATE_ROW["account_name"]})
+    assert ("changed" in campaigns[0]) is not confirm_first
+    if not confirm_first:
+        assert campaigns[0]["changed"]["at"] > op["created_at"]

@@ -50,6 +50,7 @@ class Stand(managed.Stand):
         self.warm, self.note_answer = {}, None
         self.hold, self.taken, self.closed = {"known": True, "held": False}, [], None
         self.window_open = False
+        self.history_more = {}                  # ACL-3656: what else the history answer says
         for key in ("campaigns", "adsets", "ads"):
             for x in self.data[key]:
                 x["account"] = TEAM
@@ -104,7 +105,7 @@ class Stand(managed.Stand):
                 "status_note": "The status is updated when the buyer's page reads the account."}}})
         if path == "/campaign-commands/history":
             assert query == {"account": [TEAM]}
-            return r.fulfill(json={"ok": True, "entries": self.history})
+            return r.fulfill(json={"ok": True, "entries": self.history, **self.history_more})
         return super().route(r)
 
 
@@ -222,6 +223,17 @@ def test_the_row_and_the_history_name_another_person(feed):
     dialog(page).get_by_role("button", name="Confirm").click()
     expect(switch(box, "c:100001")).to_have_attribute("aria-checked", "false")
     expect(box.get_by_text("Changed by")).to_have_count(0)
+    assert not page.errors, page.errors
+
+
+def test_the_history_says_when_other_peoples_changes_could_not_be_read(feed):
+    def adjust(s):
+        s.history, s.history_more = [], {"others_unread": True}
+    page = feed(adjust=adjust)
+    acts(page, TEAM, "Peru")
+    opened(page, TEAM, "Peru").get_by_role("button", name="History", exact=True).click()
+    expect(dialog(page).locator("li")).to_have_text(["Changes made by other people could not be read."])
+    expect(dialog(page)).not_to_contain_text("Nothing has been changed")
     assert not page.errors, page.errors
 
 

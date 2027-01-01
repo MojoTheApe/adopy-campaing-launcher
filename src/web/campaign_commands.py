@@ -212,15 +212,19 @@ def account_history(account: str, limit: int = 20, assignment_ref: str = "") -> 
         return {"ok": False, "error": "account is required"}, 400
     ops = [o for o in _cmd.get_store().history(limit=500) if o.get("account") == account]
     keep = ("op_id", "state", "command", "value", "currency", "actor", "created_at", "summary", "message")
-    entries = [{k: o.get(k) for k in keep} for o in ops]
+    # ACL-3656: время записи — подтверждение, а не превью
+    entries = [{**{k: o.get(k) for k in keep}, "created_at": o.get("confirmed_at") or o.get("created_at")} for o in ops]
+    unread = False
     if assignment_ref:
         from src.web import team_accounts, web_child
 
         me = web_child.user_namespace()
+        theirs = team_accounts.changes(assignment_ref=assignment_ref)
+        unread = theirs is None
         entries += [{**{k: c.get(k) for k in keep if k != "actor"}, "by": c.get("name") or ""}
-                    for c in team_accounts.changes(assignment_ref=assignment_ref) if c.get("by") != me]
+                    for c in theirs or [] if c.get("by") != me]
         entries.sort(key=lambda e: str(e.get("created_at") or ""), reverse=True)
-    return {"ok": True, "entries": entries[:max(1, min(200, limit))]}, 200
+    return {"ok": True, "entries": entries[:max(1, min(200, limit))], **({"others_unread": True} if unread else {})}, 200
 
 
 def _sessions():

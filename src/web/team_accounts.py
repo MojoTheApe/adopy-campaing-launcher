@@ -93,14 +93,14 @@ def listed() -> tuple[int, dict]:
     return 200, {"ok": True, "accounts": items}
 
 
-def changes(**which) -> list[dict]:
+def changes(**which) -> list[dict] | None:
     """ACL-3656: the campaign commands of everybody in one account (``assignment_ref``, or ``account`` for an own one).
 
-    Only on the website; empty when the gateway does not answer or is older than this."""
+    Only on the website. None: they could not be read (no answer, a refusal, an older gateway)."""
     if not web_child.is_web_child():
         return []
     status, data = call("/team/changes", which)
-    return data.get("changes") or [] if status == 200 and data.get("ok") else []
+    return data.get("changes") or [] if status == 200 and data.get("ok") else None
 
 
 def saved_list(ref: str, account: str):
