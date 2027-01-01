@@ -60,8 +60,6 @@ def _moves(row: dict, fields: dict) -> bool:
 
 def save(name: str, values: dict) -> dict:
     """Save binding fields of one account in scope; an account the person does not have is added first."""
-    from src.web import hidden_accounts
-
     fields = {k: str(values.get(k) or "").strip() for k in FIELDS if str(values.get(k) or "").strip()}
     row = _own_row(name)
     if row and auth._text(row.get("account_name")).lower() != name.strip().lower() and _moves(row, fields):
@@ -89,7 +87,6 @@ def save(name: str, values: dict) -> dict:
     else:
         saved = row or _own_row(kept) or {"account_name": kept}
     with user_accounts._lock:
-        user_accounts.merge_into_map([saved], [], sync_hidden=[])
-    if hidden_accounts.is_hidden(kept):
-        hidden_accounts.set_hidden(kept, False)
+        user_accounts.merge_into_map([saved], [])
+    user_accounts.restore([kept, name])
     return {"ok": True, "saved": kept, "hub": "sent", **note}
