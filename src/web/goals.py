@@ -159,6 +159,14 @@ def _clean(goal: dict) -> dict:
     return out
 
 
+def _stored_as(data: dict, cm: str) -> str:
+    """ACL-3620: под каким написанием сохранены цели этого человека — имя входа и имя компьютера могут
+    различаться только регистром."""
+    if cm in data:
+        return cm
+    return next((name for name in data if name.casefold() == cm.casefold()), cm)
+
+
 def for_cm(cm: str, countries=None) -> list[dict]:
     """This person's goals; without stored ones — their countries at DEFAULT_FTD.
 
@@ -170,8 +178,8 @@ def for_cm(cm: str, countries=None) -> list[dict]:
     if web_child.is_web_child():
         from src.web.shared_goals import own
         return own()
-    cm = (cm or "").strip()
-    stored = _read().get(cm)
+    data = _read()
+    stored = data.get(_stored_as(data, (cm or "").strip()))
     if stored is None:
         return starting_goals(countries)
     return [dict(g) for g in stored if isinstance(g, dict)]
@@ -179,7 +187,8 @@ def for_cm(cm: str, countries=None) -> list[dict]:
 
 def has_stored(cm: str) -> bool:
     """Задал ли человек свои цели (тогда стартовый список не нужен)."""
-    return _read().get((cm or "").strip()) is not None
+    data = _read()
+    return data.get(_stored_as(data, (cm or "").strip())) is not None
 
 
 def save(cm: str, goals: list[dict]) -> list[dict]:
@@ -194,7 +203,7 @@ def save(cm: str, goals: list[dict]) -> list[dict]:
             raise ValueError(f"{g['country']} is listed twice")
         seen.add(key)
     data = _read()
-    data[cm] = cleaned
+    data[_stored_as(data, cm)] = cleaned
     _write(data)
     return cleaned
 

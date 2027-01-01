@@ -105,14 +105,14 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
             ref: str = "") -> dict:
     from src.web import cache
     from src.web.app import resolve_period
-    from src.web.buyer import default_cm
+    from src.web.buyer import viewer_cm
 
     built = cache.cache_built_at()
     df = cache.loaded_statistics()
     date_from, date_to = resolve_period(df, date_from, date_to, span)
     available = df is not None and not df.empty
     rows, others = _rows(df, account, buyer, country, date_from, date_to, also)
-    viewer = default_cm()  # the person, not the buyer picked in the header
+    viewer = viewer_cm()  # the person, not the buyer picked in the header
     mine = buyer == (viewer or "").strip().casefold()
     adsets = dict.fromkeys(r["adset"] for r in rows if _known(r["adset"]))
 
@@ -139,7 +139,7 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
             if not beside or len(found) != 1:
                 unsure += found
     if mine:
-        listed = list(ci.saved_accounts())
+        listed = ct.saved_here()
         own = ct._own_names()  # noqa: SLF001
         labels, missing, _found = ct.saved_for(account, "", listed, snapshots, own)
         if not missing:                             # an unread one of several accounts: not clear which list is this
