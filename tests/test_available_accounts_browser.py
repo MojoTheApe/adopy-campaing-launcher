@@ -1,4 +1,4 @@
-"""ACL-1319 в браузере: выбрать, убрать, вернуть — на настоящем шаблоне.
+"""ACL-1319 / ACL-3601 в браузере: выбрать и убрать — на настоящем шаблоне.
 
 Разметка — настоящий фрагмент `/account-map`, отрисованный приложением;
 скрипт — вырезан из `report.html`, а не переписан в тест; запросы страницы
@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import pandas as pd
 import pytest
 
-from src.web import account_links as links
+from src.web import account_links as links, user_accounts
 from tests.acl_dialog_capture import capture_dialogs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,12 +29,16 @@ def _script() -> str:
     end = src.index("// Найти профиль в Multilogin", start)
     per = src.index("function amapPeriod() {")
     per_end = src.index("\n}\n", per) + 3
-    return src[per:per_end] + "\n" + src[start:end]
+    said = src.index("function aclRemovalWaits(")
+    said_end = src.index("\n}\n", said) + 3
+    return src[per:per_end] + "\n" + src[said:said_end] + src[start:end]
 
 
 @pytest.fixture
 def app_client(monkeypatch, tmp_path):
     monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr("src.web.user_accounts.load_key", lambda: "")
+    monkeypatch.setattr("src.web.user_accounts.me", lambda: "buyer@adopy.test")   # a removal belongs to a person
     monkeypatch.setattr(links, "get_local_config_dir", lambda: str(tmp_path))
     map_path = str(tmp_path / "ad_account_map.csv")
     monkeypatch.setattr(links, "get_ad_account_map_path", lambda: map_path)
@@ -43,13 +47,17 @@ def app_client(monkeypatch, tmp_path):
         w = csv.DictWriter(fh, fieldnames=["account_name", "ad_account_id", "profile_id"])
         w.writeheader()
         w.writerow({"account_name": "KLD_BFL_NEW1", "ad_account_id": "act_1", "profile_id": "p1"})
+        for name in ("FacebookAA1 MX", "FacebookBB2 MX", "FacebookCC3 MX", "FacebookZZ9 MX"):
+            w.writerow({"account_name": name, "ad_account_id": "act_2", "profile_id": ""})
 
     df = pd.DataFrame([
         {"Account Alias": a, "Date": "2026-09-20", "$ Spend": s, "# Leads": 0, "# FTDs": 0,
          "$ Net": 0.0, "CM": "Kai Kilo", "Country Final": "Mexico"}
         for a, s in [("FacebookAA1", 10.0), ("FacebookBB2", 20.0), ("FacebookCC3", 30.0),
                      ("FacebookZZ9", 0.0)]
-    ])
+    ] + [{"Account Alias": "FacebookZZ9", "Date": "2025-01-10", "$ Spend": 5.0, "# Leads": 0, "# FTDs": 0,
+          "$ Net": 0.0, "CM": "Kai Kilo", "Country Final": "Mexico"}])   # worked once, not lately
+
     report = {"countries": [{
         "country": "Mexico",
         "account_rows": [{"account_label": l, "account_excel": {}}
@@ -114,7 +122,7 @@ def _page_html(client) -> str:
             "<script>" + _script() + "</script></body></html>")
 
 
-def test_select_remove_restore_and_counts(app_client):
+def test_select_remove_and_counts(app_client):
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as pw:
@@ -137,7 +145,7 @@ def test_select_remove_restore_and_counts(app_client):
             url = urlparse(r.request.url)
             if r.request.resource_type == "document":
                 r.fulfill(content_type="text/html", body=_page_html(app_client))
-            elif url.path == "/api/available-accounts/hidden":
+            elif url.path == "/account-map-remove":
                 resp = app_client.post(url.path, content=r.request.post_data,
                                        headers={"Content-Type": "application/json"})
                 r.fulfill(status=resp.status_code, content_type="application/json", body=resp.text)
@@ -181,8 +189,7 @@ def test_select_remove_restore_and_counts(app_client):
         remove.click()
         expect(count).to_have_text("2")
         assert len(dialogs) == 1 and "Remove 2 accounts" in dialogs[0], dialogs
-        expect(page.locator(".amap-avail-hidden-count")).to_have_text("2")
-        assert links.hidden_accounts() == ["FacebookAA1 MX", "FacebookBB2 MX"]
+        assert user_accounts.removed_keys() == {"facebookaa1 mx", "facebookbb2 mx"}
 
         # «Select all» берёт только видимые строки; отказ в подтверждении —
         # ничего не меняет.
@@ -191,36 +198,19 @@ def test_select_remove_restore_and_counts(app_client):
         answer["accept"] = False
         remove.click()
         expect(count).to_have_text("2")
-        assert len(dialogs) == 2 and links.hidden_accounts() == ["FacebookAA1 MX", "FacebookBB2 MX"]
+        assert len(dialogs) == 2 and len(user_accounts.removed_keys()) == 2
         answer["accept"] = True
         remove.click()
         expect(count).to_have_text("0")
-        expect(page.locator(".amap-avail-hidden-count")).to_have_text("4")
         expect(page.locator(".amap-avail-empty")).to_contain_text("Show inactive")
-        assert "FacebookZZ9 MX" not in links.hidden_accounts(), "невидимая строка ушла в Remove"
-
-        # Restore возвращает одного.
-        page.locator(".amap-avail-hidden > summary").click()
-        page.locator('.amap-avail-hidden tr[data-account="FacebookAA1 MX"] .amap-avail-restore').click()
-        expect(count).to_have_text("1")
-        expect(page.locator(".amap-avail-hidden-count")).to_have_text("3")
+        assert not user_accounts.is_removed("FacebookZZ9 MX"), "невидимая строка ушла в Remove"
 
         assert page.evaluate("window.__noReload") == 1, "список перерисован перезагрузкой страницы"
         assert app_client.periods and set(app_client.periods) == {("2026-09-01", "2026-09-20")}, app_client.periods
 
         # Переживает перезагрузку.
         page.reload()
-        expect(count).to_have_text("1")
-        expect(page.locator(".amap-avail-hidden-count")).to_have_text("3")
-
-        # Один аккаунт — без подтверждения.
-        n = len(dialogs)
-        page.locator('tr[data-account="FacebookAA1 MX"] .amap-avail-pick').check()
-        remove.click()
         expect(count).to_have_text("0")
-        assert len(dialogs) == n, dialogs
 
-        # Ничего, кроме списка, не тронуто.
-        assert (Path(links.get_local_config_dir()) / "ad_account_map.csv").read_text(encoding="utf-8").count("KLD_BFL_NEW1") == 1
         assert not errors, errors
         browser.close()

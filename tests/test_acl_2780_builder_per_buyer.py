@@ -106,14 +106,14 @@ def test_report_rows_exclude_other_buyers_accounts(env):
     r = report()
     web._drop_other_buyers_builder_rows(r)
     c = r["countries"][0]
-    assert sorted(c["open_recs"]) == ["GHOST", "OWN_1"]   # без строки в карте — ничей, остаётся
-    assert [x["account_label"] for x in c["account_rows"]] == ["OWN_1", "GHOST"]
+    assert sorted(c["open_recs"]) == ["OWN_1"]   # ACL-3601: без карты и страны - не из списка человека
+    assert [x["account_label"] for x in c["account_rows"]] == ["OWN_1"]
     _select("Bob")
     r = report()
     web._drop_other_buyers_builder_rows(r)
     c = r["countries"][0]
-    assert sorted(c["open_recs"]) == ["BOB_1", "GHOST"]
-    assert [x["account_label"] for x in c["account_rows"]] == ["BOB_1", "GHOST"]
+    assert sorted(c["open_recs"]) == ["BOB_1"]
+    assert [x["account_label"] for x in c["account_rows"]] == ["BOB_1"]
 
 
 def test_page_scope_suffix(env):

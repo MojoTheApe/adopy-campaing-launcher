@@ -1,9 +1,9 @@
-"""ACL-3040: скрытия и привязки к странам едут за юзером (сверка с хабом через /v1/my-settings)."""
+"""ACL-3040: привязки к странам и убранное из стран едут за юзером (сверка с хабом через /v1/my-settings)."""
 import json
 
 import pytest
 
-from src.web import account_links, hidden_accounts, user_accounts as ua, user_settings as us
+from src.web import account_links, builder_hidden, user_accounts as ua, user_settings as us
 from tests.test_acl2899_user_accounts import (  # noqa: F401  (фикстура env и помощники)
     GOOGLE, Hub, acc, env, run, write_map,
 )
@@ -61,19 +61,19 @@ class SettingsHub:
         return sorted(n for n, h in self.hidden.values() if h)
 
 
-def settings(hub, sync_hidden=(), email=EMAIL):
-    return us.sync(hub, KEY, email, sync_hidden)
+def settings(hub, email=EMAIL):
+    return us.sync(hub, KEY, email)
 
 
 def use_machine(monkeypatch, tmp_path, name):
-    """Переключить файлы на «другую машину»: свои скрытия, связи и снимок сверки."""
+    """Переключить файлы на «другую машину»: свои списки, связи и снимок сверки."""
     from config import paths
 
     local = tmp_path / name
     local.mkdir(exist_ok=True)
     monkeypatch.setattr(paths, "get_local_config_dir", lambda: str(local))
-    monkeypatch.setattr(paths, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
-    monkeypatch.setattr(hidden_accounts, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
+    monkeypatch.setattr(paths, "get_builder_hidden_path", lambda: str(local / "builder.json"))
+    monkeypatch.setattr(builder_hidden, "get_builder_hidden_path", lambda: str(local / "builder.json"))
     monkeypatch.setattr(account_links, "get_local_config_dir", lambda: str(local))
     return local
 
@@ -102,36 +102,57 @@ def test_plan_foreign_removal_reaches_this_machine():
 
 # ── две машины одного юзера ──────────────────────────────────────────────
 
-def test_hide_and_country_on_machine_a_appear_on_machine_b(env, monkeypatch, tmp_path):
+def out_of(country="CR"):
+    return builder_hidden.labels_in("", country)
+
+
+def test_country_and_removal_from_a_country_appear_on_machine_b(env, monkeypatch, tmp_path):
     hub = SettingsHub()
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("Old One", True)
+    settings(hub)
+    builder_hidden.hide("", "CR", ["Old One"])
     account_links.link("KLD_B88", "country", "CR")
     assert settings(hub)["status"] == "updated"
-    assert hub.hidden_now() == ["old one"] and hub.active_links() == [("KLD_B88", "CR")]
+    assert hub.active_links() == [("KLD_B88", "CR")]
 
     use_machine(monkeypatch, tmp_path, "B")
     out = settings(hub)
-    assert out["changed"] and hidden_accounts.is_hidden("Old One")
+    assert out["changed"] and out_of() == ["Old One"]
     assert country_links() == [("KLD_B88", "CR")]
 
 
-def test_restore_and_unlink_travel_back(env, monkeypatch, tmp_path):
+def test_put_back_and_unlink_travel_back(env, monkeypatch, tmp_path):
     hub = SettingsHub()
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("Acc", True)
     account_links.link("Acc", "country", "Peru")
     settings(hub)
     use_machine(monkeypatch, tmp_path, "B")
     settings(hub)
-    hidden_accounts.set_hidden("Acc", False)
     account_links.unlink("Acc", "country", "Peru")
+    builder_hidden.hide("", "Peru", ["Acc"])
     settings(hub)
-    assert hub.hidden_now() == [] and hub.active_links() == []
-
+    assert hub.active_links() == []
     use_machine(monkeypatch, tmp_path, "A")
     settings(hub)
-    assert not hidden_accounts.is_hidden("Acc") and country_links() == []
+    assert country_links() == [] and out_of("Peru") == ["Acc"]
+    builder_hidden.unhide("", "Peru", ["Acc"])
+    account_links.link("Acc", "country", "Peru")
+    settings(hub)
+    use_machine(monkeypatch, tmp_path, "B")
+    settings(hub)
+    assert country_links() == [("Acc", "Peru")] and out_of("Peru") == []
+
+
+def test_put_back_without_a_link_is_not_taken_out_again(env, monkeypatch, tmp_path):
+    hub = SettingsHub()
+    use_machine(monkeypatch, tmp_path, "A")
+    settings(hub)
+    builder_hidden.hide("", "CR", ["Stats Only"])
+    settings(hub)
+    builder_hidden.unhide("", "CR", ["Stats Only"])
+    for _ in range(3):
+        settings(hub)
+    assert out_of() == []
 
 
 def test_close_country_is_noticed_without_any_hook(env, monkeypatch, tmp_path):
@@ -165,42 +186,24 @@ def test_case_does_not_make_a_second_row(env, monkeypatch, tmp_path):
 def test_first_run_unites_both_sides(env, monkeypatch, tmp_path):
     hub = SettingsHub()
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("Only A", True)
+    builder_hidden.hide("", "CR", ["Only A"])
     settings(hub)
     use_machine(monkeypatch, tmp_path, "B")
-    hidden_accounts.set_hidden("Only B", True)
+    builder_hidden.hide("", "CR", ["Only B"])
     settings(hub)
-    assert hub.hidden_now() == ["only a", "only b"]
-    assert hidden_accounts.is_hidden("Only A") and hidden_accounts.is_hidden("Only B")
+    assert sorted(out_of()) == ["Only A", "Only B"]
 
 
 # ── что не едет ──────────────────────────────────────────────────────────
 
-def test_hides_made_by_sync_are_not_uploaded_nor_undone(env, monkeypatch, tmp_path):
-    hub = SettingsHub()
-    use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("Removed By Admin", True)
-    hidden_accounts.set_hidden("Mine", True)
-    settings(hub, sync_hidden=["Removed By Admin"])
-    assert hub.hidden_now() == ["mine"]
-    # на хабе кто-то вернул «Removed By Admin», а админ его снял: синхронизация назначений главнее
-    hub.hidden["removed by admin"] = ("Removed By Admin", 0)
-    hub.version += 1
-    use_machine(monkeypatch, tmp_path, "B")
-    hidden_accounts.set_hidden("Removed By Admin", True)
-    settings(hub, sync_hidden=["Removed By Admin"])
-    assert hidden_accounts.is_hidden("Removed By Admin")
-
-
 def test_nothing_but_whitelisted_fields_is_sent(env, monkeypatch, tmp_path):
     hub = SettingsHub()
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("A1", True)
+    builder_hidden.hide("", "CR", ["A2"])
     account_links.link("A1", "country", "Peru")
     settings(hub)
     body = hub.posts[0]
-    assert set(body) == {"hidden", "links"}
-    assert all(set(r) <= {"account_name", "hidden"} for r in body["hidden"])
+    assert set(body) == {"links"}
     assert all(set(r) <= {"account_name", "kind", "value", "removed"} for r in body["links"])
 
 
@@ -217,33 +220,33 @@ def test_empty_country_placeholder_is_not_sent(env, monkeypatch, tmp_path):
 def test_unavailable_hub_changes_nothing_and_retries_later(env, monkeypatch, tmp_path, status):
     hub = SettingsHub()
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("A1", True)
+    account_links.link("A1", "country", "Peru")
     hub.status = status
     out = settings(hub)
     assert out["status"] == "unavailable" and not out["changed"]
-    assert hidden_accounts.is_hidden("A1") and hub.hidden_now() == []
+    assert country_links() == [("A1", "Peru")] and hub.active_links() == []
     hub.status = 200
     settings(hub)
-    assert hub.hidden_now() == ["a1"]
+    assert hub.active_links() == [("A1", "Peru")]
 
 
 def test_failed_post_keeps_snapshot_so_the_change_is_sent_next_time(env, monkeypatch, tmp_path):
     hub = SettingsHub()
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("A1", True)
+    account_links.link("A1", "country", "Peru")
     hub.fail_post = True
     assert settings(hub)["status"] == "unavailable"
     hub.fail_post = False
     settings(hub)
-    assert hub.hidden_now() == ["a1"]
+    assert hub.active_links() == [("A1", "Peru")]
 
 
 def test_unexpected_answer_is_ignored(env, monkeypatch, tmp_path):
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("A1", True)
+    account_links.link("A1", "country", "Peru")
     odd = lambda m, u, h, b: (200, {}, {"accounts": []})  # noqa: E731 - ответ другого маршрута
     out = us.sync(odd, KEY, EMAIL)
-    assert out["status"] == "unavailable" and hidden_accounts.is_hidden("A1")
+    assert out["status"] == "unavailable" and country_links() == [("A1", "Peru")]
 
 
 def test_exception_inside_is_swallowed(env, monkeypatch, tmp_path):
@@ -258,7 +261,7 @@ def test_exception_inside_is_swallowed(env, monkeypatch, tmp_path):
 def test_second_sync_without_changes_uses_etag_and_does_nothing(env, monkeypatch, tmp_path):
     hub = SettingsHub()
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("A1", True)
+    account_links.link("A1", "country", "Peru")
     settings(hub)
     settings(hub)  # полный ответ (после своей отправки ETag устарел), снимок получает новый ETag
     assert settings(hub)["status"] == "not_modified"
@@ -267,9 +270,9 @@ def test_second_sync_without_changes_uses_etag_and_does_nothing(env, monkeypatch
 def test_other_user_on_the_machine_starts_from_scratch(env, monkeypatch, tmp_path):
     hub = SettingsHub()
     use_machine(monkeypatch, tmp_path, "A")
-    hidden_accounts.set_hidden("A1", True)
+    account_links.link("A1", "country", "Peru")
     settings(hub, email="one@adopy.test")
-    assert us.load_snapshot("two@adopy.test")["hidden"] == set()
+    assert us.load_snapshot("two@adopy.test")["links"] == set()
 
 
 # ── внутри синхронизации аккаунтов ───────────────────────────────────────
@@ -299,22 +302,6 @@ def test_country_removed_elsewhere_is_not_put_back_by_assignment(env, monkeypatc
     r = ua.sync(http=Both(shared, [acc("Alpha", country="Peru")]), token_provider=lambda: GOOGLE)
     assert r["status"] == "updated"
     assert country_links() == []
-
-
-def test_manual_hide_survives_sync_hide_on_other_machine(env, monkeypatch, tmp_path):
-    """Ревью ACL-3040: ручное скрытие с машины 1 не отменяется скрытием синхронизации на машине 2."""
-    hub = SettingsHub()
-    use_machine(monkeypatch, tmp_path, "m1")
-    hidden_accounts.set_hidden("A1", True)
-    settings(hub)
-    assert hub.hidden_now() == ["a1"]
-    use_machine(monkeypatch, tmp_path, "m2")
-    hidden_accounts.set_hidden("A1", True)  # аккаунт снят админом, скрыт синхронизацией
-    settings(hub, sync_hidden=["A1"])
-    settings(hub, sync_hidden=["A1"])
-    assert hub.hidden_now() == ["a1"]
-    settings(hub)  # назначение вернули: скрытие уже не «наше», ручное остаётся
-    assert hub.hidden_now() == ["a1"]
 
 
 def test_failed_link_apply_does_not_save_etag(env, monkeypatch, tmp_path):
