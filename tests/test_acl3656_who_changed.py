@@ -3,6 +3,8 @@
 Invented data only: the journals of the people are files, the gateway and the Hub are the stands of ACL-3634."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from src.fb_api import commands
@@ -156,13 +158,19 @@ def test_an_assignment_that_is_not_ready_gives_nothing(cfg, client, hub):  # noq
     assert call(client, "/team/changes", BUYER, {"account": "Demo One"})[1]["changes"] == []
 
 
-def test_only_the_end_of_a_long_journal_is_read(cfg, client, monkeypatch):  # noqa: F811
+def test_a_large_command_does_not_hide_an_earlier_one(cfg, client):  # noqa: F811
+    """Every step of a command writes the whole record again, so one command can take megabytes of the journal."""
     did(cfg, LEAD, "2027-01-01T10:00:00Z")
-    did(cfg, LEAD, "2027-01-01T11:00:00Z")
     path = user_dir(cfg, LEAD) / team_data.HISTORY_FILE
-    monkeypatch.setattr(team_data, "HISTORY_TAIL_BYTES", len(path.read_bytes().splitlines()[-1]) + 10)
-    [change] = call(client, "/team/changes", BUYER, {"assignment_ref": REF})[1]["changes"]
-    assert change["created_at"] == "2027-01-01T11:00:00Z"
+    large = {"op_id": "op_large", "state": "Running", "act": f"act_{ACT}", "actor": LEAD,
+             "created_at": "2027-01-01T11:00:00Z", "affected": [], "message": "x" * 60_000}
+    with path.open("ab") as fh:
+        for state in ["Running"] * 100 + ["Succeeded"]:
+            fh.write((json.dumps({**large, "state": state}) + "\n").encode())
+        fh.write(f'{{"op_id": "op_large", "act": "act_{ACT}", "state": "Fai'.encode() + b"\xd0")   # half written
+    got = call(client, "/team/changes", BUYER, {"assignment_ref": REF})[1]["changes"]
+    assert [(c["created_at"], c["state"]) for c in got] == [
+        ("2027-01-01T11:00:00Z", "Succeeded"), ("2027-01-01T10:00:00Z", "Succeeded")]
 
 
 @pytest.mark.parametrize("confirm_first", [False, True])

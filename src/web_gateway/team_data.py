@@ -41,8 +41,6 @@ INVENTORY_FILE = "campaign_inventory.json"
 NOTES_FILE = "account_notes.json"
 HISTORY_FILE = "campaign_command_history.jsonl"
 CHANGES_MAX = 200
-#: Читается только конец каждого журнала: он дописывается, то есть это свежие команды.
-HISTORY_TAIL_BYTES = 4 * 1024 * 1024
 HUB_TIMEOUT_S = 10.0
 NOTE_WAIT_S = 5.0         # вместе с Hub меньше, чем ждёт ребёнок: отказ не должен означать запись позже
 ROLES = frozenset({"admin", "team_lead", "buyer"})
@@ -257,24 +255,26 @@ def save_note(cfg: GatewayConfig, allowed: list, body: dict) -> dict:
 
 
 def _journal(path, act: str) -> list[dict]:
-    """Последнее состояние каждой команды кабинета из журнала. Только чтение: `OperationStore` при загрузке пишет."""
+    """Последнее состояние каждой команды кабинета из журнала. Только чтение: `OperationStore` при загрузке пишет.
+
+    Журнал читается весь, но по строке: каждый переход команды повторяет запись целиком, и одна большая команда
+    занимает мегабайты, а в памяти остаётся только её последняя запись."""
+    ops: dict[str, dict] = {}
+    mark = act.encode()
     try:
         with path.open("rb") as fh:
-            start = max(0, fh.seek(0, 2) - HISTORY_TAIL_BYTES)
-            fh.seek(start)
-            lines = fh.read().split(b"\n")        # обрезанная первая строка не разберётся и пропадёт
+            for line in fh:
+                if mark not in line:
+                    continue
+                try:
+                    op = json.loads(line.decode("utf-8"))
+                except ValueError:                  # оборванная или недописанная строка
+                    continue
+                if (isinstance(op, dict) and op.get("op_id") and op.get("state") != "Preview"
+                        and _canonical(op.get("act")) == act):
+                    ops[str(op["op_id"])] = op
     except OSError:
         return []
-    ops: dict[str, dict] = {}
-    for line in lines:
-        if act.encode() not in line:
-            continue
-        try:
-            op = json.loads(line.decode("utf-8"))
-        except ValueError:
-            continue
-        if isinstance(op, dict) and op.get("op_id") and _canonical(op.get("act")) == act and op.get("state") != "Preview":
-            ops[str(op["op_id"])] = op
     return list(ops.values())
 
 
