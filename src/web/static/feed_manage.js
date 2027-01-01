@@ -220,8 +220,9 @@
   /* Every ticked row is being changed already: the bar says so until a result comes or the ticks change. */
   var waiting = '';
   function wait(entry) { waiting = entry; feed.redraw(); }
-  function raising(entry, x) {
-    var o = owner(x, shown[entry].kinds[x.key], shown[entry].data);
+  /* `s`: the rows `x` was ticked in. An open window keeps its own: a refresh can take the row away. */
+  function raising(entry, x, s) {
+    var o = owner(x, s.kinds[x.key], s.data);
     return busy.has(id(entry, x.key)) || !!(o && busy.has('id:' + o.x.id));
   }
 
@@ -259,7 +260,7 @@
   }
   function done(rows, results) {
     hold(rows, false);
-    if (waiting === firstOf(rows)[0]) waiting = '';
+    waiting = '';                                     // the account can also stand in the line of another country
     if (results.some(function (r) { return r && r.applied.length; }) && window.aclAccountRefresh) window.aclAccountRefresh.load();
     feed.redraw();
   }
@@ -474,7 +475,7 @@
   function openBulkRaise(entry, anchorKey) {
     var s = shown[entry], picked = ticked(entry), node = box();
     if (!picked.length) return;
-    if (picked.every(function (x) { return raising(entry, x); })) { wait(entry); return; }
+    if (picked.every(function (x) { return raising(entry, x, s); })) { wait(entry); return; }
     start(node, { entry: entry, anchor: anchorKey }, 'Raise budget of the ticked rows');
     node.appendChild(el('div', 'Raise the budget of ' + picked.length + ' ticked by', 'ct-fm-what'));
     var percent = field('Raise in percent', 'ct-fm-pct'), go;
@@ -495,7 +496,7 @@
       var p = Number(percent.value), jobs = new Map(), shared = [];
       close(true);
       picked.forEach(function (x) {
-        if (raising(entry, x)) return;                   // a command for it or for its budget is still running
+        if (raising(entry, x, s)) return;                   // a command for it or for its budget is still running
         var o = owner(x, s.kinds[x.key], s.data);
         if (!o) { say([{ key: id(entry, x.key) }], 'Skipped: no budget to raise here', 'warn'); return; }
         var r = row(entry, o, x), had = jobs.get(r.id);

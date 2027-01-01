@@ -330,7 +330,7 @@ def test_unknown_numbers_are_a_dash_with_a_reason_that_can_be_read_without_hover
     chip.press("Enter")
     expect(row.locator(".ct-why")).to_have_text(why)
     expect(chip).to_have_attribute("aria-expanded", "true")
-    expect(rows_of(box).last.get_by_role("button", name="May be more"))             # the second campaign.to_be_visible()
+    expect(rows_of(box).last.get_by_role("button", name="May be more")).to_be_visible()             # the second campaign
     if width == 390:
         expect(row.locator(".ct-nums")).to_contain_text("— leads · — FTDs")
     page.evaluate("window.aclCompanyTraffic.takeAccounts(document)")

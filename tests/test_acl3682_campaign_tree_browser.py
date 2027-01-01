@@ -401,6 +401,52 @@ def test_a_campaign_budget_that_is_being_raised_is_left_out_of_a_bulk_raise(feed
     assert [p[2] for p in sent(page)] == [[("campaign", "100002")], [("adset", "200001")]]
 
 
+def drop(page, key):
+    page.served.data["adsets"] = [a for a in page.served.data["adsets"] if a["key"] != key]
+    reread(page)
+
+
+def test_a_running_raise_is_left_out_also_when_a_refresh_took_the_ticked_row(feed):
+    page = feed()
+    held = []
+    page.route("**/campaign-commands/execute", lambda r: held.append(r) if not held else r.fallback())
+    box = own(page)
+    open_(box, ALPHA, BETA)
+    row(box, BETA).get_by_role("button", name="Raise budget").click()
+    window(page).get_by_role("button", name="+10%").click()
+    save(page).click()
+    confirm(page)
+    expect(budget(box, BETA)).to_have_attribute("aria-busy", "true")
+    tick(box, S1)
+    tick(box, S2)                                                             # shares the budget that is being raised
+    bar(box).get_by_role("button", name="Raise budget").click()
+    window(page).get_by_role("button", name="+10%").click()
+    drop(page, S2)
+    expect(row(box, S2)).to_have_count(0)
+    save(page).click()
+    expect(dialog(page).locator("table.acm-diff tr")).to_have_count(1)
+    assert [p[2] for p in sent(page)] == [[("campaign", "100002")], [("adset", "200001")]]
+
+
+def test_a_bid_is_not_sent_for_a_busy_ad_set_that_a_refresh_took_away(feed):
+    page = feed()
+    held = []
+    page.route("**/campaign-commands/execute", lambda r: held.append(r))
+    box = own(page)
+    open_(box, ALPHA, BETA)
+    row(box, ALPHA).get_by_role("button", name="Stop").click()                # stops its only ad set
+    confirm(page)
+    tick(box, S1)
+    tick(box, S2)
+    bar(box).get_by_role("button", name="Set bid").click()
+    dialog(page).get_by_role("textbox").fill("3")
+    drop(page, S1)
+    expect(row(box, S1)).to_have_count(0)
+    dialog(page).get_by_role("button", name="Review").click()
+    expect(dialog(page).locator('[data-acm="confirm"]')).to_be_visible()
+    assert [p[2] for p in sent(page)] == [[("adset", "200001")], [("adset", "200002")]]
+
+
 def test_what_is_said_about_a_nested_ad_set_is_not_said_at_its_campaign(other_feed):
     page = other_feed()                                                       # own rows without saved ids: the buttons of the statistics
     page.served.answers["Demo_AM01"] = tabs.two_ad_sets
