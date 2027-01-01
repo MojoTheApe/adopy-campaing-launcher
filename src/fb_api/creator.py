@@ -718,6 +718,7 @@ class AdPlan:
     placements: dict | None = None
     #: ACL-3080 (Q3): Website, один файл, несколько текстов в наборе из 2+ объявлений - размеченная лента
     #: (как ACL-2611, файл несёт обе метки) вместо Dynamic Creative (одно объявление на набор).
+    #: ACL-3214: так же, когда Stories / Reels - копия основного файла под другим путём (в наборе из любого числа).
     one_file_labelled: bool = False
 
     @property
@@ -5983,16 +5984,11 @@ class CampaignCreator:
                         # хэшем под двумя метками («All ad asset values must be unique», живой прогон
                         # 2026-11-04), поэтому файл идёт один раз - как тот же путь (ACL-2211).
                         # md5 только при равной длине: обычная пара хэширование не оплачивает.
-                        if ad.multi_text and not s.instant and len(s.ads) > 1:
-                            # ACL-3080 (BC-7): в наборе из 2+ объявлений один файл с несколькими текстами - размеченная
-                            # лента (обе метки на файле); набор и так обычный.
+                        if ad.multi_text and not s.instant:
+                            # ACL-3080 (BC-7), ACL-3214: один файл с несколькими текстами Website - размеченная лента
+                            # (обе метки на файле), в наборе из любого числа объявлений: набор уже построен как обычный
+                            # (вертикальный файл был), в Dynamic Creative не превращается. Так же считает страница.
                             ad.one_file_labelled = True
-                        elif ad.multi_text and not s.instant:
-                            # ACL-2611: с одним файлом несколько текстов Website - Dynamic Creative, а набор уже
-                            # построен как обычный (вертикальный файл был): не угадываем, отказ до записи.
-                            raise PlanError(f"ad {ad.index}: the Stories / Reels file is the same picture or video as "
-                                            "the main file; remove it (several texts then run as Dynamic Creative) "
-                                            "or choose a different Stories / Reels file", key="creative_file")
                         ad.vertical_path = ad.vertical_kind = ""
                         out.warnings.append(f"Ad {ad.index}: the same file was selected as main and Stories / Reels; "
                                             "it will be used once as the main file.")
