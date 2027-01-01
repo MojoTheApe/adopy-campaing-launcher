@@ -17,7 +17,7 @@ from src.web import app as web
 from tests import test_acl1800_campaign_commands as fb
 from tests.profile_lease_fakes import fake_profile
 from tests.test_acl3369_operational_auth import EMAIL as LEAD, client_call, scoped  # noqa: F401
-from tests.test_acl3555_home_actions import adset, world  # noqa: F401
+from tests.test_acl3555_home_actions import adset, record, world  # noqa: F401
 from tests.test_acl3634_team_accounts import (BUYER, BUYER_ROW, LEAD as GATE_LEAD, _Via, _routes, _run, call, cfg,  # noqa: F401
                                               client, hub, seed, snapshot, by_ref)
 from tests.test_company_traffic import env, stats  # noqa: F401
@@ -563,6 +563,20 @@ def test_a_team_account_shows_the_saved_campaigns_by_id(world, monkeypatch):  # 
     history(monkeypatch, "2026-03-04T08:00:00Z")                      # the lead's own later change, only what Meta confirmed
     camp = contents()["campaigns"][0]
     assert (camp["budget"]["amount"], camp["status"]) == (70.0, "ACTIVE")
+
+
+def test_a_campaign_of_the_team_list_is_one_row_when_only_the_history_knows_its_ad_set(world, monkeypatch):  # noqa: F811
+    """Its ad set was renamed since the traffic (ACL-3652 has the same for an own account)."""
+    raw = gateway(monkeypatch)["snapshot"]
+    raw["campaigns"][0]["id"], raw["adsets"][0]["campaign_id"], raw["adsets"][0]["name"] = "900", "900", "renamed"
+    history(monkeypatch, "2026-03-04T06:00:00Z")
+    world["records"] = [("Bob", record(account="AccB", name="set-2"))]
+    world["env"]["df"]["Campaign ID"] = "900"
+    data = contents()
+    camp, = data["campaigns"]
+    assert (camp["id"], camp["name"], data["team"], data["names"]) == ("900", "Camp", True, "ok")
+    assert camp["spend"] == data["totals"]["spend"] > 0
+    assert {a["name"]: a["parent"] for a in data["adsets"]} == {"renamed": camp["key"], "set-2": camp["key"]}
 
 
 @pytest.mark.parametrize("buyer_at, amount", [("2026-03-04T07:30:00+00:00", 70.0), ("2026-03-04T08:30:00+00:00", 60.0)])

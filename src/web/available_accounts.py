@@ -18,8 +18,8 @@
   когда-то был, но не в последние 30 дней, — уже не новый, а неактивный.
 * всё остальное — **inactive**: не показывается, пока не включён
   «Show inactive».
-* убранные руками (`account_links.hidden_accounts`) не показываются ни там,
-  ни там — у них свой список «Hidden accounts» с кнопкой Restore.
+* сюда приходят только добавленные или назначенные аккаунты (ACL-3601);
+  убранные не приходят вовсе.
 
 Нет книги или в ней нет нужных колонок — фильтра нет, список как раньше:
 спрятать всё из-за непрочитанного файла хуже, чем показать лишнее.
@@ -181,17 +181,15 @@ def split_available(
     connected: list[str],
     placed: list[str],
     activity: Activity | None,
-    hidden: set[str],
     who=None,
 ) -> dict[str, list[dict]]:
-    """Разложить неразмещённых по трём спискам: shown / inactive / hidden.
+    """Разложить неразмещённых по двум спискам: shown / inactive.
 
     `candidates` — то, что раньше целиком шло в Available accounts.
     `placed` — аккаунты, стоящие в какой-либо стране: тот же аккаунт под
     другой подписью (`FacebookDoc19 SA` из таблицы при размещённом
     `FacebookDoc19 - Eros`) тоже считается размещённым — это один аккаунт
     (чей это аккаунт, говорит `who` — см. `identities`).
-    `hidden` — ключи из `account_links.hidden_keys()`.
     """
     from src.web.account_links import hidden_key
 
@@ -200,12 +198,8 @@ def split_available(
     connected_keys = {hidden_key(c) for c in connected}
     shown: list[dict] = []
     inactive: list[dict] = []
-    hidden_rows: list[dict] = []
     for label in candidates:
         if who(label) in placed_accounts:
-            continue
-        if hidden_key(label) in hidden:
-            hidden_rows.append({"account": label})
             continue
         if activity is None:
             shown.append({"account": label, "status": "", "spend": None})
@@ -219,4 +213,4 @@ def split_available(
             shown.append({"account": label, "status": "new", "spend": None})
         else:
             inactive.append({"account": label, "status": "inactive", "spend": None})
-    return {"shown": shown, "inactive": inactive, "hidden": hidden_rows}
+    return {"shown": shown, "inactive": inactive}

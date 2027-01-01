@@ -9,6 +9,7 @@ const MAX_CATALOG = 20000;
 const MAX_CONFIGURATIONS = 2500;
 const CATALOG_MS = 600_000;
 const LOADING_MS = 300_000;   // a partial read without progress for this long is started again
+const PARTIAL_MS = 1_800_000; // a partial read is never older than this, so pauses cannot keep stale pages alive
 const CARD_MS = 1_800_000;
 const GONE_MS = 600_000;      // a removed card; shorter would keep a search with many of them pending
 const RETRY_S = 30;
@@ -24,6 +25,7 @@ class SearchError extends Error {
 
 const upstream = (err) => {
   if (!(err instanceof CheckError)) return err;
+  if (err.message === "refused") return new SearchError("upstream_error", err.retryAfter);
   return new SearchError("upstream_error", Math.min(300, Math.max(RETRY_S, Math.ceil(err.retryAfter))));
 };
 const gone = (err) => err instanceof CheckError && (err.status === 404 || err.status === 410);
@@ -44,6 +46,9 @@ export async function findStocks(api, raw) {
     const matches = exact.length ? exact : found;
     return { ok: true, matches: matches.length, stocks: matches.slice(0, 8) };
   } catch (err) {
+    if (err instanceof CheckError && err === api.refusal) {
+      return { ok: false, error: { code: "upstream_error", retry_after_seconds: err.retryAfter } };
+    }
     if (err instanceof CheckError) return { ok: false, error: {} };
     throw err;
   }
@@ -61,7 +66,8 @@ class Search {
       return { id, landing: landingCard(rows[0]), configuration: await landingConfiguration(rows[0]), error: null,
         expires: now + CARD_MS };
     } catch (err) {
-      if (!(err instanceof CheckError)) throw err;
+      // A refusal says nothing about the card, so it is not stored with it.
+      if (!(err instanceof CheckError) || err === this.api.refusal) throw err;
       const retry = gone(err) ? null : upstream(err).retry;
       return { id, landing: null, configuration: null, error: retry, expires: now + (retry ? retry * 1000 : GONE_MS) };
     }
@@ -149,7 +155,8 @@ class Search {
           state = await this.loadCatalog(scope, state);
         } catch (err) {
           const error = upstream(err);
-          if (!(error instanceof SearchError)) throw error;
+          // A refusal belongs to the Hub or to one person, not to this search: others may continue it.
+          if (!(error instanceof SearchError) || err === this.api.refusal) throw error;
           await this.db.prepare(`UPDATE jcloud_catalogs SET complete = 0, error_code = ?, error_retry = ?, expires_at = ?
             WHERE scope = ? AND lease_owner = ?`).bind(error.code, error.retry,
             Date.now() + (error.retry ?? RETRY_S) * 1000, scope.key, this.owner).run();
@@ -160,7 +167,7 @@ class Search {
     }
     if (state.error_code) throw new SearchError(state.error_code, state.error_retry);
     const rows = [...(await this.records(state)).values()].filter(Boolean);
-    return { id: state.snapshot_id, asOf: state.as_of, rows, unreadable: state.total - rows.length };
+    return { asOf: state.as_of, rows, unreadable: state.total - rows.length };
   }
 
   /** The records read so far by ID; a repeated ID keeps its last record. */
@@ -202,7 +209,7 @@ class Search {
         throw new SearchError("upstream_incomplete", RETRY_S);
       }
       if (total > MAX_CATALOG) throw new SearchError("query_too_broad");
-      state = { snapshot_id: crypto.randomUUID().replaceAll("-", ""), as_of: new Date().toISOString(), total,
+      state = { snapshot_id: crypto.randomUUID().replaceAll("-", ""), as_of: new Date(Date.now()).toISOString(), total,
         pages: rows.length ? Math.ceil(total / rows.length) : 0, domain_id: domainId, expires_at: Date.now() + LOADING_MS };
     }
     const { results } = await this.db.prepare("SELECT page FROM jcloud_catalog_pages WHERE snapshot_id = ?")
@@ -215,8 +222,13 @@ class Search {
       have.add(page);
     });
     const complete = missing.every((page) => have.has(page));
-    if (!complete && read.length) state.expires_at = Date.now() + LOADING_MS;
-    if (complete) { state.expires_at = Date.now() + CATALOG_MS; state.as_of = new Date().toISOString(); }
+    // What was read must outlive a pause, so that the search continues after it.
+    const pause = this.api.refusal ? this.api.refusal.retryAfter * 1000 : 0;
+    // Until the list is complete, as_of is the time its first page was read.
+    if (!complete && (read.length || pause)) {
+      state.expires_at = Math.min(Date.now() + LOADING_MS + pause, Date.parse(state.as_of) + PARTIAL_MS);
+    }
+    if (complete) { state.expires_at = Date.now() + CATALOG_MS; state.as_of = new Date(Date.now()).toISOString(); }
     const parts = Array.from({ length: Math.ceil(read.length / SAVE_PAGES) }, (_, i) => read.slice(i * SAVE_PAGES, (i + 1) * SAVE_PAGES));
     await this.db.batch([
       ...parts.map((part) => this.db.prepare(`INSERT OR REPLACE INTO jcloud_catalog_pages (snapshot_id, page, rows)
@@ -233,6 +245,12 @@ class Search {
   }
 
   // ── search ──
+  /** The answer while work remains. After a refusal polling is pointless, so the caller gets the pause instead. */
+  pending(response, stage) {
+    if (this.api.refusal) throw upstream(this.api.refusal);
+    return { ...response, state: "pending", stage, retry_after_seconds: PENDING_S };
+  }
+
   async run(args) {
     const { kind, page, page_size: size, group_by: groupBy = "none", source_landing_id: sourceId } = args;
     const query = args.query ? strip(args.query) : "";
@@ -245,7 +263,7 @@ class Search {
 
     const response = { ok: true, catalog_version: "1", profile: PROFILE, source };
     const catalog = await this.catalog(scope);
-    if (!catalog) return { ...response, state: "pending", stage: "catalog", retry_after_seconds: PENDING_S };
+    if (!catalog) return this.pending(response, "catalog");
     // The upstream filters are hints: every condition is checked again on the returned records.
     let found = catalog.rows.filter((r) => (!plan.domain || r.domain === plan.domain)
       && (!stock || r.stock_ids.includes(stock)) && (!plan.url || landingUri(r.url) === plan.url)
@@ -267,7 +285,7 @@ class Search {
     if (groupBy === "configuration") {
       if (found.length > MAX_CONFIGURATIONS) throw new SearchError("query_too_broad");
       const cards = await this.cards(found.map((r) => r.id), scope);
-      if (!cards) return { ...response, state: "pending", stage: "configurations", retry_after_seconds: PENDING_S };
+      if (!cards) return this.pending(response, "configurations");
       const groups = new Map();
       for (const row of found) {
         const { landing, configuration } = cards.get(row.id);
@@ -278,7 +296,8 @@ class Search {
       }
       entries = [...groups.values()];
     }
-    const snapshot = (await sha256(canonicalJson([catalog.id, groupBy, size, entries]))).slice(0, 32);
+    // Made of the result alone, so paging survives a reload of the same data.
+    const snapshot = (await sha256(canonicalJson([groupBy, size, entries]))).slice(0, 32);
     if (args.snapshot_id && args.snapshot_id !== snapshot) throw new SearchError("snapshot_changed");
     const start = (page - 1) * size;
     return { ...response, state: "ready", complete: unreadable === 0, unclassified_count: unreadable, snapshot_id: snapshot,
@@ -316,7 +335,8 @@ export async function searchLandings(db, api, args) {
   try {
     return await search.run(args);
   } catch (err) {
-    if (err instanceof SearchError) return { ok: false, error: { code: err.code, retry_after_seconds: err.retry } };
+    const error = upstream(err);
+    if (error instanceof SearchError) return { ok: false, error: { code: error.code, retry_after_seconds: error.retry } };
     throw err;
   } finally {
     await search.release();
@@ -330,4 +350,5 @@ export async function pruneJCloud(env, now) {
     env.DB.prepare("DELETE FROM jcloud_catalog_pages WHERE snapshot_id NOT IN (SELECT snapshot_id FROM jcloud_catalogs)"),
     env.DB.prepare("DELETE FROM jcloud_cards WHERE expires_at < ?").bind(now),
   ]);
+  await env.DB.prepare("DELETE FROM jcloud_limits WHERE expires_at < ?").bind(now).run();
 }

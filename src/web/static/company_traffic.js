@@ -1264,7 +1264,7 @@
     } else {
       var data = got.data, chosen = S.tab.get(e.key) || 'campaigns', words = [];
       if (S.advice) words.push('Everything in this account is shown, not only ' + ADVICE.find(function (a) { return a[0] === S.advice; })[1] + '.');
-      if (data.names === 'incomplete') words.push('Some campaign names could not be checked; those ad sets are under “Campaign name not known”.');
+      if (data.names === 'incomplete') words.push('The campaign history is incomplete: older campaigns are not loaded. Some campaign names could not be checked; those ad sets are under “Campaign name not known”.');
       if (data.names === 'unavailable') words.push('Campaign names could not be loaded. Ad sets and ads are shown.');
       if (e.team && data.team_error) words.push('This account cannot be managed here now: ' + esc(data.team_error));
       if (data.saved_partial) words.push('The saved campaign list of this account is not complete.');
