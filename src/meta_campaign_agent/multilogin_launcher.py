@@ -219,12 +219,14 @@ class MultiloginLauncher:
                 from src.web import operational_auth
 
                 grant = operational_auth.current_grant()
-                if grant and grant.slot_missing:
+                if grant and grant.slot_missing and grant.profile_id == profile_id.lower():
                     # ACL-3639: слот нигде не записан, открывали как A — другой слот не пробуем.
                     log.warning("Multilogin start HTTP %s for profile %s with no saved slot: %s",
                                 r.status_code, profile_id, r.text[:500])
+                    # Причину отказа Multilogin не прячем; ответ 404 человеку дословно не показываем.
+                    cause = f": {msg}" if r.status_code == 403 and msg else ""
                     raise MultiloginLauncherError(
-                        "Multilogin refused to open this profile. "
+                        f"Multilogin refused to open this profile{cause}. "
                         + operational_auth.missing_message(["multilogin_instance"]))
             if r.status_code == 404:
                 log.warning("Multilogin start HTTP 404 for profile %s: %s", profile_id, r.text[:500])

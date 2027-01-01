@@ -348,13 +348,15 @@ def _settle_slots(data: dict) -> None:
     for row in rows:
         if (slot := _text(row.get("multilogin_instance")).upper()) in ("A", "B"):
             stated.setdefault(_text(row.get("folder_id")), set()).add(slot)
+    blank = [(row, profile, folder) for row in rows
+             if not _text(row.get("multilogin_instance")) and (folder := _text(row.get("folder_id")))
+             and (profile := _profile_id(row.get("profile_id")))]
+    if not blank:
+        return
+    local = mlx_slots.local_evidence()          # the profile tree is listed once for all rows
     settled: dict[str, str] = {}
-    for row in rows:
-        profile, folder = _profile_id(row.get("profile_id")), _text(row.get("folder_id"))
-        if not profile or not folder or _text(row.get("multilogin_instance")):
-            continue
-        slots = ({mlx_slots.profile_binding(profile)[1]} | mlx_slots.folder_slots(folder)
-                 | stated.get(folder, set())) - {""}
+    for row, profile, folder in blank:
+        slots = local(profile, folder) | stated.get(folder, set())
         if len(slots) == 1:
             row["multilogin_instance"] = settled[profile] = slots.pop()
         elif slots:

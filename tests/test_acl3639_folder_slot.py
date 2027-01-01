@@ -190,8 +190,43 @@ def test_a_refusal_of_a_profile_with_no_slot_says_so_and_tries_nothing_else(scop
     with auth.job_grant(auth.account(ACCOUNT)), pytest.raises(launcher.MultiloginLauncherError) as failed:
         launcher.MultiloginLauncher(config).start_profile(FOLDER, PROFILE)
     assert "Missing: Multilogin slot." in str(failed.value)
+    assert ("restricted permission" in str(failed.value)) is (status == 403)
     assert mlx_session.classify(failed.value, "A") == ""
     assert [h["Authorization"] for h in asked] == ["Bearer slot-a"]
+
+
+def test_a_known_slot_keeps_the_refusal_text_from_before(scoped, mlx, monkeypatch):
+    from src.web import profile_ownership
+
+    monkeypatch.setattr(profile_ownership, "require_dispatch_lease", lambda pid: None)
+    _web_row(scoped)
+    mlx("A")                                # confirmed by the profile data
+    answer = {"status": {"error_code": "FORBIDDEN_REQUEST", "message": "restricted permission"}}
+    monkeypatch.setattr(launcher.requests, "get", lambda *a, **k: SimpleNamespace(
+        status_code=403, text=json.dumps(answer), json=lambda: answer))
+    config = SimpleNamespace(instance_id="A", automation_token="t", launcher_base_v2="https://mlx.test/api/v2")
+    with auth.job_grant(auth.account(ACCOUNT)), pytest.raises(launcher.MultiloginLauncherError) as failed:
+        launcher.MultiloginLauncher(config).start_profile(FOLDER, PROFILE)
+    assert str(failed.value) == "Start profile failed HTTP 403: restricted permission"
+    assert mlx_session.classify(failed.value, "A") == mlx_session.WORKSPACE_MISMATCH
+
+
+@pytest.mark.parametrize("rows", [1, 400])
+def test_the_profile_tree_is_listed_once_however_many_rows(scoped, mlx, monkeypatch, rows):
+    mlx("B")
+    one = _web_row(scoped)
+    scoped["accounts"] = [{**one, "account_name": f"Row{i}", "profile_id": fake_profile(f"acl3639-row-{i}")}
+                          for i in range(rows)]
+    listed = []
+    real = Path.glob
+    monkeypatch.setattr(Path, "glob", lambda self, pattern, *a, **k: listed.append(pattern) or real(self, pattern, *a, **k))
+    assert {r["multilogin_instance"] for r in auth.scope()["accounts"]} == {"B"}
+    assert listed == ["*/*", "*/*/*"]
+    listed.clear()
+    for row in scoped["accounts"]:
+        row["multilogin_instance"] = "A"
+    auth.scope()
+    assert listed == []
 
 
 def test_an_old_profile_directory_gives_no_folder_to_the_hub(hub, computer, mlx):

@@ -16,11 +16,12 @@ token never leaves the machine) and answers three questions:
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 import time
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 SLOTS = ("A", "B")
 
@@ -137,17 +138,32 @@ def _used_lately(profile_dir: Path) -> bool:
         return False
 
 
-def folder_slots(folder_id: str) -> set[str]:
-    """Slots whose workspace directory on this computer holds this folder."""
+def local_evidence() -> Callable[[str, str], set[str]]:
+    """Slots the profile data on this computer gives for a (profile, folder): the profile's own directory and the
+    workspace directories that hold the folder. The tree is listed here once; the lookups that follow read no disk."""
     from src.fb_ads_rpa import mlx_profiles
 
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", folder_id or ""):
-        return set()
+    profiles: dict[str, set[str]] = {}
+    folders: dict[str, set[str]] = {}
     try:
-        found = [p for p in mlx_profiles._profiles_root().glob(f"*/{folder_id}") if p.is_dir()]
+        root = mlx_profiles._profiles_root()
+        for p in root.glob("*/*"):
+            if p.is_dir():
+                folders.setdefault(p.name.lower(), set()).add(p.parent.name)
+        for p in root.glob("*/*/*"):
+            if p.is_dir():
+                profiles.setdefault(p.name.lower(), set()).add(p.parent.parent.name)
     except OSError:
-        return set()
-    return {_slot_of(p.parent.name) for p in found} - {""}
+        pass
+    slot_of = functools.cache(_slot_of)
+
+    def slots(profile_id: str, folder_id: str) -> set[str]:
+        own = profiles.get(profile_id.lower(), set())
+        found = {slot_of(w) for w in folders.get(folder_id.lower(), ())}
+        if len(own) == 1:
+            found.add(slot_of(next(iter(own))))
+        return found - {""}
+    return slots
 
 
 def profile_binding(profile_id: str, *, current: bool = False) -> tuple[str, str]:
