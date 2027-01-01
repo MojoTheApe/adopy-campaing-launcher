@@ -21,6 +21,20 @@
                          function () { return [false, {}, r.status]; });
   }
   function text(v) { return typeof v === 'string' && v.trim() ? v.trim() : ''; }
+  // ACL-3147: one landing, however it is written (scheme, trailing slash, case of the host).
+  function urlKey(u) {
+    try { var p = new URL(String(u || '').trim()); return p.host + p.pathname.replace(/\/+$/, '') + p.search; } catch (e) { return ''; }
+  }
+  // Distinct non-empty assets, case and spaces ignored, the first spelling kept.
+  function distinctAssets(rows) {
+    var seen = {};
+    return rows.map(function (l) { return String(l.asset || '').replace(/\s+/g, ' ').trim(); }).filter(function (a) {
+      var k = a.toLowerCase();
+      if (!a || seen[k]) return false;
+      seen[k] = true;
+      return true;
+    });
+  }
   function isReady(rec) {
     return !!rec && (rec.status === 'succeeded' || rec.status === 'mixed') && (rec.result_urls || []).length > 0;
   }
@@ -64,6 +78,10 @@
     if (root.getAttribute('data-keitaro-enabled') !== '1') return;  // the button keeps "when Keitaro is configured"
     openBtn.disabled = false;
     openBtn.title = 'Create a Keitaro tracking link from landing URLs';
+    // ACL-3147: both are optional (an older page still pre-fills the field)
+    var ktBrandNote = q('[data-keitaro-brand-note]');
+    var ktAssets = q('[data-keitaro-assets]');
+    if (ktAssets) { ktAssets.id = 'kt-assets-' + (++listSeq); ktBrand.setAttribute('list', ktAssets.id); }
     ktList.id = 'kt-domains-' + (++listSeq);
     ktDomain.setAttribute('list', ktList.id);
     var account = root.getAttribute('data-landings-account') || '';
@@ -117,7 +135,9 @@
     var record = null;        // the LP duplication record whose URLs are in the box
     var offered = null;       // a ready record not used because the buyer typed other URLs
     var autoUrls = null;      // the text this script put in the box; anything else was typed
-    var assetDefault = '';
+    // ACL-3147: the account's picked landings and this person's last used asset; null until read
+    var picked = null, lastAsset = '';
+    var brandTouched = false;  // typed, picked or cleared by the person: nothing writes the field again
     var shown = null;         // the link shown in the result, with the inputs it was made from
     var sending = false, sentManager = '';
     var managerRequest = 0, domainRequest = 0;
@@ -373,6 +393,7 @@
       autoUrls = (rec.result_urls || []).join('\n');
       ktUrls.value = autoUrls;
       setHint();
+      paintAsset();
       loadManagers(rec.request_id, rec.requester_name || rec.requester_id);  // ACL-3189 (R6)
       if (managersSettled && !domainsFor) loadDomains(ktCode());  // a failed list load is asked again
       if (rec.keitaro && text(rec.keitaro.tracking_url)) {
@@ -426,12 +447,34 @@
         ktSource.classList.add('cb-lqa-bad');
       });
     }
+    // ACL-3147: the asset of the landings used (else of all picked ones), else the last used one. Landings
+    // with different assets fill nothing. An untouched field follows the current source, also back to empty.
+    function paintAsset() {
+      if (brandTouched || picked === null || ktBrand.disabled) return;
+      var used = (record ? record.source_urls || [] : lines(ktUrls.value)).map(urlKey).filter(Boolean);
+      var matched = picked.filter(function (l) { return used.indexOf(urlKey(l.url)) >= 0; });
+      var assets = distinctAssets(matched.length ? matched : picked);
+      var value = assets.length === 1 ? assets[0] : assets.length ? '' : lastAsset;
+      var differ = assets.length > 1;
+      ktBrand.value = value;
+      if (ktAssets) {
+        ktAssets.replaceChildren();
+        (differ ? assets : []).forEach(function (name) { var o = el('option'); o.value = name; ktAssets.appendChild(o); });
+      }
+      if (ktBrandNote) {
+        ktBrandNote.textContent = differ ? 'The landings have different assets (' + assets.join(', ') + '). Choose one.'
+          : !value ? '' : assets.length ? 'From the landing.' : 'Last used by you for this account.';
+        ktBrandNote.classList.toggle('cb-lqa-bad', differ);
+      }
+      syncGo();
+    }
     function readAsset() {
       var body = new FormData(); body.append('account_label', account); if (revision) body.append('workspace_revision', revision); body.append('op', 'get');
       fetch('/api/account-landings', {method: 'POST', body: body}).then(readJson).then(function (x) {
-        assetDefault = (((x[1] && x[1].landings) || []).map(function (l) { return l.asset; }).filter(Boolean))[0] || '';
-        if (!ktBrand.value && !ktBrand.disabled) ktBrand.value = assetDefault;
-        syncGo();
+        if (!x[0] || !Array.isArray(x[1].landings)) throw new Error('HTTP ' + x[2]);
+        picked = x[1].landings;
+        lastAsset = text(x[1].last_asset);
+        paintAsset();
       }).catch(function (e) { console.warn('ACL-3177: the picked landings (asset) could not be read', e); });
     }
 
@@ -455,7 +498,11 @@
         record = null;  // typed by hand now; the manager list stays as it is
         if (!managersFor && failedFor === null) loadManagers('manual', '');
       }
-      setHint(); syncGo();
+      setHint(); syncGo(); paintAsset();
+    });
+    ktBrand.addEventListener('input', function () {
+      brandTouched = true;
+      if (ktBrandNote) ktBrandNote.textContent = '';
     });
     [ktBrand, ktDomain].forEach(function (i) { i.addEventListener('input', syncGo); });
     ktDomain.addEventListener('input', paintDomainNote);
