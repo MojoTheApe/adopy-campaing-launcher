@@ -44,6 +44,7 @@
     /* ACL-3629: `openAccounts` and, under an advice, `shut` / `reopened` say how an account is open; `got` keeps the
        answers of one data set, `queue` and `busy` limit the reading, `tab` is the chosen tab of an account. */
     got: new Map(), queue: [], busy: 0, tab: new Map(), refocus: '',   // focus inside an account that is loading again
+    tree: new Map(),                    // account -> its opened campaigns and ad sets (ACL-3682)
     own: '', accounts: [], island: null, ownMap: { available: true, items: [] },
     why: new Set(),                     // campaigns whose Check reason is open (ACL-3627)
     q: [],                              // words of the account search (ACL-3630)
@@ -427,9 +428,10 @@
       }).join('') + '</div>';
   }
 
-  /* `sets`: how many ad sets the campaign has, of which this row is one (ACL-3632). */
-  function actions(row, only, sets) {
-    return '<div class="ct-actions"' + (only ? ' data-only="' + only + '"' : '') + (sets > 1 ? ' data-sets="' + sets + '"' : '') + ' data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
+  /* `sets`: how many ad sets the campaign has, of which this row is one (ACL-3632). `place`: the item under an opened
+     campaign: the row can stand on the campaign too, and the focus tells the two apart. */
+  function actions(row, only, sets, place) {
+    return '<div class="ct-actions"' + (place ? ' data-place="' + esc(place) + '"' : '') + (only ? ' data-only="' + only + '"' : '') + (sets > 1 ? ' data-sets="' + sets + '"' : '') + ' data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
       '" data-country="' + esc(row.country) + '" data-mine="' + (row.mine ? '1' : '0') + '" data-advice="' + esc(row.advice || '') + '"></div>';
   }
   function launchName(row) { return row.matched ? row.adset : 'Not matched to an ad set'; }
@@ -970,9 +972,9 @@
   /* A phone has no hover: a press on «Check CPL» says why under it. */
   function whyKey(r) { return JSON.stringify([r.country, r.buyer, r.account, r.adset, r.currency]); }
   function whyLine(r) { return '<span class="ct-why">' + checkReason(r) + '</span>'; }
-  function checkChip(r) {
-    var key = esc(whyKey(r));
-    return '<button type="button" class="ct-chk" data-ct-why="' + key + '" data-f="why:' + key + '" aria-expanded="' + S.why.has(whyKey(r)) +
+  function checkChip(r, place) {
+    var id = whyKey(r) + (place || ''), key = esc(id);
+    return '<button type="button" class="ct-chk" data-ct-why="' + key + '" data-f="why:' + key + '" aria-expanded="' + S.why.has(id) +
       '" title="' + checkReason(r) + '">Check CPL</button>';
   }
   function toggleWhy(button) {
@@ -1179,7 +1181,8 @@
   function paused(x) { return /PAUSED/.test(x.status + ' ' + x.effective_status) ? ' <span class="ct-stopped">Paused</span>' : ''; }
 
   /* The muted line under a name: where the item stands; campaigns of one name are told apart by their ad sets. */
-  function underName(kind, x, data) {
+  function underName(kind, x, data, nested) {
+    if (nested) return '';                                    // its campaign or ad set is the row above
     if (kind === 'campaigns') {
       var same = data.campaigns.filter(function (c) { return c.name === x.name; });
       if (x.name == null || same.length < 2) return '';
@@ -1192,8 +1195,41 @@
     return !parent ? '' : (kind === 'adsets' ? 'Campaign: ' : 'Ad set: ') + (parent.name == null ? 'name not known' : parent.name);
   }
 
-  function itemRow(e, kind, x, data, found, manage) {
-    var rows = [], elsewhere = [], many = 0, budgetCell = ownBudget(x), end = '';
+  /* ACL-3682: the rows of a tab from top to bottom. On Campaigns an opened campaign is followed by its ad sets and an
+     opened ad set by its ads, found by the key of the parent; `rest` is the button for more of them. */
+  function rowsOf(e, kind, data) {
+    var out = [], tree = kind === 'campaigns', open = S.tree.get(e.key) || new Set(), under = new Map();
+    if (tree) data.adsets.concat(data.ads).forEach(function (x) {
+      if (under.has(x.parent)) under.get(x.parent).push(x); else under.set(x.parent, [x]);
+    });
+    function add(level, items, depth, more) {
+      var shown = S.more[more] || ROWS;
+      items.slice(0, shown).forEach(function (x) {
+        var kids = tree && level !== 'ads' ? under.get(x.key) || [] : null;
+        var node = { kind: level, x: x, depth: depth, kids: kids && kids.length, open: !!(kids && kids.length) && open.has(x.key) };
+        out.push(node);
+        if (node.open) add(level === 'campaigns' ? 'adsets' : 'ads', kids, depth + 1, 'in:' + e.key + x.key);
+      });
+      if (depth && items.length > shown) out.push({ rest: items.length - shown, more: more, depth: depth });
+    }
+    add(kind, data[kind], 0, 'tab:' + e.key + kind);
+    return out;
+  }
+  function moreItems(more, left) {
+    return '<button type="button" class="ct-more" data-ct-items="' + esc(more) + '" data-f="more:' + esc(more) + '">Show ' +
+      (left > STEP ? STEP + ' more of ' + left.toLocaleString('en-US') : left + ' more') + '</button>';
+  }
+  function arrow(e, node) {
+    if (node.kids == null) return '';
+    if (!node.kids) return '<span class="ct-branch"></span>';
+    var name = node.x.name == null ? UNNAMED[node.kind] : node.x.name;
+    return '<button type="button" class="ct-branch" data-ct-tree="' + esc(node.x.key) + '" data-ct-of="' + esc(e.key) + '" data-f="' + esc('tree:' + e.key + node.x.key) +
+      '" aria-expanded="' + node.open + '" aria-label="' + esc((node.kind === 'campaigns' ? 'Ad sets of the campaign ' : 'Ads of the ad set ') + name) + '">' +
+      '<span aria-hidden="true">' + (node.open ? '▾' : '▸') + '</span></button>';
+  }
+
+  function itemRow(e, node, data, found, manage) {
+    var kind = node.kind, x = node.x, place = node.depth ? '|' + x.key : '', rows = [], elsewhere = [], many = 0, budgetCell = ownBudget(x), end = '';
     if (kind === 'adsets') rows = found.at.get(x.key) || [];
     if (kind === 'campaigns') {
       var sets = data.adsets.filter(function (a) { return a.parent === x.key; });
@@ -1212,20 +1248,22 @@
     var mixed = x.name == null && many > 1;
     if (manage) manage.rows(x, mixed ? [] : rows.concat(elsewhere), many);
     rows.forEach(function (r) {
-      end += (r.advice === 'check' ? checkChip(r) + ' ' : '') + actions(r, only) + (r.advice === 'check' && S.why.has(whyKey(r)) ? whyLine(r) : '');
+      end += (r.advice === 'check' ? checkChip(r, place) + ' ' : '') + actions(r, only, 0, place) + (r.advice === 'check' && S.why.has(whyKey(r) + place) ? whyLine(r) : '');
     });
     if (elsewhere.length) {
-      end = '<button type="button" class="ct-link" data-ct-tab="adsets" data-ct-of="' + esc(e.key) + '" data-f="to:' + esc(e.key + x.key) + '">' +
-        (counts(elsewhere, true) || 'Actions') + ' <span class="ct-muted">on Ad sets</span></button>' +
+      // under an opened campaign its ad sets stand with their buttons
+      end = (node.open ? '' : '<button type="button" class="ct-link" data-ct-tab="adsets" data-ct-of="' + esc(e.key) + '" data-f="to:' + esc(e.key + x.key) + '">' +
+        (counts(elsewhere, true) || 'Actions') + ' <span class="ct-muted">on Ad sets</span></button>') +
         (mixed ? '' : actions(elsewhere[0], 'duplicate', many));              // Raise and Stop stay on Ad sets
     }
     if (manage) { end = manage.actions(x, rows.concat(elsewhere)) + end; budgetCell = manage.budget(x, budgetCell); }
-    var name = x.name == null ? UNNAMED[kind] : x.name, under = underName(kind, x, data);
+    var name = x.name == null ? UNNAMED[kind] : x.name, under = underName(kind, x, data, node.depth);
     var doubt = !x.unsure ? '' : ' ' + chipWhy('unsure:' + e.key + x.key, x.spend == null ? 'Numbers unknown' : 'May be more', x.spend == null ? NO_NUMBERS : SOME_NUMBERS);
-    return '<tr class="ct-it" tabindex="-1" data-key="' + esc(x.key) + '"><td class="ct-l" title="' + esc(name) + '">' + (manage ? manage.lead(x) : '') +
-      '<b>' + esc(name) + '</b>' + paused(x) +
+    return '<tr class="ct-it' + (node.depth ? ' ct-d' + node.depth : '') + '" tabindex="-1" data-key="' + esc(x.key) + '"><td class="ct-l" title="' + esc(name) + '"><div class="ct-hang"><span>' +
+      (manage ? manage.lead(x, arrow(e, node)) : arrow(e, node)) + '</span><div><b>' + esc(name) + '</b>' + paused(x) +
+      (node.kids ? ' <span class="ct-muted ct-kids">' + plural(node.kids, kind === 'campaigns' ? 'ad set' : 'ad') + '</span>' : '') +
       (foreign ? '<span class="ct-under">In another account: ' + esc(x.account) + '. Manage it there.</span>' : '') +
-      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + doubt + (manage ? manage.note(x) : '') + itemLine(x) +
+      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + doubt + (manage ? manage.note(x) : '') + '</div></div>' + itemLine(x) +
       itemNumbers(x).map(function (n, i) { return (n === '—' && x.unsure ? '<td title="' + NO_NUMBERS + '">' : '<td>') + (i === 3 || i === 4 ? whole(n) : n); }).join('') +
       '<td>' + budgetCell + '<td class="ct-last">' + end + '</tr>';
   }
@@ -1235,18 +1273,17 @@
     if (e.team) return !!(window.aclFeedManage && data.team && e.team.ready);
     return !!(window.aclFeedManage && e.mine && data.mine && !e.fits.length && S.ownMap.available && mapItems(e.account).length);
   }
-  function panel(e, kind, data, manage) {
+  function panel(e, kind, data, manage, nodes) {
     var items = data[kind], more = 'tab:' + e.key + kind, shown = S.more[more] || ROWS;
     var found = actionRows(e, data);
     var html = !items.length ? '<p class="ct-note">No ' + TABS.find(function (t) { return t[0] === kind; })[1].toLowerCase() + ' for this period.</p>'
       : '<table class="ct-items"><colgroup>' + '<col>'.repeat(11) + '</colgroup><thead><tr><th scope="col" class="ct-l">Name<th scope="col">Spend<th scope="col">Leads' +
         '<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col">CR<th scope="col">Net Deposit<th scope="col">PV<th scope="col">Budget / day' +
         '<th scope="col"><span class="ct-sr">Actions</span></tr></thead><tbody>' +
-        items.slice(0, shown).map(function (x) { return itemRow(e, kind, x, data, found, manage); }).join('') + '</tbody></table>';
-    if (items.length > shown) {
-      html += '<button type="button" class="ct-more" data-ct-items="' + esc(more) + '" data-f="more:' + esc(more) + '">Show ' +
-        (items.length - shown > STEP ? STEP + ' more of ' + (items.length - shown).toLocaleString('en-US') : items.length - shown + ' more') + '</button>';
-    }
+        nodes.map(function (n) {
+          return n.rest ? '<tr class="ct-d' + n.depth + '"><td class="ct-l" colspan="11">' + moreItems(n.more, n.rest) + '</tr>' : itemRow(e, n, data, found, manage);
+        }).join('') + '</tbody></table>';
+    if (items.length > shown) html += moreItems(more, items.length - shown);
     // A feed row whose ad set the answer does not have keeps its buttons.
     if (kind === 'adsets' && found.left.length) {
       html += found.left.map(function (r) {
@@ -1270,9 +1307,9 @@
       if (data.names === 'unavailable') words.push('Campaign names could not be loaded. Ad sets and ads are shown.');
       if (e.team && data.team_error) words.push('This account cannot be managed here now: ' + esc(data.team_error));
       if (data.saved_partial) words.push('The saved campaign list of this account is not complete.');
-      var more = 'tab:' + e.key + chosen;
-      var manage = managed(e, data) ? window.aclFeedManage.panel(e.key, chosen, data, data[chosen].slice(0, S.more[more] || ROWS)) : null;
-      var table = panel(e, chosen, data, manage);                 // drawn first: the bar counts the rows on the screen
+      var nodes = rowsOf(e, chosen, data);
+      var manage = managed(e, data) ? window.aclFeedManage.panel(e.key, data, nodes.filter(function (n) { return n.x; })) : null;
+      var table = panel(e, chosen, data, manage, nodes);                 // drawn first: the bar counts the rows on the screen
       html = words.map(function (w) { return '<p class="ct-note">' + w + '</p>'; }).join('') +
         '<div class="ct-fm-top"><div class="ct-tabs" role="tablist" aria-label="Contents of ' + esc(e.account) + '">' + TABS.map(function (t) {
           var on = chosen === t[0];
@@ -1613,7 +1650,7 @@
   /* A lead's team accounts stand together until the traffic says their countries: one that is open stays open there. */
   function openedTeam() {
     return S.accounts.filter(function (e) { return e.country === TEAM && e.team && S.openAccounts.has(e.key); })
-      .map(function (e) { return { key: e.key, ref: e.team.assignment_ref, mode: S.openAccounts.get(e.key), tab: S.tab.get(e.key), shown: S.open.has(TEAM) }; });
+      .map(function (e) { return { key: e.key, ref: e.team.assignment_ref, mode: S.openAccounts.get(e.key), tab: S.tab.get(e.key), tree: S.tree.get(e.key), shown: S.open.has(TEAM) }; });
   }
   function reopenTeam(opened) {
     S.open.delete(TEAM);
@@ -1626,6 +1663,7 @@
       if (!e) return;
       S.openAccounts.set(e.key, was.mode);
       if (was.tab) S.tab.set(e.key, was.tab);
+      if (was.tree) S.tree.set(e.key, was.tree);
       if (was.shown) S.open.add(e.country);
     });
   }
@@ -1759,14 +1797,19 @@
         if (acct) acct.focus({ preventScroll: true });
         return;
       }
+      else if (d.ctTree) {
+        if (!S.tree.has(d.ctOf)) S.tree.set(d.ctOf, new Set());
+        flip(S.tree.get(d.ctOf), d.ctTree);
+      }
       else if (d.ctTab) { chooseTab(d.ctOf, d.ctTab); return; }
       else if (d.ctItems) {
         var id = t.closest('[role="tabpanel"]').id;
-        var had = S.more[d.ctItems] || ROWS;
-        S.more[d.ctItems] = had + STEP;
+        var lines = function () { return Array.from(document.querySelectorAll('#' + id + ' tr.ct-it')); };
+        var had = new Set(lines().map(function (n) { return n.dataset.key; }));
+        S.more[d.ctItems] = (S.more[d.ctItems] || ROWS) + STEP;
         draw();
         // the pressed button is gone: from the keyboard the focus goes on to the first new row
-        var next = e.detail === 0 && document.querySelectorAll('#' + id + ' tr.ct-it')[had];
+        var next = e.detail === 0 && lines().find(function (n) { return !had.has(n.dataset.key); });
         if (next) next.focus({ preventScroll: true });
         return;
       }

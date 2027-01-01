@@ -230,7 +230,7 @@
       var b = el('button', text, 'ha-b' + (cls ? ' ' + cls : ''));
       b.type = 'button';
       b.setAttribute('data-ha', kind);
-      b.setAttribute('data-f', 'ha:' + kind + ':' + box._haId);   // keeps the focus over redraws
+      b.setAttribute('data-f', 'ha:' + kind + ':' + box._haId + (box.dataset.place || ''));   // keeps the focus over redraws
       b.addEventListener('click', function () { action(row, b); });
       if (kind === 'stop') { b.title = stopsWhat(row); b.setAttribute('aria-label', 'Stop: ' + stopsWhat(row)); }
       box.appendChild(b);
