@@ -3,6 +3,10 @@
 // records - записи ACL-3532; specs - кампании, у которых записи нет: план из события publish.spec и файлы из publish.stats.
 // Читает любой активный вошедший юзер, кампании всех байеров. Наружу идут только поля из списков ниже: ссылки в них нет,
 // а ссылка внутри текста теряет путь (cutLinks). Миграции не нужно: runs_finished, events_job и idx_build_records_*.
+//
+// ACL-3653: с параметром cursor (в первом запросе пустым) история читается частями, пока next не станет null. Каждая
+// часть - следующая по порядку, того же объёма. Части одного чтения видят записи такими, какими их застала первая:
+// новая запись той же кампании иначе убрала бы из следующих частей старую, а сама была бы уже выше прочитанного.
 import { json } from "./respond.js";
 import { userFromRequest } from "./users.js";
 import { isMeta, noBetter } from "./build_rank.js";
@@ -86,12 +90,22 @@ function media(raw) {
 // Пусто - имя с номером копии неизвестно: клиент такую кампанию со статистикой не сопоставляет.
 const publishedAs = (event) => { const v = parse(event?.payload || "")?.published_as; return typeof v === "string" ? v : ""; };
 
-// Строки до предела по объёму: одна большая страна не отдаёт сотню мегабайт.
-function within(rows, size) {
+// Строки до предела по объёму: одна большая страна не отдаёт сотню мегабайт. least - столько строк при любом размере.
+function within(rows, size, least = 0) {
   let sum = 0;
   let n = 0;
   while (n < rows.length && n < MAX_ROWS && (sum += rows[n][size]) <= MAX_CHARS) n++;
-  return rows.slice(0, n);
+  return rows.slice(0, Math.max(n, least));
+}
+
+// Место, где кончилась прошлая часть: "<последняя запись снимка>|<время>|<build_id>|<время>|<строка runs>"; время "" -
+// с начала, "-" - этот вид прочитан. Имён кампаний в нём нет: адрес запроса попадает в журналы. null - строка не та.
+const DONE = "-";
+function placeOf(cursor) {
+  if (cursor === "") return { seen: null, record: ["", ""], run: ["", 0] };
+  const [seen, at, id, runAt, row, ...rest] = cursor.split("|");
+  if (rest.length || !/^\d{1,15}$/.test(seen) || !/^\d{1,15}$/.test(row || "") || cursor.length > 200) return null;
+  return { seen: Number(seen), record: [at, id], run: [runAt, Number(row)] };
 }
 
 export async function handleBuildHistory(request, env, url) {
@@ -106,14 +120,23 @@ export async function handleBuildHistory(request, env, url) {
   if (from === null || to === null || to < from) return reply({ error: "bad period" }, 400);
   const args = [...countries, new Date(from).toISOString(), new Date(to + DAY).toISOString()];
   const places = countries.map(() => "?").join(", ");
+  const place = url.searchParams.has("cursor") ? placeOf(url.searchParams.get("cursor")) : null;
+  if (url.searchParams.has("cursor") && !place) return reply({ error: "bad cursor" }, 400);
+  const { record: [recordAt, recordId], run: [runAt, runRow] } = place || placeOf("");
+  let seen = place?.seen ?? null;
+  if (place && seen === null) seen = (await env.DB.prepare("SELECT COALESCE(MAX(rowid), 0) AS n FROM build_records").first()).n;
+  const inSight = (x) => (place ? `${x}.rowid <= ${seen}` : "1");
+  const least = place ? 1 : 0;
 
   // Сначала размеры, потом сами документы: предел по объёму действует до чтения текста.
-  const picked = await env.DB.prepare(
-    "SELECT b.build_id, LENGTH(b.record) AS size FROM build_records b "
+  const picked = recordAt === DONE ? { results: [] } : await env.DB.prepare(
+    "SELECT b.build_id, b.published_at, LENGTH(b.record) AS size FROM build_records b "
     + `WHERE b.country COLLATE NOCASE IN (${places}) AND b.published_at >= ? AND b.published_at < ? `
-    + `AND ${noBetter()} `
-    + `ORDER BY b.published_at DESC, b.build_id DESC LIMIT ${MAX_ROWS + 1}`).bind(...args).all();
-  const wanted = within(picked.results, "size");
+    + `AND ${inSight("b")} AND ${noBetter(inSight("n"))} `
+    + (recordAt ? "AND (b.published_at < ? OR (b.published_at = ? AND b.build_id < ?)) " : "")
+    + `ORDER BY b.published_at DESC, b.build_id DESC LIMIT ${MAX_ROWS + 1}`)
+    .bind(...args, ...(recordAt ? [recordAt, recordAt, recordId] : [])).all();
+  const wanted = within(picked.results, "size", least);
   const last = wanted[wanted.length - 1];
   const records = last ? (await env.DB.prepare(
     "SELECT b.record, b.campaign_id, COALESCE(NULLIF(u.name, ''), b.user_email) AS person, "
@@ -124,8 +147,8 @@ export async function handleBuildHistory(request, env, url) {
     + "WHERE b.build_id IN (SELECT value FROM json_each(?)) ORDER BY b.published_at DESC, b.build_id DESC")
     .bind(JSON.stringify(wanted.map((r) => r.build_id))).all()).results : [];
 
-  const runs = await env.DB.prepare(
-    "SELECT r.run_id, r.campaign_id, r.published_as, r.finished_at, r.account, r.manager, "
+  const runs = runAt === DONE ? { results: [] } : await env.DB.prepare(
+    "SELECT r.rowid AS run_row, r.run_id, r.campaign_id, r.published_as, r.finished_at, r.account, r.manager, "
     + "MIN(r.finished_at) OVER (PARTITION BY r.campaign_id) AS first, "
     + "(SELECT MAX(e.seq_id) FROM events e INDEXED BY events_job WHERE e.job_id = r.job_id AND e.campaign = r.campaign "
     + "AND e.type = 'publish.spec') AS spec_id, "
@@ -133,15 +156,18 @@ export async function handleBuildHistory(request, env, url) {
     + "AND e.type = 'publish.stats') AS stats_id "
     + `FROM runs r WHERE r.country COLLATE NOCASE IN (${places}) AND r.finished_at >= ? AND r.finished_at < ? `
     + "AND r.campaign_id <> '' AND NOT EXISTS (SELECT 1 FROM build_records b WHERE b.campaign_id = r.campaign_id AND NOT "
-    + `${isMeta("b")}) `
-    + `ORDER BY r.finished_at DESC, r.run_id DESC LIMIT ${MAX_ROWS + 1}`).bind(...args).all();
-  const known = runs.results.filter((r) => r.spec_id !== null).slice(0, MAX_ROWS);
+    + `${isMeta("b")} AND ${inSight("b")}) `
+    + (runAt ? "AND (r.finished_at < ? OR (r.finished_at = ? AND r.rowid < ?)) " : "")
+    + `ORDER BY r.finished_at DESC, ${place ? "r.rowid" : "r.run_id"} DESC LIMIT ${MAX_ROWS + 1}`)
+    .bind(...args, ...(runAt ? [runAt, runAt, runRow] : [])).all();
+  const page = place ? runs.results.slice(0, MAX_ROWS) : runs.results;
+  const known = page.filter((r) => r.spec_id !== null).slice(0, MAX_ROWS);
   const eventsOf = async (rows, column) => new Map((await env.DB.prepare(
     `SELECT seq_id, ${column} FROM events WHERE seq_id IN (SELECT value FROM json_each(?))`)
     .bind(JSON.stringify(rows.flatMap((r) => [r.spec_id, r.stats_id]).filter((x) => x !== null))).all()).results.map((e) => [e.seq_id, e]));
   const sizes = await eventsOf(known, "LENGTH(payload) AS size");
   const sized = known.map((r) => ({ ...r, size: (sizes.get(r.spec_id)?.size || 0) + (sizes.get(r.stats_id)?.size || 0) }));
-  const kept = within(sized, "size");
+  const kept = within(sized, "size", least);
   const byId = await eventsOf(kept, "payload");
 
   // Первая публикация сохранённой кампании могла пройти ещё до записей: тогда о ней знают только прогоны.
@@ -149,6 +175,12 @@ export async function handleBuildHistory(request, env, url) {
     "SELECT campaign_id, MIN(finished_at) AS first FROM runs WHERE finished_at >= ? AND finished_at < ? "
     + "AND campaign_id IN (SELECT value FROM json_each(?)) GROUP BY campaign_id")
     .bind(...args.slice(-2), JSON.stringify(records.map((r) => r.campaign_id))).all()).results.map((r) => [r.campaign_id, r.first]));
+
+  const moreRecords = wanted.length < picked.results.length;
+  const moreRuns = runs.results.length > MAX_ROWS || kept.length < sized.length;
+  const lastRun = kept.length < sized.length ? kept[kept.length - 1] : page[page.length - 1];
+  const next = !place || (!moreRecords && !moreRuns) ? null : [seen, ...(moreRecords ? [last.published_at, last.build_id] : [DONE, ""]),
+    ...(moreRuns ? [lastRun.finished_at, lastRun.run_row] : [DONE, 0])].join("|");
 
   return reply({
     me: user.name || user.email,
@@ -158,6 +190,7 @@ export async function handleBuildHistory(request, env, url) {
       published_at: r.finished_at, first_published_at: r.first, spec: specOf(byId.get(r.spec_id)),
       media: media(byId.get(r.stats_id)?.payload),
     })).filter((r) => r.spec),
-    truncated: wanted.length < picked.results.length || runs.results.length > MAX_ROWS || kept.length < sized.length,
+    truncated: moreRecords || moreRuns,
+    ...(place ? { next } : {}),
   });
 }
