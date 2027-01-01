@@ -146,21 +146,30 @@ def buyer_keys(emails, http=None) -> dict[str, str]:
         return {}
 
 
-def name_of(email: str, http=None) -> str:
-    """ACL-3620: the name the statistics use for the signed-in person, by the rules of the feed; "" = no name."""
+def name_of(email: str, computer: str = "", http=None) -> str:
+    """ACL-3620: the name of the signed-in person; "" = nothing is theirs.
+
+    The name the statistics use for the sign-in comes first. Otherwise ``computer`` (the name set on the computer,
+    given only for the person whose files the settings folder holds) unless it is another known buyer's, and then the
+    Hub name."""
     try:
         labels, match = _statistics_names(), _match(email)
         if match in labels:
             return labels[match]
         key = user_accounts.load_key()
-        if user_accounts._email_of(key) != email:  # noqa: SLF001
-            return ""
-        data = _hub_answer(http or my_buyers._transport(), key, "/v1/company-teams", ("teams", "buyers"))
-        row = next((r for r in (data or {}).get("buyers") or [] if isinstance(r, dict) and r.get("match") == match), None)
-        return _buyer_name(row, labels, _claimed(labels)) if row else ""
-    except Exception as exc:  # noqa: BLE001 - without a name nothing is marked as the person's
+        data = None
+        if user_accounts._email_of(key) == email:  # noqa: SLF001
+            data = _hub_answer(http or my_buyers._transport(), key, "/v1/company-teams", ("teams", "buyers"))
+        rows = [r for r in (data or {}).get("buyers") or [] if isinstance(r, dict)]
+        claimed = _claimed(labels)
+        own = next((_buyer_name(r, labels, claimed) for r in rows if r.get("match") == match), "")
+        if own.casefold() in {n.casefold() for n in cm_map.load_cm_map().values()}:
+            return own
+        others = claimed | {_buyer_name(r, labels, claimed).casefold() for r in rows if r.get("match") != match}
+        return computer if computer and computer.casefold() not in others else own
+    except Exception as exc:  # noqa: BLE001 - nobody else is known here, so the name of the computer stays
         log.warning("The signed-in buyer was not named: %s", type(exc).__name__)
-        return ""
+        return computer
 
 
 def read_accounts(http=None) -> dict:

@@ -58,17 +58,17 @@ def viewer_cm() -> str:
     """ACL-3620: the name of the person looking: whose rows are "You" and whose campaigns have buttons.
 
     ``default_cm()`` names this computer's files and stays. On Desktop it is the person only while nobody is signed
-    in, or for the person whose list the settings folder holds. Another person who signs in gets the name the
-    statistics use for them, "" when they cannot be named (then nothing is theirs)."""
+    in. A signed-in person gets the name the statistics use for them (``company_teams.name_of``); the computer's name
+    stands in only for the person whose list the settings folder holds and who cannot be named."""
     from config import signed_in
 
     computer = default_cm()
     email = signed_in.current()                      # "" in a Web workspace and when nobody is signed in
-    if not email or (computer and not signed_in.tag()):
+    if not email:
         return computer
     from src.web import company_teams
 
-    return company_teams.name_of(email)
+    return company_teams.name_of(email, "" if signed_in.tag() else computer)
 
 
 def get_selected_cm() -> str:

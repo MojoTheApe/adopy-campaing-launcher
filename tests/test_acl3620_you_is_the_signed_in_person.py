@@ -135,6 +135,42 @@ def test_the_page_names_the_signed_in_person_before_the_traffic_is_read(two):
     assert web._own_accounts_view(None, None, "", "", "") == {}      # the map on screen is already his own
 
 
+def test_the_second_person_who_signs_in_first_is_not_you_at_the_rows_of_the_computers_name(two):
+    sign_in(B)                                    # Bob's files are the settings folder of the computer set up for Ann
+    assert not signed_in.tag()
+    assert seen(feed()) == BOB
+    for adsets, account, country in (("set-1", "AccA", "Mexico"),):
+        status, answer = ha.target(country, account, adsets)
+        assert status == 403 and "budget" not in answer, answer
+    sign_in(A)
+    assert seen(feed()) == ANN
+    sign_in(B)
+    assert seen(feed()) == BOB
+
+
+def test_the_first_to_sign_in_sees_no_saved_list_of_the_computers_name(two, monkeypatch):
+    extra = {**ROWS[3], "ACCOUNT_ALIAS": "AccA", "ADSET_NAME": "set-1", "COUNTRY": "Mexico"}
+    monkeypatch.setattr(cache, "loaded_statistics", lambda: _stats([*ROWS, extra]))
+    sign_in(B)
+    [row] = [r for r in feed()["rows"] if r["mine"] and r["account"] == "AccA"]
+    assert row["budget_day"] is None
+
+
+@pytest.mark.parametrize("hub_name", ["Ann", "Ann Example", ""])
+@pytest.mark.parametrize("hub_down", [False, True])
+def test_a_person_alone_on_the_own_computer_sees_everything_as_before(two, hub, monkeypatch,  # noqa: F811
+                                                                      hub_name, hub_down):
+    monkeypatch.setitem(NAMES, A, hub_name)
+    monkeypatch.delitem(NAMES, B)
+    sign_in(A)
+    company_teams.forget()
+    if not hub_down:
+        assert seen(feed()) == ANN
+    hub.down = hub_down
+    assert buyer.viewer_cm() == "Ann"
+    assert ct.saved_here() == ["AccA", "AccB"]
+
+
 @pytest.mark.parametrize("signed_in_at_the_update", [True, False])
 def test_an_upgraded_computer_does_not_show_the_goals_of_its_name_to_another_person(two, hub, monkeypatch,  # noqa: F811
                                                                                    signed_in_at_the_update):
