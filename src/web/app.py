@@ -1855,10 +1855,10 @@ def _ct_own_accounts(amap, role: str = ""):
 
     ACL-3636: and who the person is, so that the feed shows them before the traffic is read."""
     from src.web import company_traffic
-    from src.web.buyer import default_cm
+    from src.web.buyer import viewer_cm
 
     out = company_traffic.own_accounts(amap)
-    me = default_cm()                   # the person, not the buyer picked in the header
+    me = viewer_cm()                    # the person, not the buyer picked in the header
     out["me"] = {"key": me.strip().casefold(), "name": me} if me else None
     out["lead"] = role == "team_lead"
     for row in out["items"] + out.get("countries", []):
