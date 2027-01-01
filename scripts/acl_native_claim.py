@@ -213,7 +213,7 @@ class GitClaims:
 
 def github(path):
     try:
-        result=subprocess.run(['gh','api','-H','X-GitHub-Api-Version: 2026-03-10',path],text=True,capture_output=True,timeout=60)
+        result=subprocess.run(['gh','api',path],text=True,capture_output=True,timeout=60)
     except subprocess.TimeoutExpired:
         raise ValueError('GitHub read timed out; no reservation change authorized') from None
     if result.returncode: raise ValueError('GitHub read failed; no reservation change authorized')
