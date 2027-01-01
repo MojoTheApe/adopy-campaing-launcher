@@ -77,10 +77,10 @@ def test_available_hidden_union_under_keep(cfg):
 
     (cfg / "available_hidden.csv").write_text(f"account_name,hidden_at\n{DROP},t1\nOther,t2\n", encoding="utf-8")
     twice(cfg, ac._move_available_hidden)
-    assert account_links.hidden_accounts() == [KEEP, "Other"]
+    assert sorted(r["account_name"] for r in account_links._load_hidden_rows()) == [KEEP, "Other"]
     (cfg / "available_hidden.csv").write_text(f"account_name,hidden_at\n{DROP},t1\n{KEEP},t0\n", encoding="utf-8")
     ac._move_available_hidden(dict(PAIR))
-    assert account_links.hidden_accounts() == [KEEP]
+    assert [r["account_name"] for r in account_links._load_hidden_rows()] == [KEEP]
 
 
 # -- Accounts tab hidden flag (owner rule) --
