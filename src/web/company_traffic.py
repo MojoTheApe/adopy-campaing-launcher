@@ -525,14 +525,9 @@ def _refusal(who: Optional[dict] = None) -> Optional[tuple[int, dict]]:
 
 
 def _viewer_goals(viewer: str) -> Optional[list[dict]]:
-    from config import signed_in
     from src.web import goals
-    from src.web.buyer import default_cm
 
     try:
-        # ACL-3620: в своей папке второй человек мог сохранить цели под именем компьютера («Logged as» по умолчанию).
-        if viewer and signed_in.tag() and not goals.has_stored(viewer) and goals.has_stored(default_cm()):
-            viewer = default_cm()
         return goals.for_cm(viewer, [])
     except Exception:  # noqa: BLE001 - the numbers are still worth showing
         log.warning("Company traffic: the viewer's goals were not read", exc_info=True)

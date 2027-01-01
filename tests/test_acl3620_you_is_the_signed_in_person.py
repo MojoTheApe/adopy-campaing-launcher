@@ -12,7 +12,7 @@ from src.analysis_agent import account_names, campaign_inventory as ci, cm_map, 
 from src.web import account_buyer, account_contents as ac, buyer, cache, company_teams, company_traffic as ct
 from src.web import goals, home_actions as ha, user_accounts as ua
 from tests.test_acl3555_home_actions import adset
-from tests.test_acl3603_accounts_follow_the_person import A, B, computer, hub, sign_in  # noqa: F401
+from tests.test_acl3603_accounts_follow_the_person import A, B, computer, hub, older_computer, sign_in  # noqa: F401
 from tests.test_company_traffic import CODES, REAL_FOR_CM, ROWS, _stats
 
 NAMES = {A: "Ann", B: "Bob"}
@@ -135,14 +135,22 @@ def test_the_page_names_the_signed_in_person_before_the_traffic_is_read(two):
     assert web._own_accounts_view(None, None, "", "", "") == {}      # the map on screen is already his own
 
 
-def test_goals_the_second_person_saved_under_the_name_of_the_computer_still_show(two, monkeypatch):
-    sign_in(A)
-    sign_in(B)
+@pytest.mark.parametrize("signed_in_at_the_update", [True, False])
+def test_an_upgraded_computer_does_not_show_the_goals_of_its_name_to_another_person(two, hub, monkeypatch,  # noqa: F811
+                                                                                   signed_in_at_the_update):
+    """The one-time move copies the goals stored under the computer's name into the next person's folder."""
     monkeypatch.setattr(goals, "for_cm", REAL_FOR_CM)
-    goals.save("Ann", [{"country": "Kuwait", "cpa": 33}])      # his own file, the default "Logged as" of that time
-    assert {c["goal"] for c in feed()["countries"] if c["name"] == "Kuwait"} == {33.0}
-    goals.save("Bob", [{"country": "Kuwait", "cpa": 44}])
-    assert {c["goal"] for c in feed()["countries"] if c["name"] == "Kuwait"} == {44.0}
+    older_computer(two, synced_by=A, key_of=B, rows=[{"account_name": "AccA"}])
+    goals_file = two / "goals.json"
+    goals_file.write_text('{"Ann": [{"country": "Kuwait", "cpa": 33}]}', encoding="utf-8")
+    if signed_in_at_the_update:
+        ua.sync()
+    else:
+        ua._forget_key(blocked=True)
+        sign_in(B)
+    assert signed_in.tag() and '"Ann"' in goals.goals_path().read_text(encoding="utf-8")   # the copy is there
+    assert 33.0 not in {c["goal"] for c in feed()["countries"]}
+    assert goals_file.is_file() and '"Ann"' in goals.goals_path().read_text(encoding="utf-8")
 
 
 def test_an_account_the_second_person_added_under_his_own_name_is_his(two):
