@@ -120,6 +120,30 @@ function Invoke-AclGit([string]$Git, [string]$Target, [string[]]$GitArgs) {
     return ($output -join "`n").Trim()
 }
 
+function Invoke-AclBounded([string]$Executable, [string[]]$ProcessArgs) {
+    # A download with a time limit (ACL-3222): git itself would wait for ever on
+    # a silent network. On timeout git and its helpers are stopped.
+    $seconds = 180
+    if ($env:ACL_GIT_FETCH_TIMEOUT_S -match '^[1-9][0-9]*$') { $seconds = [int]$env:ACL_GIT_FETCH_TIMEOUT_S }
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $Executable
+    $info.Arguments = (@($ProcessArgs | ForEach-Object { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }) -join ' ')
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $out = $process.StandardOutput.ReadToEndAsync()
+        $err = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit($seconds * 1000)) {
+            & taskkill.exe /T /F /PID $process.Id 2>&1 | Out-Null
+            return @{ Code = 124; Output = @("no answer within $seconds seconds") }
+        }
+        $process.WaitForExit()
+        return @{ Code = $process.ExitCode; Output = @(($out.Result + "`n" + $err.Result) -split "`n") }
+    } finally { $process.Dispose() }
+}
+
 function Invoke-AclGitNoPrompt([string]$Git, [string]$Target, [string[]]$GitArgs) {
     # Every network git call (clone, fetch) goes through here and can never ask
     # for a login (ACL-3221, same rules as ACL-3205/ACL-3211 and
@@ -150,8 +174,14 @@ function Invoke-AclGitNoPrompt([string]$Git, [string]$Target, [string[]]$GitArgs
         [Environment]::SetEnvironmentVariable('GIT_ASKPASS', $null, 'Process')
         [Environment]::SetEnvironmentVariable('SSH_ASKPASS', $null, 'Process')
         if ($ssh) { $env:GIT_SSH_COMMAND = "$ssh -o BatchMode=yes" }
-        $output = & $Git @where -c 'core.askPass=' @GitArgs 2>&1
-        $code = $LASTEXITCODE
+        if ($GitArgs[0] -eq 'fetch') {
+            $result = Invoke-AclBounded $Git (@($where) + @('-c', 'core.askPass=') + $GitArgs)
+            $output = $result.Output
+            $code = $result.Code
+        } else {
+            $output = & $Git @where -c 'core.askPass=' @GitArgs 2>&1
+            $code = $LASTEXITCODE
+        }
         $lines = @($output | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
     } finally {
         $ErrorActionPreference = $oldPreference
