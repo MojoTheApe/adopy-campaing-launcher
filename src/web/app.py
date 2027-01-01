@@ -11521,6 +11521,10 @@ async def multilogin_search(request: Request) -> JSONResponse:
     # A 401 here means the saved automation token is dead; anything else is
     # Multilogin refusing, and it says why. Both used to arrive as "0 profiles".
     profiles, error = _mlx_search_all(_req, H, search_text)
+    if not error:
+        from src.fb_api import mlx_session
+
+        mlx_session.clear_refused(instance)  # ACL-3615: the token works, an earlier 401 was not its end
     if error:
         if error.startswith("HTTP 401"):
             return JSONResponse(
@@ -11721,7 +11725,9 @@ def _hide_typed(signed, email: str, password: str) -> None:
     """ACL-3600: Multilogin's error texts may repeat what was sent; never pass that on."""
     import hashlib
 
-    typed = [v for v in (email, password, hashlib.md5(password.encode("utf-8")).hexdigest()) if v]
+    # ACL-3615: a few characters are no Multilogin password, and masking them would mangle ordinary words.
+    typed = [v for v in (email, password if len(password) >= 6 else "",
+                         hashlib.md5(password.encode("utf-8")).hexdigest()) if v]
     for field in ("error", "token_error"):
         text = str(getattr(signed, field, "") or "")
         for value in typed:
@@ -11747,7 +11753,7 @@ def _multilogin_renewal(email, password, instance, role, sign_in, requests_modul
     profiles or workspace list in the answer.
     """
     from config.paths import SharedEnvRefused
-    from src.web import mlx_renewal
+    from src.web import mlx_renewal, mlx_signin_limit
 
     def refused(reason: str) -> JSONResponse:
         return JSONResponse({"ok": False, "error": reason})
@@ -11755,8 +11761,8 @@ def _multilogin_renewal(email, password, instance, role, sign_in, requests_modul
     reason = mlx_renewal.why_not(instance)
     if reason:
         return refused(reason)
-    signed = sign_in(email, password, only_workspace=mlx_renewal.saved_workspace(instance),
-                     requests_module=requests_module)
+    signed = mlx_signin_limit.guarded(email, lambda: sign_in(
+        email, password, only_workspace=mlx_renewal.saved_workspace(instance), requests_module=requests_module))
     _hide_typed(signed, email, password)
     if not signed.ok:
         return refused(signed.error)
@@ -11769,7 +11775,8 @@ def _multilogin_renewal(email, password, instance, role, sign_in, requests_modul
         return refused(f"{signed.token_error} Nothing was changed.")
     try:
         update_machine_env({f"MULTILOGIN_AUTOMATION_TOKEN_{instance}": token},
-                           only_if=lambda now: mlx_renewal.why_not_save(instance, token, now))
+                           only_if=lambda now: mlx_renewal.why_not_save(instance, token, now)
+                           or mlx_renewal.keeps_saved(instance, token, now))
     except SharedEnvRefused as exc:
         return refused(str(exc))
     except Exception as exc:
@@ -11836,8 +11843,12 @@ async def multilogin_signin(request: Request) -> JSONResponse:
     ws_key, ws_id_key = f"MULTILOGIN_WORKSPACE_{instance}", f"MULTILOGIN_WORKSPACE_ID_{instance}"
     workspace_id = str(data.get("workspace_id") or "").strip()
     remembered = (os.environ.get(ws_id_key) or os.environ.get(ws_key) or "").strip()
-    signed = sign_in(email, password, workspace_id=workspace_id,
-                     remembered_workspace=remembered, requests_module=_req)
+    from config.paths import SharedEnvRefused
+    from src.web import mlx_renewal, mlx_signin_limit
+
+    signed = mlx_signin_limit.guarded(email, lambda: sign_in(
+        email, password, workspace_id=workspace_id, remembered_workspace=remembered, requests_module=_req))
+    _hide_typed(signed, email, password)
     password = ""
     if not signed.ok:
         return JSONResponse({"ok": False, "error": signed.error})
@@ -11866,8 +11877,16 @@ async def multilogin_signin(request: Request) -> JSONResponse:
         values = _slot_values(instance, auto_token, _slot_claim(auto_token))
         if signed.workspace_id:
             values.update({ws_key: signed.workspace_name, ws_id_key: signed.workspace_id})
+        kept = mlx_renewal.keeps_saved(instance, auto_token, os.environ)
+        if kept:
+            return JSONResponse({"ok": False, "error": kept})
         try:
-            update_machine_env(values)
+            if role:   # Web: the same question again on the shared file, under its lock
+                update_machine_env(values, only_if=lambda now: mlx_renewal.keeps_saved(instance, auto_token, now))
+            else:
+                update_machine_env(values)
+        except SharedEnvRefused as exc:
+            return JSONResponse({"ok": False, "error": str(exc)})
         except Exception as exc:
             return JSONResponse(
                 {
