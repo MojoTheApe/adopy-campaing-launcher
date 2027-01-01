@@ -369,7 +369,7 @@ def project_account(assignment_ref: str) -> dict:
             _assert_projection(grant, grant.account)
             return {"ok": True, "changed": False}
         revalidate(grant, projection=False)
-        result = user_accounts.merge_into_map([row], [], sync_hidden=[])
+        result = user_accounts.merge_into_map([row], [])
         _assert_projection(grant, grant.account)
         return {"ok": True, "changed": bool(result.get("changed"))}
 

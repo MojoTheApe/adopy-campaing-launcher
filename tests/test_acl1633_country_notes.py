@@ -323,7 +323,7 @@ def test_country_rows_have_no_note_and_the_account_map_has_no_country_note_code(
     assert 'data-note-kind="country"' not in html
     report = (TPL / "report.html").read_text(encoding="utf-8")
     assert "amap-country-note" not in report
-    assert "SEL = 'td.amap-acct-note';" in report
+    assert "SEL = '.amap-acct-note';" in report      # ACL-3630: заметка аккаунта — и поле в ленте, не только ячейка
     # Enter без Shift сохраняет, Shift+Enter не перехватывается
     assert "e.key === 'Enter' && !e.shiftKey" in _js_block()
     assert "e.target === pop.querySelector('textarea')" in _js_block()

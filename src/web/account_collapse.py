@@ -89,7 +89,14 @@ def conflicts(a: dict, b: dict) -> list[str]:
         skip |= set(PROFILE_CELLS)
     for col in sorted((set(a) | set(b)) - skip, key=str):
         va, vb = _cell(a, col), _cell(b, col)
-        if va and vb and not _same(col, va, vb):
+        if col == "buyer":  # ACL-3582: a blank tag is the default buyer, not an empty cell to fill
+            from src.web.buyer import default_cm
+
+            va, vb = va or default_cm(), vb or default_cm()
+            differ = not _same(col, va, vb)
+        else:
+            differ = bool(va and vb) and not _same(col, va, vb)
+        if differ:
             out.append(str(col))
     return out
 
@@ -622,7 +629,7 @@ def _move_server_state(pair: dict) -> None:
         if not isinstance(state, dict):
             return
         changed = False
-        for field, value in (("names", pair["keep"]), ("sync_hidden", pair["keep"]),
+        for field, value in (("names", pair["keep"]), ("removed", pair["keep"]), ("sync_hidden", pair["keep"]),
                              ("placed", user_accounts._name_key(pair["keep"]))):  # noqa: SLF001
             items = state.get(field)
             if not isinstance(items, list) or not any(_same_label(i, pair["drop"]) for i in items):
