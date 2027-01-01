@@ -70,11 +70,13 @@ def spec_payload(plan: Any, facts: Any) -> dict:
                 "vertical": bool(ad.vertical_path),
             })
     spec: dict[str, Any] = {
-        "campaign_name": plan.name, "objective": OBJECTIVE, "bid_strategy": BID_STRATEGY,
+        "campaign_name": plan.name, "objective": OBJECTIVE, "bid_strategy": getattr(plan, "bid_strategy", BID_STRATEGY),
         "daily_budget": plan.daily_budget, "country": plan.country, "language": plan.language,
         "adsets": adsets, "ads": ads, "link": link_fingerprint(plan.link),
         "currency": getattr(facts, "currency", ""),
     }
+    if getattr(plan, "target_cpa", ""):
+        spec["target_cpa"] = plan.target_cpa          # ACL-3316; у Highest volume ключа нет
     if getattr(plan, "lifetime", False):
         # ACL-1443: ключи только у lifetime-плана; daily-хэш остаётся прежним.
         spec["budget_type"] = "lifetime"

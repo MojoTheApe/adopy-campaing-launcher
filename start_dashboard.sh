@@ -4,7 +4,8 @@
 # a change to one launcher is a change to both: see
 # tests/test_posix_launcher_contract.py.
 #
-# Keep the Terminal window open - closing it (or Ctrl+C) stops the dashboard.
+# Keep the Terminal window open: closing it (or Ctrl+C) stops the dashboard
+{
 
 cd "$(dirname "$0")" || exit 1
 ROOT="$(pwd)"
@@ -268,3 +269,4 @@ while curl -fsS -o /dev/null -m 2 "$HEALTH_URL" 2>/dev/null; do
     sleep 1
 done
 exec bash "$ROOT/start_dashboard.sh"
+}; exit $?

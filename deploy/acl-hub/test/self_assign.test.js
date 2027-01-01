@@ -202,6 +202,38 @@ test("race end to end: lost write is reported as taken, not added", async () => 
   assert.deepEqual(await rowsOf(env, ME), []);
 });
 
+test("KLD aliases are one holder and one entry per request", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, OTHER, "FacebookMKTOBFLJ33 SA");
+  await assignRow(env, ME, "KLD_BFM_901");
+  const rows = ["KLD_BFL_j33", "FacebookMKTOBFM901", "KLD_BFL_J330", "FacebookMKTOBFLj330", "KLD_BFM_J33", "FacebookMKTOBFLJ33"];
+  const res = await add(env, key, { rows: rows.map((name) => ROW(name)) });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).results, [
+    { account_name: rows[0], status: "taken", by_name: "Buyer Two" },
+    { account_name: rows[1], status: "already_mine" },
+    { account_name: rows[2], status: "added" },
+    { account_name: rows[3], status: "already_mine" },
+    { account_name: rows[4], status: "added" },
+    { account_name: rows[5], status: "taken", by_name: "Buyer Two" },
+  ]);
+  assert.deepEqual((await rowsOf(env, ME)).map((r) => r.account_name).sort(), [rows[2], "KLD_BFM_901", rows[4]]);
+});
+
+test("an alternate KLD spelling acquired before the batch blocks both the write and its audit", async () => {
+  const { env, key } = await setup();
+  const batch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => {
+    await assignRow(env, OTHER, " kld_bfm_902\tSA");
+    return batch(stmts);
+  };
+  const name = "FacebookMKTOBFM902";
+  const out = await (await add(env, key, { rows: [ROW(name)] })).json();
+  assert.deepEqual(out.results, [{ account_name: name, status: "taken", by_name: "Buyer Two" }]);
+  assert.deepEqual(await rowsOf(env, ME), []);
+  assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM assignment_log").first()).n, 0);
+});
+
 test("D1 failure in the batch -> 500 without partial rows", async () => {
   const { env, key } = await setup();
   env.DB.batch = async () => { throw new Error("D1 down"); };
@@ -356,4 +388,52 @@ test("the check read fails -> 500 JSON, nothing written", async () => {
   assert.deepEqual(await res.json(), { error: "read failed" });
   env.DB.prepare = realPrepare;
   assert.deepEqual(await allRows(env), []);
+});
+
+// ACL-3328 with ACL-3498: Web asks with {share: true}; the two KLD spellings are still one account.
+test("Web share: the other KLD spelling of the buyer's own account adds no second row", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "KLD_BFL_J40");
+  const rows = [ROW("FacebookMKTOBFLJ40"), ROW("KLD_BFM_J41", { ad_account_id: "41" }), ROW("FacebookMKTOBFMJ41", { ad_account_id: "41" })];
+  const out = await (await add(env, key, { rows, share: true })).json();
+  assert.deepEqual(out.results.map((r) => r.status), ["already_mine", "added", "already_mine"]);
+  assert.deepEqual((await rowsOf(env, ME)).map((r) => r.account_name).sort(), ["KLD_BFL_J40", "KLD_BFM_J41"]);
+});
+
+test("Web share: a concurrent change answers retry for both spellings", async () => {
+  const { env, key } = await setup();
+  const batch = env.DB.batch.bind(env.DB);
+  let calls = 0;
+  env.DB.batch = async (stmts) => {
+    if (++calls === 2) await assignRow(env, OTHER, "ELSE1");
+    return batch(stmts);
+  };
+  const rows = [ROW("KLD_BFL_J50", { ad_account_id: "50" }), ROW("FacebookMKTOBFLJ50", { ad_account_id: "50" })];
+  const res = await add(env, key, { rows, share: true });
+  assert.equal(res.status, 200);
+  const out = await res.json();
+  assert.deepEqual(out.results.map((r) => [r.account_name, r.status]), rows.map((r) => [r.account_name, "retry"]));
+  assert.equal(out.retry, 2);
+  assert.deepEqual(await rowsOf(env, ME), []);
+});
+
+test("adding a KLD account voids the old marks of both of its spellings", async () => {
+  const { env, key } = await setup();
+  const mark = (email, name) => env.DB.prepare(
+    "INSERT INTO user_hidden (user_email, account_name, hidden, updated_at) VALUES (?, ?, 1, '2026-06-01T00:00:00.000Z')")
+    .bind(email, name).run();
+  const marked = async (email) => (await env.DB.prepare(
+    "SELECT account_name FROM user_hidden WHERE user_email = ? AND hidden = 1 ORDER BY account_name")
+    .bind(email).all()).results.map((r) => r.account_name);
+  for (const name of ["KLD_BFL_J60", "FacebookMKTOBFLJ60", "FacebookMKTOBFLJ600", "KLD_BFM_J61"]) await mark(ME, name);
+  await mark(OTHER, "KLD_BFL_J60");
+  // Written now: the mark under the spelling that was not sent goes too.
+  assert.equal((await (await add(env, key, { rows: [ROW("KLD_BFL_J60")] })).json()).added, 1);
+  assert.deepEqual(await marked(ME), ["FacebookMKTOBFLJ600", "KLD_BFM_J61"]);
+  // Nothing to write (already the person's under the other spelling): both marks still go.
+  await assignRow(env, ME, "KLD_BFM_J61");
+  await mark(ME, "FacebookMKTOBFMJ61");
+  assert.equal((await (await add(env, key, { rows: [ROW("FacebookMKTOBFMJ61")] })).json()).already_mine, 1);
+  assert.deepEqual(await marked(ME), ["FacebookMKTOBFLJ600"]);
+  assert.deepEqual(await marked(OTHER), ["KLD_BFL_J60"]);
 });
