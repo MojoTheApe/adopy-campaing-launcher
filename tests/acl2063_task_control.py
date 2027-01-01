@@ -43,6 +43,10 @@ _STAGES += (
 )
 _PHASES = {stage + suffix for stage in _STAGES for suffix in (".begin", ".end")}
 _PHASES.update({"powershell.begin", "complete"})
+# ACL-3674: only `start` waits for Windows to log a brand-new account on (`IRegisteredTask.Run`);
+# a start is never repeated, so it gets the longer limit.
+_TIMEOUT_S = 30
+_START_TIMEOUT_S = 90
 
 
 class TaskControlError(RuntimeError):
@@ -64,17 +68,21 @@ def private_payload(payload):
 
 def _diagnostic(stderr):
     text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else str(stderr or "")
-    phase, hresult = "unknown", ""
+    phase, hresult, trail = "unknown", "", []
     for line in text.splitlines():
         if line.startswith("ACL2063_TASK_PHASE:"):
-            value = line.removeprefix("ACL2063_TASK_PHASE:")
+            # "<phase> <seconds since the PowerShell process started>"
+            value, _, elapsed = line.removeprefix("ACL2063_TASK_PHASE:").partition(" ")
             if value in _PHASES:
                 phase = value
+                if re.fullmatch(r"\d{1,5}\.\d", elapsed):
+                    trail.append(f"{value}@{elapsed}s")
         if re.fullmatch(r"ACL2063_TASK_HRESULT:-?\d{1,11}", line):
             value = int(line.split(":", 1)[1])
             if -(2**31) <= value < 2**31:
                 hresult = f"; HRESULT={value}"
-    return f"phase={phase}{hresult}"
+    timings = "; elapsed: " + " ".join(trail) if trail else ""
+    return f"phase={phase}{hresult}{timings}"
 
 
 def run_task_control(script, payload):
@@ -82,15 +90,17 @@ def run_task_control(script, payload):
     operation = payload["operation"]
     if operation not in _OPERATIONS:
         raise ValueError("Unknown controlled task operation")
+    limit = _START_TIMEOUT_S if operation == "start" else _TIMEOUT_S
     try:
         result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                                input=json.dumps(payload), capture_output=True, text=True, timeout=30)
+                                input=json.dumps(payload), capture_output=True, text=True, timeout=limit)
     except subprocess.TimeoutExpired as exc:
-        raise TaskControlError(f"Controlled task {operation} timed out after 30 seconds; "
+        raise TaskControlError(f"Controlled task {operation} timed out after {limit} seconds; "
                                + _diagnostic(exc.stderr)) from None
     if result.returncode != 0:
         raise TaskControlError(f"Controlled task {operation} failed (exit={result.returncode}); "
                                + _diagnostic(result.stderr))
+    print(f"controlled task {operation}: {_diagnostic(result.stderr)}")   # shown by pytest if the test fails
     try:
         return json.loads(result.stdout)
     except ValueError:

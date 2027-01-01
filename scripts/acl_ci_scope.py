@@ -329,6 +329,12 @@ def select(root, event_name, event, *, ref="", workflow="ci.yml"):
             return {"windows": False, "linux": False, "reason": "process-instructions-only",
                     "python": list(reuse.FULL_PYTHON_VERSIONS), "process": process}
         context = batch_context(root, event_name, event)
+        # Native ACL direct sources are final candidates when they say so before
+        # CI. Other source branches retain affected-input checks; combined PRs
+        # already require the full matrix below. Nothing changes before cutover.
+        if (os.environ.get('TRACKER_NATIVE_WORKFLOW') and context == 'source'
+                and re.search(r'^Native route: direct$', (event.get('pull_request') or {}).get('body') or '', re.M)):
+            context = 'full'
         # ACL-2107: сводный batch-PR всегда гоняет полную матрицу (3.11 + 3.13 + Windows),
         # даже при legacy-политике; правило «3.11 только когда нужно» — для source-PR.
         if context == "full" or event_name == "pull_request" and is_batch_pr(event):

@@ -50,6 +50,7 @@ jobs:
           ACL_RELEASES_REPO: ${{ vars.ACL_RELEASES_REPO || github.repository }}
           ACL_UPDATE_TOKEN: ${{ secrets.ACL_UPDATE_TOKEN }}
           ACL_RELEASE_SIGNATURES: ${{ (vars.ACL_REQUIRE_RELEASE_SIGNATURE == 'true' || vars.ACL_ENFORCE_RELEASE_SIGNATURES == 'true') && 'enforce' || '' }}
+          TRACKER_NATIVE_WORKFLOW: ${{ vars.TRACKER_NATIVE_WORKFLOW }}
           NATIVE_RUN: ${{ github.run_id }}
           NATIVE_ATTEMPT: ${{ github.run_attempt }}
         shell: bash
@@ -80,7 +81,7 @@ jobs:
           tree = subprocess.run(['git', 'rev-parse', sha + '^{tree}'], check=True,
                                 capture_output=True, text=True).stdout.strip()
           target = json.loads(Path('tracker/config.json').read_text(encoding='utf-8'))['delivery_policy']['delivery_target']
-          request = {'eligible': True, 'source': 'explicit-published-tag', 'tag': tag,
+          request = {'eligible': True, 'source': ('native-published-tag' if os.environ.get('TRACKER_NATIVE_WORKFLOW') else 'explicit-published-tag'), 'tag': tag,
                      'merge_sha': sha, 'tree_sha': tree, 'issues': [], 'target': target}
           for name in ('request.json', 'release-request.json'):
               Path('delivery', name).write_text(json.dumps(request, indent=2) + '\n', encoding='utf-8')
@@ -126,8 +127,19 @@ jobs:
         run: python packaging/windows/test_update_cycle.py --published-request delivery/release-request.json
       - name: Emit the successful native delivery receipt
         shell: pwsh
+        env:
+          TRACKER_NATIVE_WORKFLOW: ${{ vars.TRACKER_NATIVE_WORKFLOW }}
         run: |
-          python scripts/acl_delivery_evidence.py --request delivery/release-request.json --report packaging/windows/.artifacts/update-cycle-logs/report.json --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --output delivery/evidence.json --artifact-name "acl-delivery-evidence-${{ github.run_id }}-${{ github.run_attempt }}"
+          $emitter = "scripts/acl_delivery_evidence.py"
+          if ($env:TRACKER_NATIVE_WORKFLOW) {
+            # The package checkout may be an older published tag. Use the actual
+            # trusted main workflow's read-only emitter for the new proof fields,
+            # while the real updater/install harness stays at the published tag.
+            python -c "import os,subprocess,pathlib; pathlib.Path('delivery/native-evidence.py').write_bytes(subprocess.check_output(['git','show',os.environ['GITHUB_SHA']+':scripts/acl_delivery_evidence.py']))"
+            if ($LASTEXITCODE -ne 0) { throw "Native evidence emitter unavailable." }
+            $emitter = "delivery/native-evidence.py"
+          }
+          python $emitter --request delivery/release-request.json --report packaging/windows/.artifacts/update-cycle-logs/report.json --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --output delivery/evidence.json --artifact-name "acl-delivery-evidence-${{ github.run_id }}-${{ github.run_attempt }}"
           if ($LASTEXITCODE -ne 0) { throw "Native delivery acceptance receipt failed." }
       - name: Keep isolated package acceptance and delivery evidence
         if: always()

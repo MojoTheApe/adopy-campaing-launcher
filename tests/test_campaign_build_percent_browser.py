@@ -388,6 +388,10 @@ def _requests_while_building(browser, html):
     context, p, state, errors = _page(browser, html)
     try:
         (a,) = publish(p)
+        # Отправка задания ставит ещё одну отложенную проверку черновика (/preview-publish). Дождаться её ответа,
+        # иначе она попадает или не попадает в запись в зависимости от скорости машины.
+        p.wait_for_function("Array.from(document.querySelectorAll('.cb-slot'))"
+                            ".every(s => s._drawerResult && s._drawerResult.state !== 'wait')")
         seen = []
         # ACL-1681: серверная копия заданий (запись при создании задания) — не опрос.
         p.on('request', lambda r: seen.append(urlparse(r.url).path) if urlparse(r.url).path != '/api/builder-state' else None)
