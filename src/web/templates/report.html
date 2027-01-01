@@ -4769,7 +4769,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
   <div class="head-meta">
     <dl class="brand-meta">
       <div><dt>Last updated:</dt>
-      <dd id="acl-built-at" title="Source: {{ report.source_info.source if report.source_info else '' }}{% if wr_admin and wr %} · Version: {{ rel.tag or rel.short or 'unknown build' }}{% endif %}">{{ built_at or report.date }}</dd></div>
+      <dd id="acl-built-at" title="Source: {{ report.source_info.source if report.source_info else '' }}{% if wr_admin and wr %} · Version: {{ rel.tag or rel.short or 'Unverified Web build. Rebuild it with acl_web_export.py --zip and restart with Python -B' }}{% endif %}">{{ built_at or report.date }}</dd></div>
       {%- if report.source_info %}
       {#- ACL-3526: в Web не показываем, но источник и валюту отсюда читает код страницы. -#}
       <div{% if wr %} hidden{% endif %}><dt>Figures:</dt>

@@ -169,11 +169,14 @@ def test_web_zip_home_identity(tmp_path, released_tree, monkeypatch, state):
     assert badge == {"channel": "web"}
     source = (Path(__file__).parents[1] / "src/web/templates/report.html").read_text(encoding="utf-8")
     start = source.index("{%- set rel = installed_release or {} %}")
-    end = source.index("</dl>", source.index('id="acl-version"'))
+    end = source.index("</dl>", start)
     html = templates.env.from_string(source[start:end]).render(
-        installed_release=acl_update.installed(), release_badge=badge, report={"date": "2026-12-22"})
-    assert "unknown build" not in html and "acl-release-gap" not in html
+        installed_release=acl_update.installed(), release_badge=badge, report={"date": "2026-12-22"},
+        web_role=lambda request: "admin", request=None)
+    # ACL-3526: Web has no Version row; an Admin reads it in the "Last updated" tooltip.
+    assert 'id="acl-version"' not in html and "acl-release-gap" not in html
+    assert "unknown build" not in html
     if state == "verified":
-        assert f'title="source-{sha}">source-{sha[:12]}<' in html
+        assert f"Version: source-{sha}" in html
     else:
-        assert "Unverified Web build" in html and sha[:12] not in html
+        assert "Version: Unverified Web build" in html and sha[:12] not in html
