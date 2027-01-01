@@ -437,3 +437,34 @@ test("adding a KLD account voids the old marks of both of its spellings", async 
   assert.deepEqual(await marked(ME), ["FacebookMKTOBFLJ600"]);
   assert.deepEqual(await marked(OTHER), ["KLD_BFL_J60"]);
 });
+
+test("ACL-3720: a new name that differs from an existing one only by spaces is refused and nothing is written", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "Acc  Mine");
+  await assignRow(env, OTHER, "Acc  Taken");
+  await assignRow(env, ME, "Acc  Gone", { removed: "2026-02-01" });
+  await assignRow(env, ME, "Acc Gone", { removed: "2026-02-01" });
+  const before = await allRows(env);
+  const out = await (await add(env, key, { rows: [ROW("Acc Mine"), ROW("acc taken")] })).json();
+  assert.deepEqual(out.results, [
+    { account_name: "Acc Mine", status: "taken", by_name: "Buyer One", similar_to: "Acc  Mine" },
+    { account_name: "acc taken", status: "taken", by_name: "Buyer Two", similar_to: "Acc  Taken" },
+  ]);
+  assert.deepEqual(await allRows(env), before);
+  // Their own stored row comes back, and another spelling by letter case is the same account as before.
+  const again = await (await add(env, key, { rows: [ROW("Acc Gone"), ROW("acc  mine")] })).json();
+  assert.deepEqual(again.results.map((r) => r.status), ["added", "already_mine"]);
+});
+
+test("ACL-3720: an admin cannot assign a twin name; Web still shares an account under another spacing", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, OTHER, "Acc  Taken");
+  const assign = (rows, share) => worker.fetch(new Request("https://hub/api/assignments", { method: "POST",
+    headers: { Authorization: `Bearer ${OWNER}` }, body: JSON.stringify({ user_email: ME, rows, ...(share ? { share } : {}) }) }), env);
+  const refused = await assign([{ account_name: "Acc Taken" }]);
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /"Acc {2}Taken" already exists/);
+  assert.equal((await rowsOf(env, ME)).length, 0);
+  const shared = await (await add(env, key, { share: true, rows: [{ account_name: "Acc Taken" }] })).json();
+  assert.equal(shared.results[0].status, "added");
+});

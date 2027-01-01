@@ -5993,8 +5993,11 @@ def _local_add_apply_hub(results: list[dict], answer: dict) -> None:
         res = answer["results"].get(_name_key(r["account_name"])) or {}
         if res.get("status") == "taken":
             by_name = str(res.get("by_name") or "").strip()
+            similar = str(res.get("similar_to") or "")
             r.update(state="taken", by_name=by_name or None, row=None,
-                     error=f"{by_name or 'Another person'} has a different account with this name or profile."
+                     error=f"An account named {similar} already exists. A new name cannot differ from it only by spaces "
+                           "or letter case." if similar
+                     else f"{by_name or 'Another person'} has a different account with this name or profile."
                      if _web_child.is_web_child()
                      else f"Already at {by_name or 'another buyer'}")
         elif res.get("status") in ("added", "already_mine"):
@@ -6112,6 +6115,9 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
         elif n.get("reason") == "similar_names":
             lines.append(f"{n['account_name']}: another account name differs from it only in spaces, so ACL could not tell "
                          "whether they are one account. It moved and removed nothing for this one.")
+        elif n.get("reason") == "not_removed":
+            lines.append(f"{n['account_name']} was not removed in the Hub: several accounts there differ from it only "
+                         "in spaces.")
         elif n.get("reason") == "differs":
             lines.append(f"{n['account_name']} was different on this computer and in the hub ({n.get('error')}). "
                          "ACL uses the hub values and did not change them.")

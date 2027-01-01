@@ -337,6 +337,11 @@ def _name_key(name: str) -> str:
     return " ".join(str(name or "").split()).casefold()
 
 
+def _exact(name: str) -> str:
+    """One spelling of a name: letter case aside, spaces as they are (unlike `_name_key`)."""
+    return str(name or "").strip().casefold()
+
+
 def _rule_split(name: str):
     from src.analysis_agent.account_names import rule_split
 
@@ -950,7 +955,7 @@ def load_pending(email: str) -> list[dict]:
     """Строки этого юзера, которых хаб ещё не принял. В Web папка одного человека: там и строки без почты его."""
     everything = _rows_by_owner(_read_pending_file(), "by_email")
     owners = ([UNSIGNED] if _web_child() else []) + ([email.lower()] if email else [])
-    return list({_name_key(r["account_name"]): r for owner in owners for r in everything.get(owner, [])}.values())
+    return list({_exact(r["account_name"]): r for owner in owners for r in everything.get(owner, [])}.values())
 
 
 def added_signed_out() -> tuple[list[str], set[str]]:
@@ -987,10 +992,15 @@ def queue_pending(email: str, rows: list[dict], *, edit: bool = False) -> None:
     with _pending_lock:
         data = _read_pending_file()
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
-        mine = {_name_key(r["account_name"]): r for r in by_email.get(email, [])}
+        # ACL-3720: a queued name keeps its spelling, an edit has to reach exactly that account of the Hub.
+        mine = {_exact(r["account_name"]): r for r in by_email.get(email, [])}
         for row in rows:
-            clean = _add_row(row)
-            key = _name_key(clean["account_name"])
+            clean = {**_add_row(row), "account_name": str(row.get("account_name") or "").strip()}
+            key = _exact(clean["account_name"])
+            if key not in mine:
+                # Ещё не отправленный add уходит с одним пробелом: то же название с другими пробелами - он же.
+                key = next((k for k, r in mine.items() if not (edit and r.get(EDIT))
+                            and _name_key(k) == _name_key(key)), key)
             if key:
                 old = mine.get(key, {})
                 mine[key] = {**old, **clean, "account_name": (old or clean)["account_name"]}
@@ -1092,20 +1102,32 @@ def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]
 
     Returns the names still waiting for the Hub; they are sent with a later sync and never dropped before it
     accepted them."""
-    names = list({_name_key(n): " ".join(str(n).split()) for n in names if str(n or "").strip()}.values())
+    names = list({_exact(n): str(n).strip() for n in names if str(n or "").strip()}.values())
     if not names:
         return []
     email, keys = me(), {_name_key(n) for n in names}
     if not email:
         raise SignInNeeded()
     _act(email, keys, "remove")
-    _edit_queue(email, drop=keys, add=names, drop_adds=keys)
+    # A removal still waiting for a name that differs only in spaces stays.
+    spelled = {_exact(n) for n in names}
+    waiting = [n for n in pending_removals(email) if _name_key(n) in keys and _exact(n) not in spelled]
+    _edit_queue(email, drop=keys, add=waiting + names, drop_adds=keys)
     state = load_state()
     _save_state(state["names"], "", removed=[n for n in state["removed"] if _name_key(n) not in keys] + names)
     key = load_key()
     if key:
         flush_removals(http or _urllib_http, key)
     return [n for n in pending_removals(email) if _name_key(n) in keys]
+
+
+def listed_as(names: "list[str]", name: str) -> "str | None":
+    """ACL-3720: how the Hub list spells this account; `name` itself when it is not listed. None: several accounts have
+    this name apart from spaces and none has exactly it, so nothing may be sent."""
+    found = hub_name(names, name)
+    if found:
+        return found
+    return None if sum(_name_key(n) == _name_key(name) for n in names) > 1 else name
 
 
 def flush_removals(http: Http, key: str) -> dict:
@@ -1124,7 +1146,14 @@ def flush_removals(http: Http, key: str) -> dict:
             return out
         active = [str(a.get("account_name") or "").strip() for a in data["accounts"]
                   if isinstance(a, dict) and not a.get("removed_at")]
-        theirs = [n for n in active if hub_name(queued, n)]
+        # ACL-3720: only the account the name stands for; a second one differing in spaces stays.
+        theirs, unclear = [], [q for q in queued if listed_as(active, q) is None]
+        for n in active:
+            if q := hub_name(queued, n):
+                own = listed_as(active, q)
+                if own is not None and (_name_key(n) != _name_key(q) or _exact(own) == _exact(n)):
+                    theirs.append(n)
+        add_notes(email, [{"account_name": q, "reason": "not_removed"} for q in unclear])
         for start in range(0, len(theirs), REMOVE_PART):
             status, _h, _data = http("POST", hub_url() + "/v1/my-accounts/remove",
                                      {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
@@ -1184,11 +1213,11 @@ def remember_for_hub(answer: dict, rows: list[dict], *, edit: bool = False) -> N
 
 def _settle(email: str, names: Iterable[str], notes: list[dict]) -> None:
     """Убрать строки юзера из очереди и записать окончательные ответы, которые он должен увидеть."""
-    drop = {_name_key(n) for n in names}
+    drop = {_exact(n) for n in names}
     with _pending_lock:
         data = _read_pending_file()
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
-        by_email[email] = [r for r in by_email.get(email, []) if _name_key(r["account_name"]) not in drop]
+        by_email[email] = [r for r in by_email.get(email, []) if _exact(r["account_name"]) not in drop]
         if notes:
             seen = {_name_key(n["account_name"]) for n in notes}
             attention[email] = [n for n in attention.get(email, []) if _name_key(n["account_name"]) not in seen] + notes
@@ -1262,7 +1291,9 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
             if isinstance(item, dict) and isinstance(item.get("account_name"), str):
                 out[_name_key(item["account_name"])] = {"status": str(item.get("status") or ""),
                                                         "by_name": item.get("by_name"),
-                                                        **({"shared": True} if item.get("shared") is True else {})}
+                                                        **({"shared": True} if item.get("shared") is True else {}),
+                                                        **({"similar_to": str(item["similar_to"])}
+                                                           if item.get("similar_to") else {})}
         added = [n for n, r in out.items() if r["status"] in ("added", "already_mine")]
         if added:
             gone = _since(me(), since, "remove")      # removed while this add was on its way: the removal wins
@@ -1280,6 +1311,11 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
     return {"status": "refused", "email": email, "error": error or f"HTTP {status}"}
 
 
+def similar_refusal(existing: str) -> str:
+    return (f"an account named {existing} already exists, and a new name cannot differ from it only by spaces or "
+            "letter case")
+
+
 def edit_in_hub(row: dict, http: Http | None = None) -> dict:
     """ACL-3603: POST /v1/my-accounts/binding - changed fields of an account the Hub already lists for this person.
 
@@ -1289,19 +1325,22 @@ def edit_in_hub(row: dict, http: Http | None = None) -> dict:
     if not email:
         return {"status": "no_key"}
     http = http or _urllib_http
-    name = _add_row(row)["account_name"]
+    name = str(row.get("account_name") or "").strip()
     fields = {k: v for k, v in _add_row(row).items() if k != "account_name"}
     done = {"status": "ok", "email": email, "results": {_name_key(name): {"status": "already_mine"}}}
     if not fields:
         return done
     try:
-        spelled = name
-        if _rule_split(name):                    # the Hub may list it under the account's other name
-            status, _h, data = _get_my_accounts(http, key, "")
-            rows = data.get("accounts") if status == 200 and isinstance(data, dict) else None
-            if not isinstance(rows, list):
-                return {"status": "offline", "email": email, "error": f"the hub answered HTTP {status}"}
-            spelled = hub_name([str(a.get("account_name") or "") for a in rows if not a.get("removed_at")], name) or name
+        # ACL-3720: the Hub finds the account by its exact name, so the name is taken from its list as it is there.
+        status, _h, data = _get_my_accounts(http, key, "")
+        rows = data.get("accounts") if status == 200 and isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return {"status": "offline", "email": email, "error": f"the hub answered HTTP {status}"}
+        spelled = listed_as([str(a.get("account_name") or "").strip() for a in rows
+                             if isinstance(a, dict) and not a.get("removed_at")], name)
+        if spelled is None:
+            return {"status": "refused", "email": email, "error":
+                    "several accounts in the Hub have this name apart from spaces, so the change was not sent"}
         status, _h, data = http("POST", hub_url() + "/v1/my-accounts/binding",
                                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                  "User-Agent": "acl-dashboard"},
@@ -1374,7 +1413,8 @@ def flush_pending(http: Http, key: str) -> dict:
             done.append(name)
             item = {"account_name": name, "by_name": res.get("by_name")}
             taken.append(item)
-            notes.append({**item, "reason": "taken"})
+            notes.append({"account_name": name, "reason": "refused", "error": similar_refusal(res["similar_to"])}
+                         if res.get("similar_to") else {**item, "reason": "taken"})
         elif status == "retry":
             left.append(name)
         else:
