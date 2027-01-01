@@ -16,6 +16,14 @@ export function assignmentNameKey(name) {
   return aliases ? "kld:" + aliases[0] : "name:" + name.toLowerCase();
 }
 
+// ACL-3720: names that differ only by spaces (or letter case). A new account may not be such a twin of another.
+export const spacedNameKey = (name) => assignmentNameKey(name.trim().replace(/\s+/g, " "));
+export function similarName(name, names) {
+  const key = assignmentNameKey(name), spaced = spacedNameKey(name);
+  return names.some((n) => assignmentNameKey(n) === key) ? null
+    : names.find((n) => spacedNameKey(n) === spaced) ?? null;
+}
+
 // A KLD suffix belongs to the first word. Match the whole word so J33 never claims J330.
 // Use the JavaScript whitespace set for word boundaries in SQLite as well.
 const WHITESPACE = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";

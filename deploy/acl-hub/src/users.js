@@ -1,5 +1,6 @@
 // Юзеры и их аккаунты (ACL-2898): вход через Google, ключ юзера, «мои аккаунты», назначения админом.
 // Токен Google нигде не хранится и не логируется: он живёт только внутри handleSession.
+import { similarName } from "./account_names.js";
 import { shareRows } from "./self_assign.js";
 import { linksForPerson } from "./countries.js";
 import { json } from "./respond.js";
@@ -360,6 +361,20 @@ async function assign(env, admin, body) {
         ? { now_at: conflict.holder || conflict.user_email } : {}) }))));
     const taken = share ? [] : await takenElsewhere(env, admin, email, list);
     if (taken.length) return takenReply(taken);
+    // ACL-3720: a new account may not differ from an existing one only by spaces; stored rows are not new.
+    const { results: stored } = await env.DB.prepare(
+      "SELECT account_name, user_email, removed_at FROM account_assignments").all();
+    const active = stored.filter((o) => !o.removed_at).map((o) => o.account_name);
+    const own = new Set(stored.filter((o) => o.user_email === email).map((o) => o.account_name.toLowerCase()));
+    for (const [i, account] of list.entries()) {
+      // Web giving the account to one more person (`isShared`) adds no new account: only their own names count then.
+      const names = share && sharing.list[i].isShared
+        ? stored.filter((o) => !o.removed_at && o.user_email === email).map((o) => o.account_name) : active;
+      const twin = own.has(account.toLowerCase()) ? null : similarName(account, [...names, ...list.slice(0, i)]);
+      if (twin !== null) {
+        return json({ error: `an account named "${twin}" already exists; a new name cannot differ from it only by spaces` }, 409);
+      }
+    }
     const nowIso = new Date().toISOString();
     const stmts = [share ? sharing.guard : env.DB.prepare(TAKEN_GUARD).bind(email, JSON.stringify(list)),
       env.DB.prepare("INSERT OR IGNORE INTO users (email, name, created_at) VALUES (?, ?, ?)").bind(email, name, nowIso)];

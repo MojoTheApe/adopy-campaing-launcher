@@ -1262,7 +1262,9 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
             if isinstance(item, dict) and isinstance(item.get("account_name"), str):
                 out[_name_key(item["account_name"])] = {"status": str(item.get("status") or ""),
                                                         "by_name": item.get("by_name"),
-                                                        **({"shared": True} if item.get("shared") is True else {})}
+                                                        **({"shared": True} if item.get("shared") is True else {}),
+                                                        **({"similar_to": str(item["similar_to"])}
+                                                           if item.get("similar_to") else {})}
         added = [n for n, r in out.items() if r["status"] in ("added", "already_mine")]
         if added:
             gone = _since(me(), since, "remove")      # removed while this add was on its way: the removal wins
@@ -1278,6 +1280,11 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
     error = str(data.get("error") or "") if isinstance(data, dict) else ""
     log.info("Hub add: hub refused (%s).", status)
     return {"status": "refused", "email": email, "error": error or f"HTTP {status}"}
+
+
+def similar_refusal(existing: str) -> str:
+    return (f"an account named {existing} already exists, and a new name cannot differ from it only by spaces or "
+            "letter case")
 
 
 def edit_in_hub(row: dict, http: Http | None = None) -> dict:
@@ -1374,7 +1381,8 @@ def flush_pending(http: Http, key: str) -> dict:
             done.append(name)
             item = {"account_name": name, "by_name": res.get("by_name")}
             taken.append(item)
-            notes.append({**item, "reason": "taken"})
+            notes.append({"account_name": name, "reason": "refused", "error": similar_refusal(res["similar_to"])}
+                         if res.get("similar_to") else {**item, "reason": "taken"})
         elif status == "retry":
             left.append(name)
         else:
