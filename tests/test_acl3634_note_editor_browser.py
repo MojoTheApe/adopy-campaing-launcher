@@ -125,6 +125,63 @@ def test_delete_pressed_twice_deletes_once(editor):
     assert sent(page)[1:] == [("", "mine")] and page.server.saved[NAME] == "" and not page.errors, page.errors
 
 
+def delete_button(page):
+    return page.locator(".amap-note-del")
+
+
+@pytest.mark.parametrize("leave", (True, False))
+@pytest.mark.parametrize("gone", (False, True))         # somebody else deleted it first: a refusal that changes nothing
+def test_what_is_typed_after_delete_is_a_new_note(editor, leave, gone):
+    page = editor()
+    note_box(page).press("Enter")
+    expect(note_box(page)).to_be_hidden()
+    field(page).click()
+    page.server.held = True
+    if gone:
+        page.server.saved[NAME] = ""
+    delete_button(page).click()
+    note_box(page).fill("brand new")
+    if leave:
+        page.mouse.click(5, 5)
+    page.server.answer()
+    if not leave:
+        expect(state(page)).to_have_text("Saved")
+        expect(note_box(page)).to_have_value("brand new")
+        note_box(page).press("Enter")
+    expect(note_box(page)).to_be_hidden()
+    expect(field(page)).to_have_text("brand new")
+    assert sent(page)[1:] == [("", "mine"), ("brand new", "")] and page.server.saved[NAME] == "brand new"
+    assert not page.errors, page.errors
+
+
+def test_delete_is_off_while_the_note_is_on_its_way(editor):
+    page = editor(held=True)
+    note_box(page).press("Enter")
+    expect(delete_button(page)).to_be_disabled()
+    page.server.answer()
+    expect(note_box(page)).to_be_hidden()
+    field(page).click()
+    expect(delete_button(page)).to_be_enabled()
+    delete_button(page).click()
+    expect(field(page)).to_have_text("")
+    assert sent(page) == [("mine", ""), ("", "mine")] and not page.errors, page.errors
+
+
+def test_a_save_without_an_answer_is_given_up_and_keeps_the_text(editor):
+    page = editor(held=True)
+    page.clock.install()
+    note_box(page).press("Enter")
+    expect(state(page)).to_have_text("Saving")
+    page.clock.fast_forward(31_000)
+    expect(state(page)).to_have_text("Save failed")
+    expect(error(page)).to_have_text("Note not saved: Could not reach the dashboard.")
+    expect(note_box(page)).to_have_value("mine")
+    page.server.held, page.server.waiting = False, []
+    note_box(page).press("Enter")
+    expect(error(page)).to_be_hidden()
+    assert page.server.saved == {NAME: "mine"} and not page.errors, page.errors
+
+
 @pytest.fixture
 def reopened(editor):
     """A save failed, the person went to another note, the repeated save was refused: theirs is saved meanwhile."""
