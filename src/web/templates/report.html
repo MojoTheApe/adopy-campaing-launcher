@@ -17147,27 +17147,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && window.A
   document.addEventListener('acl:viewchange', function () { setTimeout(amapCampaignMountVisible, 0); });
 }
 
-/* «Read campaigns in <Country>»: аккаунты страны по очереди, одним нажатием. */
-function amapReadCampaigns(btn) {
-  var per = typeof amapPeriod === 'function' ? amapPeriod() : {};
-  if (!per.from || per.span === 'all') {
-    btn.title = 'Select dates to read campaigns; Maximum is not supported';
-    return;
-  }
-  var scope = btn.closest('details.amap-country') || btn.closest('.amap');
-  var host = scope && scope.querySelector('.amap-campaigns');
-  var inst = host && amapCampaignMount(host);
-  if (!inst || (typeof window.hcReadBusy === 'function' && window.hcReadBusy())) return;
-  var label = btn.textContent;
-  btn.disabled = true;
-  Promise.resolve(inst.ready).then(function () {
-    return inst.readAll(function (n, of) { btn.textContent = 'Reading campaigns ' + n + ' of ' + of + '…'; });
-  }).then(function () {}, function () {}).then(function () {
-    btn.textContent = label;
-    btn.disabled = false;
-  });
-}
-
 function amapPollSpend(account, cell, btn, tries, per, pressed) {
   /* `pressed` — человек нажал кнопку в этот раз. Без него дочитанный спенд
      не тянет за собой пострановое чтение: оно создаёт в кабинете отчёт, а

@@ -291,8 +291,10 @@
     }
     return named.length === 1 ? named[0] : null;
   }
+  /* Before the traffic is read the page itself says it. */
+  function isLead() { return !!(S.data || S.ownMap).lead; }
   function loadTeam() {
-    if (!S.data || !S.data.lead) { S.team.items = []; S.team.error = ''; return; }
+    if (!isLead()) { S.team.items = []; S.team.error = ''; return; }
     var seq = ++S.team.seq;
     S.team.asked = true;
     fetch('/api/team-accounts', { credentials: 'same-origin', cache: 'no-store' })
@@ -1505,10 +1507,13 @@
       column('check', 'Check', check) + column('others', 'Duplicate from others', pick('raise', false)) + '</div>';
   }
 
+  function teamNote() {
+    return S.team.error ? '<p class="ct-note ct-bad" role="alert">' + esc(S.team.error) + ' <button type="button" data-ct-teamagain data-f="teamagain">Try again</button></p>' : '';
+  }
   function notes() {
     var d = S.data, out = [];
-    var team = S.team.error ? '<p class="ct-note ct-bad" role="alert">' + esc(S.team.error) + ' <button type="button" data-ct-teamagain data-f="teamagain">Try again</button></p>' : '';
-    if (d.offline) return (S.loading ? '<p class="ct-note" role="status">Loading company traffic… Your accounts are below, the numbers follow.</p>' : '') + team;
+    var team = teamNote();
+    if (d.offline) return (S.loading ? '<p class="ct-note" role="status">Loading company traffic… ' + (S.ownMap.empty ? 'The team accounts' : 'Your accounts') + ' are below, the numbers follow.</p>' : '') + team;
     if (!d.stats_available) out.push('Statistics are not loaded yet. Numbers appear after the next refresh.');
     if (!d.teams.available) out.push('Teams are not available right now, so the team filter is off.');
     if (d.countries.some(function (c) { return c.goal_source === 'unavailable'; })) out.push('Your CPA goals could not be read, so there is no Raise or Stop advice.');
@@ -1562,8 +1567,8 @@
     never(S.pending);                                   // the portions of the drawing before this one
     S.later = [];
     readIsland();
-    // on the website a person without accounts has one message with its button, under the feed (ACL-3526)
-    if (!S.data || S.data.offline) S.data = S.island && S.ownMap.available && !(window.ACL_WEB && S.ownMap.empty) ? offline() : null;
+    // on the website a person without accounts has one message with its button, under the feed (ACL-3526); a lead has the team's
+    if (!S.data || S.data.offline) S.data = S.island && S.ownMap.available && (!window.ACL_WEB || !S.ownMap.empty || S.team.items.length) ? offline() : null;
     if (S.data) {
       if (!S.ownMap.available) S.own = '';
       S.accounts = buildAccounts();
@@ -1574,7 +1579,7 @@
       view.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-ct-view') === S.view ? 'true' : 'false'); });
       filterBox.innerHTML = S.data ? filters() : '';
       var fail = S.error ? '<p class="ct-note ct-bad" role="alert">' + esc(S.error) + ' <button type="button" data-ct-retry data-f="retry">Try again</button></p>' : '';
-      if (!S.data) body().innerHTML = fail || '<p class="ct-note" role="status">Loading company traffic…</p>';
+      if (!S.data) body().innerHTML = (fail || '<p class="ct-note" role="status">Loading company traffic…</p>') + teamNote();
       else {
         // the row with the search stays in the page, so typing is never interrupted
         var box = body().querySelector(':scope > .ct-part-main');
@@ -1638,7 +1643,7 @@
       S.error = '';
       forgetOld();
       draw();
-      if (S.data && S.data.lead && !S.team.asked) loadTeam();
+      if (isLead() && !S.team.asked) loadTeam();
     }
     var stop = window.AbortController ? new AbortController() : null;
     var timer = setTimeout(function () { late = true; if (stop) stop.abort(); }, WAIT_MS);

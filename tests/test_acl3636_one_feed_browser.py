@@ -352,6 +352,80 @@ def test_a_lead_has_the_team_accounts_without_the_traffic_and_they_go_to_their_c
 
 # -- the reason of a red account -------------------------------------------------
 
+@pytest.mark.parametrize("state", ["waiting", "failed"])
+def test_a_lead_without_own_accounts_has_the_team_accounts_without_the_traffic(stand, state):
+    """Before the traffic is read there are only the team's accounts to show; the message about own ones stays below."""
+    def nobody(view):
+        return {**view, "countries": [], "no_accounts": True}
+    page = stand(cls=team.Stand, held=state == "waiting", status=200 if state == "waiting" else 500, lead=True, view=nobody)
+    country(page, "Team accounts")
+    account_line(page, team.TEAM).locator("[data-ct-account]").click()
+    expect(managing.switch(managing.inside(page, team.TEAM), "c:100001")).to_be_visible()
+    expect(page.locator("#amap-no-accounts")).to_be_visible()
+    if state == "waiting":
+        expect(page.locator("#ct-body [role=status]").first).to_have_text(
+            "Loading company traffic… The team accounts are below, the numbers follow.")
+        page.release()
+        expect(page.locator("#ct-body .ct-tiles")).to_be_visible()
+        expect(managing.switch(managing.inside(page, team.TEAM), "c:100001")).to_be_visible()
+    else:
+        expect(page.locator("#ct-body .ct-bad")).to_contain_text("could not be read")
+    assert page.served.team_asked == 1 and not page.errors, page.errors
+
+
+def test_a_lead_without_any_account_reads_why_and_can_ask_again(stand):
+    def down(served):
+        served.team_status = 500
+    page = stand(cls=team.Stand, status=500, lead=True, adjust=down,
+                 view=lambda view: {**view, "countries": [], "no_accounts": True})
+    expect(page.locator("#ct-body .ct-bad")).to_have_count(2)            # the traffic and the team, each with its button
+    expect(page.locator("#ct-view")).to_be_hidden()
+    page.served.team_status = 200
+    page.locator("[data-ct-teamagain]").click()
+    expect(page.locator('#ct-body [data-ct-country="Team accounts"]')).to_be_visible()
+    expect(page.locator("#ct-body .ct-bad")).to_have_count(1)
+    assert not page.errors, page.errors
+
+
+def folds(page):
+    return [page.locator("#ct-root").get_by_role("button", name=name, exact=True) for name in ("Expand all", "Collapse all")]
+
+
+def test_expand_all_and_collapse_all_work_from_the_keyboard_and_keep_the_focus(home):
+    page = home()
+    expand, collapse = folds(page)
+    rows = page.locator("#ct-body tr.ct-row")
+    expand.focus()
+    page.keyboard.press("Enter")
+    expect(rows.first).to_be_visible()
+    expect(page.locator('#ct-body [data-ct-country][aria-expanded="false"]')).to_have_count(0)
+    expect(expand).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(collapse).to_be_focused()
+    page.keyboard.press("Space")
+    expect(rows).to_have_count(0)
+    expect(page.locator('#ct-body [data-ct-country][aria-expanded="true"]')).to_have_count(0)
+    expect(collapse).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(expand).to_be_focused()
+    assert not page.errors, page.errors
+
+
+def test_expand_all_and_collapse_all_fit_and_work_on_a_phone(home):
+    page = home(width=390)
+    expand, collapse = folds(page)
+    for button in (expand, collapse):
+        button.scroll_into_view_if_needed()
+        box = button.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 390
+    expand.click()
+    expect(page.locator("#ct-body tr.ct-row").first).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    collapse.click()
+    expect(page.locator("#ct-body tr.ct-row")).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") and not page.errors, page.errors
+
+
 def locked(view):
     for block in view["countries"]:
         for row in block.get("rows") or []:
