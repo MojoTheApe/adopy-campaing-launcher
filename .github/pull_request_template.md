@@ -32,3 +32,11 @@ Current system/history updated, or no impact with reason.
 Master Repo / Task Tracker impact: linked matching change, or no impact with reason.
 Local exceptions and deployment controls preserved. Completion and delivery still
 pending, where applicable. No automatic closing keywords.
+
+## Native ACL workflow (only after verified cutover)
+
+Use the selected native [workflow](../docs/repository/NATIVE_WORKFLOW_ACL.md)
+for reservation, review and integration instead of the legacy Tracker operations
+above. Keep the existing Issue links, classification, source/publication tests
+and independent reviewer. Native source and delivery evidence remains attached
+to actual GitHub Issues/PRs.
