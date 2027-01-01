@@ -197,7 +197,11 @@ def test_combined_review_cannot_substitute_exact_final_ci(monkeypatch):
 def test_release_exact_current_admission_and_real_signed_fixed_scope(monkeypatch):
     result={'merge_sha':MAIN,'tree_sha':T,'delivery':'verified-stable-package','issues':[100],
             'merged_at':'2026-12-31T12:00:00Z','claim_sha':CLAIM}
-    monkeypatch.setattr(release,'merged_context',lambda *args:result)
+    monkeypatch.setattr(release,'merged_context',lambda *args,**kwargs:result)
+    monkeypatch.setattr(link,'require_integration',lambda *args,**kwargs:OWNER)
+    monkeypatch.setattr(link,'ref',lambda *args:MAIN)
+    monkeypatch.setattr(link,'frozen',lambda *args:None)
+    monkeypatch.setattr(link.rules,'tree',lambda *args:T)
     ci={'id':5,'head_sha':MAIN,'head_branch':'main','path':'.github/workflows/ci.yml','event':'push','status':'completed','conclusion':'success'}
     auth=release.release_context(lambda _:ci,CONFIG,M,123,321,5)
     assert auth['tag']=='acl-release-2026-12-31.123'
@@ -292,3 +296,169 @@ def test_direct_product_candidate_demands_full_ci_in_native_mode(monkeypatch):
     assert result['windows'] and result['linux'] and result['python']==list(scope.reuse.FULL_PYTHON_VERSIONS)
     result=scope.select(ROOT,'pull_request',event,workflow='windows-installer.yml')
     assert result['windows']
+
+
+def test_two_actual_native_merges_and_cumulative_release_without_old_claim(monkeypatch):
+    first='1'*40; second='2'*40; last='3'*40; other='4'*40
+    p1=pr(123,head=H,base=B,body=f'Tracker issues: #100\nNative integration claim: {CLAIM}')
+    p2=pr(124,head=other,base=first,body=f'Tracker issues: #101\nNative integration claim: {CLAIM}')
+    p1.update(state='closed',merged=True,merge_commit_sha=first,merged_at='2027-01-01T10:00:00Z')
+    p2.update(state='closed',merged=True,merge_commit_sha=second,merged_at='2027-01-01T11:00:00Z')
+    items={100:issue(100,'merged'),101:issue(101,'merged')}
+    prs={123:p1,124:p2}; merges={first:[B,H],second:[first,other]}
+    admissions={p['number']:{'kind':'integration','pr':p['number'],'head_sha':p['head']['sha'],'base_sha':p['base']['sha'],
+              'tree_sha':T,'claim_sha':CLAIM,'integrator':'Coordinator','integrator_session':'session',
+              'issues':[n],'delivery':'verified-stable-package','issue_scopes':{str(n):link.rules.task_scope(items[n],CONFIG)}} for n,p in zip(items,prs.values())}
+    monkeypatch.setattr(link,'contract',lambda *args:None)
+    monkeypatch.setattr(link,'frozen',lambda *args:None)
+    monkeypatch.setattr(link,'ref',lambda *args:last)
+    monkeypatch.setattr(link.rules,'tree',lambda *args:T)
+    monkeypatch.setattr(link,'comment',lambda req,n,c,kind:(admissions[n],'2027-01-01T09:00:00Z'))
+    # Old integration reservation has been released. Only the new package
+    # owner may authorize the exact latest candidate.
+    new_claim='9'*40; checked=[]
+    def require(_,sha,*args,**kwargs):
+        assert sha==new_claim
+        checked.append(sha)
+    monkeypatch.setattr(link,'require_integration',require)
+    pairs={(first,second),(first,last),(second,last)}
+    ci={'id':5,'head_sha':last,'head_branch':'main','path':'.github/workflows/ci.yml','event':'push','status':'completed','conclusion':'success'}
+    def request(path):
+        if '/pulls/' in path:return prs[int(path.split('/')[-1])]
+        if '/issues/' in path:return items[int(path.split('/')[-1])]
+        if '/git/commits/' in path:return {'parents':[{'sha':p} for p in merges[path.split('/')[-1]]]}
+        if '/compare/' in path:return {'status':'ahead' if tuple(path.split('/')[-1].split('...')) in pairs else 'diverged'}
+        if '/actions/runs/' in path:return ci
+        raise AssertionError(path)
+    r1=release.merged_context(request,CONFIG,M,123,321)
+    r2=release.merged_context(request,CONFIG,M,124,322)
+    assert r1['merge_sha']==first and r2['merge_sha']==second and checked==[]
+    auth=release.release_context(request,CONFIG,M,124,322,5,new_claim)
+    assert auth['merge_sha']==last and auth['claim_sha']==new_claim and checked==[new_claim,new_claim]
+    assert release.verify_tag(request,CONFIG,M,auth['tag'],last,'Native release: '+json.dumps(auth))==auth
+    proof={'merge_shas':[last],'tree_sha':T,'fixed_prs':{'ACL-1100':[123],'ACL-1101':[124]},'release':{'tag':auth['tag'],'installer_sha256':'5'*64}}
+    monkeypatch.setattr(release,'verification_proof',lambda *args:(proof,{'head_sha':last},{'id':8}))
+    assert release.published_evidence(request,CONFIG,M,123,321,7)['release_source_sha']==last
+    assert release.published_evidence(request,CONFIG,M,124,322,7)['release_source_sha']==last
+    proof['fixed_prs']['ACL-1100']=[124]
+    with pytest.raises(ValueError,match='every task'):
+        release.published_evidence(request,CONFIG,M,123,321,7)
+    proof['fixed_prs']['ACL-1100']=[123]
+    pairs.remove((first,last))
+    with pytest.raises(ValueError,match='not retained'):
+        release.published_evidence(request,CONFIG,M,123,321,7)
+    pairs.add((first,last));items[100]['body']='Changed scope'
+    with pytest.raises(ValueError,match='requirements changed'):
+        release.merged_context(request,CONFIG,M,123,321)
+    items[100]['body']=issue()['body'];merges[first]=[B,other]
+    with pytest.raises(ValueError,match='differs'):
+        release.merged_context(request,CONFIG,M,123,321)
+
+
+def test_explicit_native_source_dependencies_do_not_weaken_runtime_needs(monkeypatch):
+    target=issue(100,'merged'); dependent=issue(101,'approved')
+    dependent['body']='requires-source: ACL-1100'
+    def request(path):
+        assert path.endswith('/issues/100')
+        return target
+    seen=[]
+    monkeypatch.setattr(link,'recorded_source',lambda *args:seen.append('native') or True)
+    link.dependencies(request,CONFIG,M,{101:dependent})
+    assert seen==['native']
+    dependent['body']+='\nneeds: ACL-1100'
+    with pytest.raises(ValueError,match='not delivered'):
+        link.dependencies(request,CONFIG,M,{101:dependent})
+    dependent['body']='requires-source: ACL-1100';target['labels'][0]['name']='status:approved'
+    with pytest.raises(ValueError,match='incorrect'):
+        link.dependencies(request,CONFIG,M,{101:dependent})
+    target['labels'][0]['name']='status:merged';target['labels'].append({'name':'flag:paused'})
+    with pytest.raises(ValueError,match='blocked'):
+        link.dependencies(request,CONFIG,M,{101:dependent})
+    target['labels'].pop();seen.clear()
+    monkeypatch.setattr(link,'recorded_source',lambda *args:False)
+    monkeypatch.setattr(link,'old_state',lambda *args:{'frozen':True})
+    monkeypatch.setattr(link,'retained_source',lambda _,c,m,n,i,old:seen.append((n,old)))
+    link.dependencies(request,CONFIG,M,{101:dependent})
+    assert seen==[(100,{'frozen':True})]
+    assert link.native_source_refs('requires-source: ACL-1100',CONFIG)==[100]
+    assert link.native_source_refs(' - requires-source: ACL-1100\n* Requires-Source: ACL-1101',CONFIG)==[100,101]
+    for malformed in ('requires-source: ACL-1100, ACL-1101','- requires-source ACL-1100','requires-source: #100'):
+        with pytest.raises(ValueError,match='one local'):
+            link.native_source_refs(malformed,CONFIG)
+
+
+def test_source_receipt_is_actual_unedited_admission_and_retained_pr_ancestry(monkeypatch):
+    n=100;target=issue(n,'merged');scope=link.rules.task_scope(target,CONFIG)
+    merged={'pr':123,'issues':[n],'admission_comment':321,'merge_sha':H}
+    comment={'id':456,'issue_url':'https://api.github.com/'+link.API+'/issues/100',
+             'author_association':'OWNER','created_at':'2027-01-01T10:00:00Z','updated_at':'2027-01-01T10:00:00Z',
+             'body':'Native merged: '+json.dumps(merged)}
+    monkeypatch.setattr(release,'merged_context',lambda *args,**kwargs:merged)
+    old={'delivery_workflow':{'tasks':{'100':{'state':'pending','policy':link.rules.fingerprint(CONFIG),
+              'scope_provenance':{'kind':'batch-member'},'scope':scope,'sources':[{'pr':234,'merge_sha':H,'tree_sha':T}]}}}}
+    retained=pr(234,head=H,base=B,body='Tracker issues: #100');retained.update(state='closed',merged=True,merge_commit_sha=H)
+    monkeypatch.setattr(link.rules,'completion_assessment',lambda *args,**kw:{'admitted':True,'delivery_required':True,'complete':False})
+    monkeypatch.setattr(link.rules,'completion_state',lambda *args:False)
+    monkeypatch.setattr(link.rules,'tree',lambda *args:T);monkeypatch.setattr(link,'ref',lambda *args:MAIN);monkeypatch.setattr(link,'frozen',lambda *args:None)
+    comparison={'status':'ahead'}
+    def request(path):
+        if '/issues/100/comments?' in path:return [comment]
+        if path.endswith('/comments/456'):return comment
+        if path.endswith('/pulls/234'):return retained
+        if '/compare/' in path:return comparison
+        raise AssertionError(path)
+    assert link.recorded_source(request,CONFIG,M,n)
+    comment['updated_at']='2027-01-01T10:01:00Z'
+    with pytest.raises(ValueError,match='unedited'):
+        link.recorded_source(request,CONFIG,M,n)
+    comment['updated_at']=comment['created_at'];comment['body']='Native merged: '+json.dumps(dict(merged,pr=124))
+    with pytest.raises(ValueError,match='differs'):
+        link.recorded_source(request,CONFIG,M,n)
+    link.retained_source(request,CONFIG,M,n,target,old)
+    comparison['status']='diverged'
+    with pytest.raises(ValueError,match='not integrated'):
+        link.retained_source(request,CONFIG,M,n,target,old)
+
+
+def test_source_receipt_canonical_pointer(monkeypatch):
+    n=100
+    merged={'pr':123,'issues':[n],'admission_comment':321,'merge_sha':H}
+    url='https://github.com/'+link.REPO+'/pull/123#issuecomment-456'
+    def trusted(number,ident,body):
+        return {'id':ident,'issue_url':'https://api.github.com/'+link.API+f'/issues/{number}',
+                'author_association':'OWNER','created_at':'2027-01-01T10:00:00Z','updated_at':'2027-01-01T10:00:00Z','body':body}
+    canonical=trusted(123,456,'Native merged: '+json.dumps(merged))
+    pointer=trusted(n,789,f'Merged to main in PR 123 as {H}. Verified result: {url} . Stays open with `status:merged` until an application release contains it.')
+    repeated=trusted(n,790,'Native merged: '+url)
+    rows=[pointer,repeated]
+    actual=[];reads=[]
+    def merged_context(*args,**kwargs):
+        actual.append((args,kwargs));return merged
+    monkeypatch.setattr(release,'merged_context',merged_context)
+    def request(path):
+        if '/issues/100/comments?' in path:return rows
+        for row in [canonical,*rows]:
+            if path.endswith('/comments/'+str(row['id'])):
+                reads.append(row['id']);return row
+        raise AssertionError(path)
+    assert link.recorded_source(request,CONFIG,M,n)
+    assert reads.count(456)==1 and actual[-1][1]=={'issues':[n]}
+    original=pointer.copy()
+    for key,value,match in [
+        ('body',original['body'].replace(link.REPO,'other/repo'),'pointer'),
+        ('body',original['body'].replace('PR 123','PR 124'),'differs'),
+        ('body',original['body'].replace(H,B),'differs'),
+        ('author_association','NONE','unedited'),
+        ('updated_at','2027-01-01T10:01:00Z','unedited'),
+    ]:
+        pointer.update(original);pointer[key]=value
+        with pytest.raises(ValueError,match=match):link.recorded_source(request,CONFIG,M,n)
+    pointer.update(original)
+    for key,value in [('issue_url','https://api.github.com/'+link.API+'/issues/124'),('author_association','NONE'),('updated_at','2027-01-01T10:01:00Z')]:
+        prior=canonical[key];canonical[key]=value
+        with pytest.raises(ValueError,match='unedited'):link.recorded_source(request,CONFIG,M,n)
+        canonical[key]=prior
+    repeated['body']='Native merged: '+json.dumps(dict(merged,admission_comment=999))
+    with pytest.raises(ValueError,match='conflicting'):link.recorded_source(request,CONFIG,M,n)
+    rows.pop();canonical['body']='Native merged: '+json.dumps(dict(merged,issues=[101]))
+    with pytest.raises(ValueError,match='differs'):link.recorded_source(request,CONFIG,M,n)

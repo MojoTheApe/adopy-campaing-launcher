@@ -26,7 +26,12 @@ RELEASES_ID = 1382929129
 PREVIOUS_RELEASES = github_repos.PREVIOUS_SOURCES[0].split('/')[0] + '/' + RELEASES.rsplit('/',1)[1]
 
 
-def merged_context(request, config, manifest, number, admission_comment):
+def included(request, older, newer):
+    """Trust actual source ancestry, not a phase label or a guessed tag."""
+    return older == newer or request(link.API+'/compare/'+older+'...'+newer).get('status') == 'ahead'
+
+
+def merged_context(request, config, manifest, number, admission_comment, *, issues=None):
     link.contract(config,request); link.frozen(request,manifest)
     pr=link.pr_row(request,number,merged=True)
     result,created=link.comment(request,number,admission_comment,'integration')
@@ -43,27 +48,43 @@ def merged_context(request, config, manifest, number, admission_comment):
     link.need(numbers==result.get('issues') and not set(numbers)&set(manifest['historical_issues']), 'Actual integration scope changed')
     claim=link.marker(pr,'Native integration claim','[a-f0-9]{40}')
     link.need(claim==result.get('claim_sha'),'Actual integration reservation changed')
-    link.require_integration(request,claim,actor=result.get('integrator'),session=result.get('integrator_session'))
-    # Check before operator changes acceptance checkboxes. Accepted scope may be
-    # recorded in a comment without modifying requirements until actual delivery.
-    items={n:link.issue(request,config,n,phases={'approved','merged'})[0] for n in numbers}
-    link.need(result.get('issue_scopes')=={str(n):link.rules.task_scope(item,config) for n,item in items.items()},
+    # The immutable admission established ownership before source integration.
+    # A subsequent source merge must not require recreating that released claim.
+    # The normal explicit CAS owner release remains unchanged.
+    scopes=result.get('issue_scopes')
+    link.need(isinstance(scopes,dict) and set(scopes)=={str(n) for n in numbers}, 'Actual integration scope changed')
+    selected=numbers if issues is None else issues
+    link.need(bool(selected) and len(set(selected))==len(selected) and set(selected)<=set(numbers),
+              'Requested task is not part of this admitted integration')
+    items={n:link.issue(request,config,n,phases={'approved','merged'})[0] for n in selected}
+    link.need(all(link.rules.scope_matches(item,scopes[str(n)],config) for n,item in items.items()),
               'Accepted Issue requirements changed after independent review')
-    link.need(link.ref(request,'main')==sha, 'Hold integration ownership until actual release disposition; main changed')
+    link.need(included(request,sha,link.ref(request,'main')), 'Admitted source merge is not retained in actual main')
+    link.frozen(request,manifest)
     return dict(result,merge_sha=sha,admission_comment=admission_comment,merged_at=pr['merged_at'])
 
 
-def release_context(request,config,manifest,number,admission_comment,ci_run):
+def release_context(request,config,manifest,number,admission_comment,ci_run,claim_sha=None):
     result=merged_context(request,config,manifest,number,admission_comment)
     link.need(result['delivery']=='verified-stable-package','Process-only completion does not publish an ACL package')
+    # Reacquire the one existing integration reservation only for publication.
+    # It protects this exact current main/tag, not previously merged source PRs.
+    claim_sha=claim_sha or result['claim_sha']
+    link.require_integration(request,claim_sha)
+    current=link.ref(request,'main')
+    link.need(included(request,result['merge_sha'],current),'Selected admitted source is not on the release candidate')
     run=request(link.API+f'/actions/runs/{ci_run}')
-    link.need(run.get('id')==ci_run and run.get('head_sha')==result['merge_sha'] and run.get('head_branch')=='main'
+    link.need(run.get('id')==ci_run and run.get('head_sha')==current and run.get('head_branch')=='main'
               and run.get('path')=='.github/workflows/ci.yml' and run.get('event') in ('push','workflow_dispatch')
               and run.get('status')=='completed' and run.get('conclusion')=='success', 'Exact current main native CI has not passed')
     day=result['merged_at'][:10]
     link.need(re.fullmatch(r'\d{4}-\d{2}-\d{2}',day), 'Invalid actual merge date')
-    return dict(pr=number,admission_comment=admission_comment,ci_run=ci_run,merge_sha=result['merge_sha'],tree_sha=result['tree_sha'],
-                issues=result['issues'],claim_sha=result['claim_sha'],tag=f'acl-release-{day}.{number}')
+    tree=link.rules.tree(request,link.API,current)
+    link.require_integration(request,claim_sha)
+    link.need(link.ref(request,'main')==current,'Release candidate moved before authorization')
+    link.frozen(request,manifest)
+    return dict(pr=number,admission_comment=admission_comment,ci_run=ci_run,merge_sha=current,tree_sha=tree,
+                issues=result['issues'],claim_sha=claim_sha,tag=f'acl-release-{day}.{number}')
 
 
 def verify_tag(request,config,manifest,tag,sha,annotation):
@@ -73,7 +94,7 @@ def verify_tag(request,config,manifest,tag,sha,annotation):
     link.need(isinstance(value,dict) and set(value)=={'pr','admission_comment','ci_run','merge_sha','tree_sha','issues','claim_sha','tag'}
               and all(type(value[k]) is int and value[k]>0 for k in ('pr','admission_comment','ci_run')),
               'Malformed native release authorization')
-    expected=release_context(request,config,manifest,value['pr'],value['admission_comment'],value['ci_run'])
+    expected=release_context(request,config,manifest,value['pr'],value['admission_comment'],value['ci_run'],value['claim_sha'])
     link.need(value==expected and value['tag']==tag and value['merge_sha']==sha, 'Release tag differs from exact current admitted package')
     return expected
 
@@ -124,18 +145,23 @@ def issue_id(config,n):
     return p.get('legacy_task_ids',{}).get(str(n),f'ACL-{n+p["id_offset"]}')
 
 
-def published_evidence(request,config,manifest,number,admission_comment,run_id):
-    result=merged_context(request,config,manifest,number,admission_comment)
+def published_evidence(request,config,manifest,number,admission_comment,run_id,*,issues=None):
+    result=merged_context(request,config,manifest,number,admission_comment,issues=issues)
     link.need(result['delivery']=='verified-stable-package','Package verification is not required for instruction-only work')
     proof,run,job=verification_proof(request,config,run_id); published=proof['release']
-    expected={issue_id(config,n) for n in result['issues']}
-    tag=f'acl-release-{result["merged_at"][:10]}.{number}'
-    link.need(run['head_sha']==result['merge_sha'] and proof['merge_shas']==[result['merge_sha']] and proof['tree_sha']==result['tree_sha']
-              and expected<=set(proof['fixed_prs']) and all(number in proof['fixed_prs'][key] for key in expected)
-              and published['tag']==tag, 'Actual signed release/acceptance does not prove this exact package and every task')
+    selected=result['issues'] if issues is None else issues
+    expected={issue_id(config,n) for n in selected}
+    publication=proof['merge_shas'][0]; current=link.ref(request,'main')
+    # The verifier runs from retained trusted main, potentially newer than the
+    # exact signed installer. Each task still needs its own admitted source PR.
+    link.need(included(request,result['merge_sha'],publication) and included(request,publication,run['head_sha'])
+              and included(request,run['head_sha'],current)
+              and expected<=set(proof['fixed_prs']) and all(number in proof['fixed_prs'][key] for key in expected),
+              'Actual signed release/acceptance does not prove this exact package and every task')
     link.frozen(request,manifest)
-    return dict(kind='delivery',issues=result['issues'],pr=number,merge_sha=result['merge_sha'],
-                tree_sha=result['tree_sha'],release_tag=tag,verify_run=run_id,verify_job=job['id'],
+    return dict(kind='delivery',issues=selected,pr=number,merge_sha=result['merge_sha'],
+                tree_sha=result['tree_sha'],release_source_sha=publication,release_tree_sha=proof['tree_sha'],
+                release_tag=published['tag'],verify_run=run_id,verify_job=job['id'],
                 installer_sha256=published['installer_sha256'])
 
 
@@ -208,8 +234,11 @@ def main():
             link.rules.checked(request,link.API,result['merge_sha'],['descriptor','Process instructions'])
     else:
         link.need(args.run and args.run>0,'Expected actual native run ID')
-        operation=release_context if args.action=='release-context' else published_evidence
-        result=operation(request,config,manifest,args.pr,args.admission_comment,args.run)
+        if args.action=='release-context':
+            link.need(args.claim_sha and not args.issue,'Provide current integration claim SHA for release authorization')
+            result=release_context(request,config,manifest,args.pr,args.admission_comment,args.run,args.claim_sha)
+        else:
+            result=published_evidence(request,config,manifest,args.pr,args.admission_comment,args.run,issues=args.issue or None)
     print(json.dumps(result,indent=2,sort_keys=True))
 
 if __name__=='__main__':

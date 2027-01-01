@@ -29,6 +29,7 @@ SHA = re.compile(r'[a-f0-9]{40}\Z')
 NONCE = re.compile(r'[a-f0-9]{32}\Z')
 OPAQUE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 RESOURCE = re.compile(r'(integration|issue-[1-9][0-9]*)\Z')
+SOURCE_MARKER = re.compile(r'^\s*(?:[-*+]\s+)?requires-source\b',re.I)
 
 
 def unique(rows):
@@ -253,6 +254,15 @@ def eligible(request, manifest, resource, adopt_pr=None):
             or issue.get('repository_url')!='https://api.github.com/'+ROOT or issue.get('state')!='open'
             or tags & {'flag:blocked','status:blocked','flag:archived','flag:paused','tracker:control'}):
         raise ValueError('Only a real open unblocked native Issue may be reserved')
+    # Explicit source prerequisites must be actually merged before taking work.
+    # Normal claims add no dependency reads unless the owner opted in.
+    if any(SOURCE_MARKER.match(line) for line in (issue.get('body') or '').splitlines()):
+        if __package__:
+            from . import acl_native_link as link
+        else:
+            import acl_native_link as link
+        config=json.loads((_project_root/'tracker/config.json').read_text(),object_pairs_hook=unique)
+        link.dependencies(request,config,manifest,{n:issue})
     if adopt_pr is None:
         if phases not in ({'status:backlog'},{'status:todo'},{'status:in_progress'}):
             raise ValueError('Choose selectable work or explicit actual Review/Approved handoff')
