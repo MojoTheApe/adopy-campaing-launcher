@@ -418,3 +418,47 @@ def test_source_receipt_is_actual_unedited_admission_and_retained_pr_ancestry(mo
     comparison['status']='diverged'
     with pytest.raises(ValueError,match='not integrated'):
         link.retained_source(request,CONFIG,M,n,target,old)
+
+
+def test_source_receipt_canonical_pointer(monkeypatch):
+    n=100
+    merged={'pr':123,'issues':[n],'admission_comment':321,'merge_sha':H}
+    url='https://github.com/'+link.REPO+'/pull/123#issuecomment-456'
+    def trusted(number,ident,body):
+        return {'id':ident,'issue_url':'https://api.github.com/'+link.API+f'/issues/{number}',
+                'author_association':'OWNER','created_at':'2027-01-01T10:00:00Z','updated_at':'2027-01-01T10:00:00Z','body':body}
+    canonical=trusted(123,456,'Native merged: '+json.dumps(merged))
+    pointer=trusted(n,789,f'Merged to main in PR 123 as {H}. Verified result: {url} . Stays open with `status:merged` until an application release contains it.')
+    repeated=trusted(n,790,'Native merged: '+url)
+    rows=[pointer,repeated]
+    actual=[];reads=[]
+    def merged_context(*args,**kwargs):
+        actual.append((args,kwargs));return merged
+    monkeypatch.setattr(release,'merged_context',merged_context)
+    def request(path):
+        if '/issues/100/comments?' in path:return rows
+        for row in [canonical,*rows]:
+            if path.endswith('/comments/'+str(row['id'])):
+                reads.append(row['id']);return row
+        raise AssertionError(path)
+    assert link.recorded_source(request,CONFIG,M,n)
+    assert reads.count(456)==1 and actual[-1][1]=={'issues':[n]}
+    original=pointer.copy()
+    for key,value,match in [
+        ('body',original['body'].replace(link.REPO,'other/repo'),'pointer'),
+        ('body',original['body'].replace('PR 123','PR 124'),'differs'),
+        ('body',original['body'].replace(H,B),'differs'),
+        ('author_association','NONE','unedited'),
+        ('updated_at','2027-01-01T10:01:00Z','unedited'),
+    ]:
+        pointer.update(original);pointer[key]=value
+        with pytest.raises(ValueError,match=match):link.recorded_source(request,CONFIG,M,n)
+    pointer.update(original)
+    for key,value in [('issue_url','https://api.github.com/'+link.API+'/issues/124'),('author_association','NONE'),('updated_at','2027-01-01T10:01:00Z')]:
+        prior=canonical[key];canonical[key]=value
+        with pytest.raises(ValueError,match='unedited'):link.recorded_source(request,CONFIG,M,n)
+        canonical[key]=prior
+    repeated['body']='Native merged: '+json.dumps(dict(merged,admission_comment=999))
+    with pytest.raises(ValueError,match='conflicting'):link.recorded_source(request,CONFIG,M,n)
+    rows.pop();canonical['body']='Native merged: '+json.dumps(dict(merged,issues=[101]))
+    with pytest.raises(ValueError,match='differs'):link.recorded_source(request,CONFIG,M,n)

@@ -109,8 +109,11 @@ change approval. The existing CI job checks native linkage automatically.
   --admission-comment ID --cutover-record FILE` verifies the admitted actual
   merge and its inclusion in current main, independently of any old live claim.
   While the current integration owner still owns the original claim, record
-  its exact JSON on each linked Issue as one unedited `Native merged: <JSON>`
-  line (one line, unchanged values) and set `status:merged`. The receipt is
+  its exact JSON once on the merged PR as an unedited `Native merged: <JSON>`
+  line (unchanged values), point each linked Issue to that canonical PR comment
+  with `Native merged: https://github.com/maragents/adopy-campaing-launcher/pull/PR#issuecomment-ID`,
+  and set `status:merged`. Existing full Issue receipts and the existing coordinator
+  `Merged to main in PR ... as .... Verified result: URL` format remain valid. The receipt is
   source integration evidence, not delivery. The actual owner explicitly
   releases their claim and the actual workers release their Issue claims after
   their verified source handoff. Never force release a foreign or uncertain

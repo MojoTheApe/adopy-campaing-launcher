@@ -169,17 +169,42 @@ def recorded_source(request,config,manifest,n):
     else:
         import acl_native_release as release
     claims=[]
+    summary=r'^Merged to main in PR ([0-9]+) as ([a-f0-9]{40})\. Verified result: (\S+)'
+    canonical=r'https://github\.com/'+re.escape(REPO)+r'/pull/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)'
     for page in range(1,101):
         rows=request(API+f'/issues/{n}/comments?per_page=100&page={page}')
         need(isinstance(rows,list),f'#{n}: native source comments unavailable')
-        claims.extend(row['id'] for row in rows if re.search(r'^Native merged:',row.get('body') or '',re.M))
+        claims.extend(row['id'] for row in rows if re.search(r'^Native merged:|^Merged to main in PR .*?Verified result:',row.get('body') or '',re.M))
         if len(rows)<100: break
     else:
         raise ValueError(f'#{n}: incomplete native source comments')
     if not claims:
         return False
-    need(len(claims)==1,f'#{n}: expected one actual Native merged receipt')
-    value,_=comment(request,n,claims[0],'merged')
+    values=[];pointers={}
+    for claim in dict.fromkeys(claims):
+        c=trusted_comment(request,n,claim)
+        body=c.get('body') or ''
+        documents=re.findall(r'^Native merged: (.+)$',body,re.M)
+        summaries=re.findall(summary,body,re.M)
+        need(len(documents)+len(summaries)==1,f'#{n}: expected one actual Native merged receipt or pointer per comment')
+        if summaries or documents[0].startswith('https://'):
+            url=summaries[0][2] if summaries else documents[0]
+            match=re.fullmatch(canonical,url)
+            need(match is not None,f'#{n}: invalid native source receipt pointer')
+            pr,comment_id=map(int,match.groups())
+            key=pr,comment_id
+            if key not in pointers:
+                pointers[key],_=comment(request,pr,comment_id,'merged')
+            value=pointers[key]
+            need(value.get('pr')==pr and (not summaries or
+                 (int(summaries[0][0])==pr and summaries[0][1]==value.get('merge_sha'))),
+                 f'#{n}: source pointer differs from actual PR receipt')
+        else:
+            value=json.loads(documents[0],object_pairs_hook=unique_object)
+            need(isinstance(value,dict),'Invalid native evidence')
+        values.append(value)
+    value=values[0]
+    need(all(other==value for other in values),f'#{n}: conflicting native source receipts')
     pr=value.get('pr'); admission=value.get('admission_comment')
     need(type(pr) is int and pr>0 and type(admission) is int and admission>0,
          f'#{n}: invalid native source receipt')
@@ -302,11 +327,16 @@ def source_context(request,config,manifest,number):
                 claim_sha=claim,implementer=owner['actor'],implementer_session=owner['session'])
 
 
-def comment(request,pr,comment_id,kind):
+def trusted_comment(request,pr,comment_id):
     c=request(API+f'/issues/comments/{comment_id}')
     need(c.get('id')==comment_id and c.get('issue_url')=='https://api.github.com/'+API+f'/issues/{pr}'
          and c.get('author_association') in ('OWNER','MEMBER','COLLABORATOR') and c.get('created_at')==c.get('updated_at')
          and isinstance(c.get('created_at'),str),'Use actual unedited trusted PR comment')
+    return c
+
+
+def comment(request,pr,comment_id,kind):
+    c=trusted_comment(request,pr,comment_id)
     values=re.findall(r'^Native '+kind+r': (.+)$',c.get('body') or '',re.M)
     need(len(values)==1,'Missing unique Native '+kind+' document')
     result=json.loads(values[0],object_pairs_hook=unique_object)
