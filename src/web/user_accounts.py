@@ -1008,9 +1008,9 @@ def add_notes(email: str, notes: list[dict]) -> None:
 
 
 def waiting_for_others(email: str) -> set[str]:
-    """Name keys of the accounts other people of this computer added and the Hub does not have yet."""
+    """Names of the accounts other people of this computer added and the Hub does not have yet."""
     everything = _rows_by_owner(_read_pending_file(), "by_email")
-    return {_name_key(r["account_name"]) for owner, rows in everything.items()
+    return {r["account_name"] for owner, rows in everything.items()
             if owner not in (UNSIGNED, _TOLD, (email or "").lower()) for r in rows if not r.get(EDIT)}
 
 
