@@ -10103,6 +10103,9 @@ async def api_account_landings(request: Request) -> JSONResponse:
         result = await asyncio.to_thread(store.set_percent, key, form.get("id"), form.get("percent"))
     else:
         result = {"ok": True, "landings": await asyncio.to_thread(store.get_landings, key)}
+        # ACL-3147: this person's last used asset of the account, for the Keitaro step's Asset field
+        if last := await asyncio.to_thread(_keitaro_links.last_asset, account):
+            result["last_asset"] = last
     if snapshot is not None:
         _, refused = await _landing_access(account, revision, snapshot)
         if refused is not None:
