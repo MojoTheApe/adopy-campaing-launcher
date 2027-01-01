@@ -5993,8 +5993,11 @@ def _local_add_apply_hub(results: list[dict], answer: dict) -> None:
         res = answer["results"].get(_name_key(r["account_name"])) or {}
         if res.get("status") == "taken":
             by_name = str(res.get("by_name") or "").strip()
+            similar = str(res.get("similar_to") or "")
             r.update(state="taken", by_name=by_name or None, row=None,
-                     error=f"{by_name or 'Another person'} has a different account with this name or profile."
+                     error=f"An account named {similar} already exists. A new name cannot differ from it only by spaces "
+                           "or letter case." if similar
+                     else f"{by_name or 'Another person'} has a different account with this name or profile."
                      if _web_child.is_web_child()
                      else f"Already at {by_name or 'another buyer'}")
         elif res.get("status") in ("added", "already_mine"):
@@ -7759,6 +7762,9 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
         answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit))
         if answer["status"] == "ok":
             res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
+            if res.get("similar_to"):       # ACL-3720
+                return {"hub": "refused", "hub_message": f"The hub refused it: "
+                        f"{_uacc.similar_refusal(res['similar_to'])}. It is on this computer only."}
             if res.get("status") == "taken":
                 return {"hub": "taken", "hub_message": f"Already at {res.get('by_name') or 'another buyer'} in the hub: "
                         "it was added to this computer only."}

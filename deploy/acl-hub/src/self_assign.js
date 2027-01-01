@@ -7,7 +7,7 @@ import { json } from "./respond.js";
 import { userFromRequest, validRows } from "./users.js";
 import { logRemove, logSelfAdd } from "./assignment_log.js";
 import { bindingKeys, linked, sameAccount } from "./operational_scope.js";
-import { KLD_MARK_OF_ASSIGNED, assignmentNameKey, kldAliasGroups, selfAddFree } from "./account_names.js";
+import { KLD_MARK_OF_ASSIGNED, assignmentNameKey, kldAliasGroups, selfAddFree, similarName } from "./account_names.js";
 
 export const SELF_ADD_MAX_ROWS = 500;
 
@@ -97,6 +97,7 @@ async function holdersOf(env, email, names) {
     + "LEFT JOIN users u ON u.email = a.user_email WHERE a.removed_at IS NULL ORDER BY a.assigned_at").all();
   const out = new Map();
   out.own = new Set();
+  out.rows = results;
   for (const r of results) {
     const k = assignmentNameKey(r.account_name);
     if (!wanted.has(k)) continue;
@@ -168,6 +169,20 @@ export async function handleSelfAdd(request, env) {
     }
     firstByAccount.set(identity, results.length);
     const holder = holders.get(identity);
+    // ACL-3720: a new name that differs from an existing one only by spaces is refused; the person's own stored row
+    // (a removed account added again) is not new.
+    // Web giving one more person somebody's account (`isShared`) is not a new account: only their own names count then.
+    const shared = share && !holders.own.has(identity) && shareOf.get(r).isShared;
+    const known = [...holders.rows.filter((x) => !shared || x.user_email === user.email),
+      ...toWrite.map((w) => ({ account_name: w.row.account_name, user_email: user.email }))];
+    const twin = similarName(r.account_name, known.map((x) => x.account_name));
+    if (twin !== null && !(await env.DB.prepare(
+      "SELECT 1 AS x FROM account_assignments WHERE user_email = ? AND account_name = ? LIMIT 1")
+      .bind(user.email, r.account_name).first())) {
+      const at = known.find((x) => x.account_name === twin);
+      results.push({ account_name: r.account_name, status: "taken", by_name: at.name || null, similar_to: twin });
+      continue;
+    }
     if (share && !holders.own.has(identity)) {
       // A different account behind the same name, profile or ad account would break both: that stays refused.
       const { row, isShared, shared, conflict } = shareOf.get(r);
