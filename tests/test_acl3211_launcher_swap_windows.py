@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tests.acl3211_launcher_harness import base_env
+from tests.acl3211_launcher_swap import pre_safe_release_tag
 from tests.acl3211_launcher_swap import (
     PORT_BUSY, RUNNER, UPDATED, crlf, current, make_update, normalized, pre_helper_release_tag, release_tag, released,
     released_launcher,
@@ -51,12 +52,6 @@ def _exe(scripts, folder: Path, name: str, module: str) -> Path:
     exe = [m for m in made if m.endswith(name + ".exe")]
     assert exe, made
     return Path(exe[0])
-
-
-@pytest.fixture(scope="module")
-def newest():
-    """Последний выпуск — то, что сейчас запущено у машин."""
-    return release_tag()
 
 
 @pytest.fixture(scope="module", params=("newest", "pre-helper"))
@@ -121,13 +116,14 @@ def test_the_released_bat_launcher_updates_to_this_branch_and_goes_on(swap_base,
     assert swap == control, "after the update the launcher must reach the same end as the control run"
 
 
-def test_a_launcher_shifted_by_a_few_bytes_breaks_the_same_run(newest, fakes, tmp_path):
+def test_a_launcher_shifted_by_a_few_bytes_breaks_the_same_run(fakes, tmp_path):
     """Контроль самой симуляции: сдвиг байтов (как в первой версии PR, −11 Б) ломает прогон."""
-    old = released("start_dashboard.bat", newest)
-    shifted = crlf(current("start_dashboard.bat").replace(b"title Adopy Campaign Manager", b"title ACL", 1))
-    assert len(shifted) != len(current("start_dashboard.bat"))
-    broken = _simulate(tmp_path / "shifted", fakes, old, shifted, newest)
-    control = _simulate(tmp_path / "control", fakes, old, old, newest)
+    tag = pre_safe_release_tag("start_dashboard.bat")
+    old = released("start_dashboard.bat", tag)
+    shifted = old.replace(b"title Adopy Campaign Manager", b"title ACL", 1)
+    assert len(shifted) != len(old)
+    broken = _simulate(tmp_path / "shifted", fakes, old, shifted, tag)
+    control = _simulate(tmp_path / "control", fakes, old, old, tag)
 
     assert broken != control
     assert UPDATED not in broken["stdout"], broken

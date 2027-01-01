@@ -43,6 +43,23 @@ def _no_release(message: str) -> None:
     pytest.skip(message)
 
 
+# A launcher with its mark cannot be shifted by its own update (ACL-3262): the .bat
+# runs from a copy, the .sh is one brace group.
+SAFE_MARKS = {"start_dashboard.bat": b"\n:from_copy", "start_dashboard.sh": b"\n{\n"}
+
+
+def is_safe(name: str, data: bytes) -> bool:
+    return SAFE_MARKS[name] in data
+
+
+def pre_safe_release_tag(name: str) -> str:
+    """The newest release whose launcher still reads itself at byte offsets."""
+    for tag in _release_tags():
+        if not is_safe(name, released(name, tag)):
+            return tag
+    _no_release(f"no {TAG_PATTERN} tag with a pre-ACL-3262 {name} is reachable from HEAD")
+
+
 def release_tag() -> str:
     """Последний тег выпуска, входящий в историю этой ветки.
 
