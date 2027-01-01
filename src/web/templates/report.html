@@ -27683,9 +27683,11 @@ function _doCbPublish(form) {
       var live = e.camps.filter(function (c) { return c._willCreate; });
       return live.some(function (c) {
         if (c.twin && !c.rep) return true;
-        var tail = ' copy ' + ((c.slot.querySelector('.cb-twin-n') || {}).value || '');
+        var get = function (sel) { return (c.slot.querySelector(sel) || {}).value || ''; };
+        var tail = ' copy ' + get('.cb-twin-n'), was = get('.cb-twin-was');
         if (c.name.slice(-tail.length) !== tail) return false;
-        var base = c.name.slice(0, -tail.length);
+        /* двойник копии ⧉: прежнее имя было «X copy k», номер k запомнен в `.cb-twin-was` */
+        var base = c.name.slice(0, -tail.length) + (was ? ' copy ' + was : '');
         return live.some(function (o) { return o !== c && o.name === base; });
       });
     });

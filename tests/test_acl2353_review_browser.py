@@ -826,6 +826,22 @@ def test_the_verdict_does_not_promise_no_duplicates_for_twin_cards(browser):
         ctx.close()
 
 
+def test_two_cards_of_one_copy_name_are_twins_for_the_verdict(browser):
+    # ACL-3670: both cards are «Twin copy 1» (the copy button), with no «Twin» beside them.
+    p, fake, errors, ctx = _open(browser)
+    try:
+        _ready(p, count=2)
+        p.evaluate("""() => document.querySelectorAll('form.open-account-form .cb-slot').forEach(s => {
+          cbCommitCampaignName(s, 'Twin'); s.querySelector('.cb-copy-n').value = '1'; cbUpdateName(s); })""")
+        _publish(p)
+        _settle(p)
+        said = p.locator("#safe-confirm-modal .rv-dup").inner_text()
+        assert "Two cards had the same name" in said, said
+        assert not _real(errors), errors
+    finally:
+        ctx.close()
+
+
 def test_a_blocked_twin_blocks_only_its_own_campaign(browser):
     fake = Fake()
     p, fake, errors, ctx = _open(browser, fake=fake)
