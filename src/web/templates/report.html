@@ -17959,7 +17959,7 @@ async function amapUnlink(account, kind, value, anchor, onOk, shown) {
   /* ACL-142: «×» убирает аккаунт из ОДНОЙ страны, а выглядит как «удалить».
      Спрашиваем и говорим, что останется; удаление из ACL — отдельная кнопка. */
   if (!await aclConfirm('Take ' + account + ' out of ' + (shown || value) + '?' + String.fromCharCode(10, 10)
-    + 'The ' + kind + ' stays. The account stays in ACL with its Multilogin profile, proxy, '
+    + 'The ' + kind + ' stays. The account stays in ACM with its Multilogin profile, proxy, '
     + 'history and campaigns, and moves to Available accounts.', { okLabel: 'Take out', danger: true })) return;
   if (anchor) anchor.disabled = true;
   aclInlineError(anchor, '');
@@ -17977,10 +17977,10 @@ function aclRefusal(data, fallback) {
 }
 
 /* ACL-3601: что сказать, когда хаб не ответил: убрано здесь, уйдёт на хаб позже. */
-function aclRemovalWaits(names) {
+function aclRemovalWaits(names, app) {
   return 'Removed here. The ACL Hub did not answer, so it does not have '
     + (names.length === 1 ? 'this removal' : 'these ' + names.length + ' removals')
-    + ' yet. ACL sends it again on the next sync.';
+    + ' yet. ' + (app || 'ACL') + ' sends it again on the next sync.';
 }
 
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL. */
@@ -18002,7 +18002,7 @@ async function amapRemoveFromAcl(account, anchor, feed) {
     });
     var d = null; try { d = await r.json(); } catch (e) {}
     if (!d || !d.ok) { aclInlineError(anchor, aclRefusal(d, 'Could not remove the account')); return; }
-    if (d.waiting && d.waiting.length) await aclAlert(aclRemovalWaits(d.waiting));
+    if (d.waiting && d.waiting.length) await aclAlert(aclRemovalWaits(d.waiting, app));
     location.reload();
   } catch (e) { aclInlineError(anchor, String(e && e.message || e)); }
   finally {
