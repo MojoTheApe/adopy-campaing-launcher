@@ -10,6 +10,16 @@
   var RETURN_CONFIRM = 'Close the profile in your Multilogin first, otherwise the server cannot open it.';
   var states = {};
   var pending = null;
+  /* ACL-3711: ответы приходят не по порядку. Для каждого аккаунта помнится номер запроса (или своего Take/Return),
+     чьё состояние показано: ответ на более ранний запрос, в том числе неудачный, его не заменяет. */
+  var sent = 0;
+  var shown = {};
+
+  function put(account, st, order) {
+    if (order < (shown[account] || 0)) return;
+    shown[account] = order;
+    states[account] = st;
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
@@ -133,16 +143,17 @@
     slots().forEach(function (el) { var a = el.getAttribute('data-bh-account'); if (a) names[a] = true; });
     var list = Object.keys(names);
     if (!list.length) return Promise.resolve(states);
+    var order = ++sent;
     return fetch(URL + '?accounts=' + encodeURIComponent(list.join(',')), { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : { accounts: {} }; })
       .then(function (data) {
         var got = (data && data.accounts) || {};
-        list.forEach(function (a) { states[a] = got[a] || {known:false}; });
+        list.forEach(function (a) { put(a, got[a] || {known:false}, order); });
         paint();
         return states;
       })
       .catch(function () {
-        list.forEach(function (a) { states[a] = {known:false}; });
+        list.forEach(function (a) { put(a, {known:false}, order); });
         paint();
         return states;
       });
@@ -221,10 +232,10 @@
         if (data && data.ok) {
           if (kind === 'take') {
             el.setAttribute('data-bh-open', '1');
-            states[account] = Object.assign({ known: true, mine: true }, data.hold || {}, { profile: data.profile || {} });
+            put(account, Object.assign({ known: true, mine: true }, data.hold || {}, { profile: data.profile || {} }), ++sent);
           } else {
             el.removeAttribute('data-bh-open');
-            states[account] = { account: account, known: true, held: false };
+            put(account, { account: account, known: true, held: false }, ++sent);
           }
           paint();
           return data;
