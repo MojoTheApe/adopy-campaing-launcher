@@ -141,20 +141,39 @@ def _start_building(p, account):
                account)
 
 
+# quick: the answer comes before the 400 ms autosave; otherwise after it, and later redraws follow.
+@pytest.mark.parametrize("quick", [False, True])
 @pytest.mark.parametrize("late", [False, True])
-def test_a_removal_that_lands_over_a_new_draft_says_the_draft_is_kept(make, late):
-    # ACL-3670: a campaign added while the removal is pending goes away with the row.
+def test_a_removal_that_lands_over_a_new_draft_keeps_it_and_says_so(make, late, quick):
+    # ACL-3670: a campaign added while the removal is pending goes away with the row, never from storage.
     site, p = _pending_hide(make)
     if late:
         _past_the_limit(p)
-    p.evaluate("""(a) => cbAddSlot(Array.from(document.querySelectorAll('form.open-account-form'))
-        .find(x => x.querySelector('[name="account_label"]').value === a))""", A2)
+    p.evaluate("""(a) => { const f = Array.from(document.querySelectorAll('form.open-account-form'))
+          .find(x => x.querySelector('[name="account_label"]').value === a);
+        cbAddSlot(f); const s = f.querySelector('.cb-slot:last-child');
+        s.querySelector('[name$="_asset"]').value = 'NewDraft'; cbUpdateName(s);
+        f.dispatchEvent(new Event('input', {bubbles: true})); }""", A2)
+    if not quick:
+        p.clock.run_for(5000)
 
     site.release_held()
 
+    _until(lambda: A2 not in _rows(p), p, what="the row goes")
+    p.clock.run_for(8000)          # autosave and repaints
+    p.wait_for_timeout(300)
     msg = p.locator("#cbd-foot .cbd-remove-msg")
-    _until(lambda: "The new draft is kept" in msg.inner_text(), p, what="the draft is named")
-    assert A2 in msg.inner_text() and A2 not in _rows(p)
+    assert "The new draft is kept" in msg.inner_text() and A2 in msg.inner_text()
+    bh.unhide(None, "Mexico", [A2])
+    site.hide_mode = "ok"
+    p = site.reload()
+    p.evaluate("aclBuilderLazy.ensure('mexico')")
+    p.clock.run_for(3000)
+    _until(lambda: A2 in _rows(p), p, what="the account is back")
+    typed = """(a) => { const f = Array.from(document.querySelectorAll('form.open-account-form'))
+        .find(x => x.querySelector('[name="account_label"]').value === a);
+      return Array.from(f.querySelectorAll('.cb-slot [name$="_asset"]')).map(i => i.value); }"""
+    _until(lambda: "NewDraft" in p.evaluate(typed, A2), p, what="the draft is back")
 
 
 def test_an_undo_before_the_answer_says_it_is_not_final(make):
