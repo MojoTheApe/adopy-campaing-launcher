@@ -9,10 +9,13 @@
 * Вызывающий называет только `assignment_ref`: ни владельца, ни почты, ни пути.
 * Свои строки — всем; чужие — только `team_lead` (в его области у Hub лишь свои люди).
 * Ключи, почты, заметки и пути в журнал не пишутся.
+* ACL-3656: кто менял кампании кабинета — из журналов команд в папках людей. Автор — тот, кто вошёл: веб-команда
+  пишет его почту в `actor`, и она обязана совпасть с папкой. Наружу уходит имя и отпечаток, не почта.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import http.client
 import json
 import logging
@@ -26,15 +29,18 @@ from fastapi.responses import JSONResponse
 
 from src.analysis_agent import campaign_inventory as inventory
 from src.web import account_notes
-from src.web.operational_auth import note_identity, same_label, saved_binding
+from src.web.buyer_holds import display_name
+from src.web.operational_auth import _canonical, _named, note_identity, same_label, saved_binding
 from src.web.team_accounts import KEY_HEADER
-from src.web_gateway.children import multi_node, user_dir
+from src.web_gateway.children import holder_of, multi_node, user_dir
 from src.web_gateway.config import GatewayConfig
 
 log = logging.getLogger(__name__)
 
 INVENTORY_FILE = "campaign_inventory.json"
 NOTES_FILE = "account_notes.json"
+HISTORY_FILE = "campaign_command_history.jsonl"
+CHANGES_MAX = 200
 HUB_TIMEOUT_S = 10.0
 NOTE_WAIT_S = 5.0         # вместе с Hub меньше, чем ждёт ребёнок: отказ не должен означать запись позже
 ROLES = frozenset({"admin", "team_lead", "buyer"})
@@ -248,17 +254,84 @@ def save_note(cfg: GatewayConfig, allowed: list, body: dict) -> dict:
     return saved
 
 
+def _journal(path, act: str) -> list[dict]:
+    """Последнее состояние каждой команды кабинета из журнала. Только чтение: `OperationStore` при загрузке пишет."""
+    try:
+        lines = path.read_bytes().split(b"\n")
+    except OSError:
+        return []
+    ops: dict[str, dict] = {}
+    for line in lines:
+        if act.encode() not in line:
+            continue
+        try:
+            op = json.loads(line.decode("utf-8"))
+        except ValueError:
+            continue
+        if isinstance(op, dict) and op.get("op_id") and _canonical(op.get("act")) == act and op.get("state") != "Preview":
+            ops[str(op["op_id"])] = op
+    return list(ops.values())
+
+
+def _names(ask: Callable[[str], "tuple[int, Any]"]) -> dict:
+    """`match` человека -> его имя в Hub. Hub не ответил — пусто."""
+    try:
+        status, data = ask("/v1/company-teams")
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        log.warning("Team data: the names were not read (%s)", type(exc).__name__)
+        return {}
+    rows = data.get("buyers") if status == 200 and isinstance(data, dict) else None
+    return {row.get("match"): _text(row.get("name")) for row in rows or [] if isinstance(row, dict)}
+
+
+def _match(email: str) -> str:
+    """Как Hub называет человека без почты (ACL-3556). Не из `company_teams`: тот тянет в шлюз статистику."""
+    return hashlib.sha256(f"acl-company-teams:{email}".encode("utf-8")).hexdigest()
+
+
+def changes(cfg: GatewayConfig, allowed: list, body: dict, ask: Callable) -> dict:
+    """ACL-3656: команды всех людей над одним кабинетом, который человеку виден: по `assignment_ref` или по имени
+    своего аккаунта."""
+    if body.get("assignment_ref"):
+        rows = [_row(allowed, body.get("assignment_ref"))[0]]
+    else:
+        rows = _named([row for row, own in allowed if own], _text(body.get("account")))
+    acts = {_canonical(row.get("ad_account_id")) or _canonical(row.get("canonical_id")) for row in rows} - {""}
+    if len(acts) != 1:                          # неясно, какой это кабинет: имён нет
+        return {"ok": True, "changes": []}
+    act = acts.pop()
+    folders = [p for p in cfg.users_dir.iterdir() if p.is_dir()] if cfg.users_dir.is_dir() else []
+    found = [(folder.name, op) for folder in folders for op in _journal(folder / HISTORY_FILE, act)]
+    found.sort(key=lambda pair: str(pair[1].get("created_at") or ""), reverse=True)
+    viewer = {holder_of(row["user_email"]) for row, own in allowed if own}
+    names: dict | None = None
+    out = []
+    for holder, op in found[:CHANGES_MAX]:
+        author, name = _text(op.get("actor")).lower(), ""
+        if holder not in viewer and "@" in author and holder_of(author) == holder:
+            names = _names(ask) if names is None else names
+            # админа в списке людей Hub нет: тогда часть его почты до «@», как у занятых профилей (ACL-3173)
+            name = names.get(_match(author)) or ""
+            if not name or "@" in name:
+                name = display_name(author)
+        saved = [str(i.get("id")) for i in op.get("affected") or [] if isinstance(i, dict) and i.get("result") == "saved"]
+        out.append({**{k: op.get(k) for k in ("op_id", "state", "command", "value", "currency", "created_at",
+                                              "summary", "message")}, "saved": saved, "by": holder, "name": name})
+    return {"ok": True, "changes": out}
+
+
 def register(app: FastAPI, cfg: GatewayConfig, *, hub_url: str | None = None, get: Get = _urllib_get) -> None:
     """Маршруты на входе координатора мест: токен и отказ внешним запросам проверяет он сам."""
     hub = str(hub_url if hub_url is not None else cfg.hub_url)
 
-    def route(path: str, handler: Callable[[GatewayConfig, list, dict], dict]) -> None:
+    def route(path: str, handler: Callable[..., dict], *, asks_hub: bool = False) -> None:
         def answer(key: str, body: dict) -> JSONResponse:
             try:
                 allowed = _allowed(hub, key, get)
                 if multi_node(cfg):         # папка человека может лежать на другом сервере: заметка раздвоилась бы
                     raise Refused(409, SEVERAL_SERVERS)
-                data = handler(cfg, allowed, body)
+                more = [lambda what: get(f"{hub.rstrip('/')}{what}", key)] if asks_hub else []
+                data = handler(cfg, allowed, body, *more)
             except Refused as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
             except Exception as exc:  # noqa: BLE001 - трассировка назвала бы пути и данные
@@ -279,3 +352,4 @@ def register(app: FastAPI, cfg: GatewayConfig, *, hub_url: str | None = None, ge
     route("/team/accounts", accounts)
     route("/team/inventory", one_inventory)
     route("/team/note", save_note)
+    route("/team/changes", changes, asks_hub=True)

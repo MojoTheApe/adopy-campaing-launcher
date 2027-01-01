@@ -223,6 +223,9 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
         # The most spend first, what has no name last.
         return sorted(out, key=lambda i: (i["name"] is None, -(i["spend"] or 0), str(i["name"]).casefold(), i["key"]))
 
+    campaigns, adsets_shown, ads = finish(tree.campaigns), finish(tree.adsets), finish(tree.ads)
+    if mine or team is not None:
+        _mark_changes(campaigns, adsets_shown, ads, {"account": account} if mine else {"assignment_ref": ref})
     read_at = [t for t in (getattr(s, "finished_at_utc", "") or getattr(s, "finished_at", "") for s in saved) if t]
     return {"period": {"from": date_from, "to": date_to}, "account": account, "buyer": buyer, "mine": mine,
             "team": team is not None, "team_error": team_error,
@@ -231,7 +234,30 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
             "stats_time": None if df is None else built if built == cache.cache_built_at() else "changed", "currency": currency, "totals": _numbers(rows, available),
             "names": state, "saved_at": min(read_at, default=None),
             "saved_partial": any(getattr(s, "state", "") == "partial" for s in saved),
-            "campaigns": finish(tree.campaigns), "adsets": finish(tree.adsets), "ads": finish(tree.ads)}
+            "campaigns": campaigns, "adsets": adsets_shown, "ads": ads}
+
+
+def _mark_changes(campaigns: list[dict], adsets: list[dict], ads: list[dict], which: dict) -> None:
+    """ACL-3656: ``changed`` = {by, at} on a row whose last change, here or below it, was made by another person."""
+    from src.web import team_accounts, web_child
+
+    if not any(item["id"] for item in (*campaigns, *adsets, *ads)):
+        return
+    last: dict[str, dict] = {}
+    for change in sorted(team_accounts.changes(**which), key=lambda c: str(c.get("created_at") or "")):
+        last.update(dict.fromkeys(change.get("saved") or [], change))
+    if not last:
+        return
+    me = web_child.user_namespace()
+    below: dict[str, list[dict]] = {}           # key of a row -> the last changes under it
+    for item in (*ads, *adsets, *campaigns):    # children first
+        found = below.get(item["key"], []) + ([last[str(item["id"])]] if str(item["id"]) in last else [])
+        if not found:
+            continue
+        latest = max(found, key=lambda c: str(c.get("created_at") or ""))
+        below.setdefault(item["parent"], []).append(latest)
+        if latest.get("by") != me and latest.get("name"):
+            item["changed"] = {"by": latest["name"], "at": latest.get("created_at")}
 
 
 def _team_list(ref: str, account: str) -> tuple[Any, str]:

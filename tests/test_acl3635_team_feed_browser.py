@@ -195,9 +195,33 @@ def test_a_team_account_has_the_history_only(feed):
     acts(page, TEAM, "Peru")
     box = opened(page, TEAM, "Peru")
     box.get_by_role("button", name="History", exact=True).click()
-    expect(dialog(page)).to_contain_text("Changes you made")
+    expect(dialog(page)).to_contain_text("History of changes")
     expect(dialog(page).locator("li")).to_have_count(1)
     expect(dialog(page).locator(".hc")).to_have_count(0)
+    assert not page.errors, page.errors
+
+
+def test_the_row_and_the_history_name_another_person(feed):
+    """ACL-3656: the name stands in the row and in the history, and leaves the row after the viewer's own change."""
+    def adjust(s):
+        s.data["campaigns"][0]["changed"] = {"by": "Nora Vale", "at": "2026-03-04T12:00:00Z"}
+        s.history = [{"created_at": "2026-03-04T12:00:00Z", "summary": "1 to change (status)", "state": "Succeeded",
+                      "by": "Nora Vale"},
+                     {"created_at": "2026-03-03T12:00:00Z", "summary": "older", "state": "Succeeded", "actor": "Some label"}]
+    page = feed(adjust=adjust)
+    acts(page, TEAM, "Peru")
+    box = opened(page, TEAM, "Peru")
+    first = row(box, page.served.data["campaigns"][0]["key"])
+    expect(first).to_contain_text("Changed by Nora Vale, 4 Mar")
+    expect(box.get_by_text("Changed by")).to_have_count(1)
+    box.get_by_role("button", name="History", exact=True).click()
+    expect(dialog(page).locator("li").first).to_contain_text("by Nora Vale")
+    expect(dialog(page).locator("li").nth(1)).not_to_contain_text("Some label")
+    dialog(page).get_by_role("button", name="Close").click()
+    switch(box, "c:100001").click()
+    dialog(page).get_by_role("button", name="Confirm").click()
+    expect(switch(box, "c:100001")).to_have_attribute("aria-checked", "false")
+    expect(box.get_by_text("Changed by")).to_have_count(0)
     assert not page.errors, page.errors
 
 

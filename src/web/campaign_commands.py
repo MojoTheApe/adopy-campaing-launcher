@@ -199,18 +199,28 @@ def get_status(op_id: str) -> tuple[dict, int]:
     return op, 200
 
 
-def account_history(account: str, limit: int = 20) -> tuple[dict, int]:
+def account_history(account: str, limit: int = 20, assignment_ref: str = "") -> tuple[dict, int]:
     """Журнал команд одного аккаунта («What was changed here» под его строкой).
 
     Только чтение локального журнала, Meta не трогается и бэкенд не важен: журнал показывают и там, где команды выключены. Превью в журнал не
     попадает (`history()` их отсекает): нажатие без подтверждения ничего не меняло.
+
+    ACL-3656: с ``assignment_ref`` (веб) — ещё команды других людей в этом кабинете, с их именем в ``by``.
     """
     account = str(account or "").strip()
     if not account:
         return {"ok": False, "error": "account is required"}, 400
     ops = [o for o in _cmd.get_store().history(limit=500) if o.get("account") == account]
     keep = ("op_id", "state", "command", "value", "currency", "actor", "created_at", "summary", "message")
-    return {"ok": True, "entries": [{k: o.get(k) for k in keep} for o in ops[:max(1, min(200, limit))]]}, 200
+    entries = [{k: o.get(k) for k in keep} for o in ops]
+    if assignment_ref:
+        from src.web import team_accounts, web_child
+
+        me = web_child.user_namespace()
+        entries += [{**{k: c.get(k) for k in keep if k != "actor"}, "by": c.get("name") or ""}
+                    for c in team_accounts.changes(assignment_ref=assignment_ref) if c.get("by") != me]
+        entries.sort(key=lambda e: str(e.get("created_at") or ""), reverse=True)
+    return {"ok": True, "entries": entries[:max(1, min(200, limit))]}, 200
 
 
 def _sessions():
