@@ -2395,6 +2395,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .amap-note-pop textarea { width: 100%; min-height: 6rem; resize: both; max-width: 100%; box-sizing: border-box; font: inherit; }
     .amap-note-pop .amap-note-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 0.3rem; font-size: var(--adopy-text-sm); }
     .amap-note-pop .amap-note-del, .amap-note-toast button { background: none; border: 0; padding: 0; font: inherit; color: var(--muted); text-decoration: underline; cursor: pointer; }
+    .amap-note-pop .amap-note-del:disabled { opacity: 0.5; cursor: default; }
     .amap-note-pop .amap-note-state { color: var(--muted); }
     .amap-note-pop .amap-note-state.bad { color: var(--danger); }
     .amap-note-toast { position: fixed; left: 1rem; bottom: 1rem; z-index: 1000; font-size: var(--adopy-text-table); background: var(--bg-elev); border: 1px solid var(--field-border); border-radius: var(--radius-sm); padding: 0.35rem 0.6rem; box-shadow: var(--adopy-shadow-popover); }
@@ -18108,7 +18109,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   function why(e) { return e && e.status ? e.message : 'Could not reach the dashboard.'; }
   window.aclAccountNotes = { failed: function (key, kind) { return failed[(kind || 'account') + '|' + key]; } };
   var pop = null, toast = null, cur = null, saving = 0, hideTimer = null, toastTimer = null;
-  // cur: {kind, label, original, cell}; undo: то, что вернёт Undo (одна запись за раз)
+  // cur: {kind, label, original, cell, conflict, busy, sent, again}; undo: то, что вернёт Undo (одна запись за раз)
   var undo = null;
 
   function hideToast() { clearTimeout(toastTimer); undo = null; if (toast) toast.hidden = true; }
@@ -18148,9 +18149,11 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     return send('/api/account-notes', body);
   }
   function send(url, body) {
+    var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 30000);      // no answer: not saved, the text stays
     return fetch(url, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: stop.signal
     }).then(function (r) { return r.json().then(function (j) { if (j && typeof j.note === 'string') j.text = j.note; return { ok: r.ok && j.ok, j: j, status: r.status }; }); })
+      .finally(function () { clearTimeout(timer); })
       .then(function (res) { if (!res.ok) { var e = new Error((res.j && res.j.error) || 'failed'); e.status = res.status; if (res.j) e.current = res.j.text; throw e; } if (res.j && res.j.warning) notifyAside(res.j.warning); return res.j; });
   }
 
@@ -18173,17 +18176,37 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   // текущую заметку. Дальше решает человек: Enter пишет своё, Esc оставляет чужое, щелчок мимо не пишет ничего.
   // `text` — то, что писали; null — удаляли.
   function notSaved(c, err, text) {
+    var seen = c.original;                           // the note the typed text answers
     function keep(reason) {
-      if (text !== null) failed[c.kind + '|' + c.key] = { text: text, error: reason };
+      if (text !== null) failed[c.kind + '|' + c.key] = { text: text, error: reason, was: seen };
       told(c.kind, c.key, text, reason);
     }
-    if (!err || err.status !== 409 || typeof err.current !== 'string') { keep(why(err)); if (cur === c) state('Save failed', true); return; }
+    if (!err || err.status !== 409 || typeof err.current !== 'string') {
+      keep(why(err));
+      if (cur === c && c.conflict) conflict('Save failed.'); else if (cur === c) state('Save failed', true);
+      return;
+    }
     var now = err.current;
+    if (now.trim() === (text || '').trim()) { saved(c, c.key, now); return; }     // it was saved, only the answer was lost
     paint(c.kind, c.key, now);
     c.original = now;
     if (cur !== c) { if (text !== null) keep('This note was changed meanwhile.'); return; }
     c.conflict = true;
     conflict('This note was changed.');
+  }
+  // `sent` — что было в поле, когда ушёл запрос. Пока он в пути, Delete выключена.
+  function sending(c, field) { saving += 1; c.busy = true; c.sent = field; c.again = false; paintDelete(); }
+  function settled(c) { saving -= 1; c.busy = false; paintDelete(); }
+  function paintDelete() { pop.querySelector('.amap-note-del').disabled = !!(cur && cur.busy); }
+  // Записано. Дописанное, пока ответ был в пути, не теряется: окно остаётся, а если его уже закрывали — уходит следом.
+  function saved(c, key, now) {
+    hideToast(); // заметка записана заново: старый Undo затёр бы её
+    paint(c.kind, key, now);
+    c.original = now; c.conflict = false;
+    if (cur !== c) return;
+    if (pop.querySelector('textarea').value !== c.sent) { if (c.again) close(); else state('Saved', false); return; }
+    cur = null; state('Saved', false);
+    hideTimer = setTimeout(function () { if (!cur) pop.hidden = true; }, 500);
   }
   function conflict(first) {
     var now = cur.original;
@@ -18200,10 +18223,12 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     hideToast(); // открыли редактор — Undo больше не про эту заметку
     var text = el.getAttribute('data-note') || '';
     cur = { kind: el.getAttribute('data-note-kind'), label: el.getAttribute('data-account') || '', key: el.getAttribute('data-key') || el.getAttribute('data-account') || '', original: text, cell: el };
+    paintDelete();
     var ta = pop.querySelector('textarea');
     ta.setAttribute('aria-label', 'Note for ' + cur.label);
     var lost = failed[cur.kind + '|' + cur.key];     // not saved last time: the typed text is still here
     ta.value = lost ? lost.text : text; state(lost ? 'Save failed' : '', !!lost);
+    if (lost && lost.was !== text) { cur.conflict = true; conflict('This note was changed.'); }     // while the window was closed
     pop.hidden = false;
     var r = el.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
     // Не закрываем строку, которую правят: ниже ячейки, а если не влезает — выше.
@@ -18219,24 +18244,18 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   function close() {
     if (!cur || !pop) return Promise.resolve();
     var c = cur, text = pop.querySelector('textarea').value;
-    if (text === c.original) {
-      cur = null; pop.hidden = true;
-      if (failed[c.kind + '|' + c.key]) { delete failed[c.kind + '|' + c.key]; told(c.kind, c.key, c.original); }
-      return Promise.resolve();
-    }
+    if (c.busy) { c.again = true; return Promise.resolve(); }      // the answer decides, see saved()
+    if (text === c.original) { letGo(c); return Promise.resolve(); }
     state('Saving', false);
-    saving += 1;
+    sending(c, text);
     return post(c.kind, c.label, text, false, c.original, c.key).then(function (j) {
-      hideToast(); // заметка записана заново: старый Undo затёр бы её
-      paint(c.kind, j.key || c.key, j.text || '');
-      if (cur === c) {
-        cur = null; state('Saved', false);
-        hideTimer = setTimeout(function () { if (!cur) pop.hidden = true; }, 500);
-      }
-    }).catch(function (err) {
+      settled(c);
+      saved(c, j.key || c.key, j.text || '');
+    }, function (err) {
+      settled(c);
       // Не закрываем: текст остаётся в поле, иначе заметка потерялась бы молча.
       notSaved(c, err, text);
-    }).then(function () { saving -= 1; });
+    });
   }
 
   function showToast(c, previous) {
@@ -18262,15 +18281,14 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   }
 
   function del() {
-    if (!cur) return;
-    var c = cur, previous = c.original || pop.querySelector('textarea').value;
-    saving += 1;
+    if (!cur || cur.busy) return;
+    var c = cur, field = pop.querySelector('textarea').value, previous = c.original || field;
+    sending(c, field);
     post(c.kind, c.label, '', false, c.original, c.key).then(function (j) {
-      paint(c.kind, j.key || c.key, '');
-      if (cur === c) { cur = null; pop.hidden = true; }
+      settled(c);
+      saved(c, j.key || c.key, '');
       if (previous.trim()) showToast(c, previous);
-    }).catch(function (err) { notSaved(c, err, null); })
-      .then(function () { saving -= 1; });
+    }, function (err) { settled(c); notSaved(c, err, null); });
   }
 
   document.addEventListener('click', function (e) {
@@ -18279,6 +18297,10 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     e.preventDefault(); e.stopPropagation(); // заметка стоит внутри <summary>: строка не раскрывается
     open(el);
   }, true);
+  function letGo(c) {
+    cur = null; pop.hidden = true;
+    if (failed[c.kind + '|' + c.key]) { delete failed[c.kind + '|' + c.key]; told(c.kind, c.key, c.original); }
+  }
   // Из клавиатуры фокус возвращается на поле, с которого редактор открыли.
   function closeBack() {
     var el = cur.cell;
@@ -18286,13 +18308,13 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     if (el.isConnected) el.focus({ preventScroll: true });
   }
   document.addEventListener('keydown', function (e) {
-    if (cur && cur.conflict && e.key === 'Escape') { e.preventDefault(); if (!saving) { var at = cur.cell; cur = null; pop.hidden = true; if (at.isConnected) at.focus({ preventScroll: true }); } return; }
+    if (cur && cur.conflict && e.key === 'Escape') { e.preventDefault(); if (!cur.busy) { var at = cur.cell; letGo(cur); if (at.isConnected) at.focus({ preventScroll: true }); } return; }
     if (cur && e.key === 'Escape') { e.preventDefault(); closeBack(); return; }
     // ACL-1721: Enter сохраняет и закрывает, Shift+Enter — перенос строки (Ctrl/Cmd+Enter по-прежнему сохраняют).
     if (cur && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeBack(); return; }
     // Простой Enter — только из textarea редактора: на кнопке Delete и других контролах он работает как обычно.
     if (cur && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && pop && e.target === pop.querySelector('textarea')) {
-      e.preventDefault(); if (!saving) closeBack(); return;
+      e.preventDefault(); closeBack(); return;
     }
     var el = e.target.closest && e.target.closest(SEL);
     if (el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(el); }
