@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests.acl3211_launcher_harness import base_env
+from tests.acl3211_launcher_swap import is_safe
 from tests.acl3211_launcher_swap import (
     HELPER, PORT_BUSY, RUNNER, UPDATED, continuation_points, current, make_update, normalized, pick_pre_helper,
     pre_helper_release_tag, release_tag, released, released_launcher,
@@ -55,6 +56,9 @@ def swap_base(request):
 def test_continuation_points_stay_on_the_released_bytes(newest, name):
     tag = newest
     old, new = released(name, tag), current(name)
+    if is_safe(name, old):  # ACL-3262: that release no longer depends on byte offsets
+        assert is_safe(name, new), f"{name}: the protection against its own update was removed"
+        return
     old_points, new_points = continuation_points(name, old), continuation_points(name, new)
 
     assert new_points == old_points, (
