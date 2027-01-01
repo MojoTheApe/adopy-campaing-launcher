@@ -40,10 +40,6 @@ def test_states_counts_and_active_countries_first(monkeypatch):
     assert names.index("Peru") > names.index("Kuwait"), "виртуальная страна не активна"
     kw = view["countries"][0]
     assert kw["active"] and kw["state_counts"]["active"] == 1 and kw["state_counts"]["dead"] == 1
-    assert [r["state"]["key"] for r in kw["rows_aov"]] == ["active", "dead"]
-    st = view["state_totals"]
-    assert st["all"] == 3 and st["active"] == 1 and st["dead"] == 1
-    assert st["countries_active"] == 1 and st["countries_total"] == 3
 
 
 def test_no_live_reads(monkeypatch):
@@ -58,7 +54,7 @@ def test_no_live_reads(monkeypatch):
         if hasattr(sp, name):
             monkeypatch.setattr(sp, name, boom)
     view = _build_account_map_view(_report())
-    assert view["state_totals"]["all"] >= 1
+    assert any(mc["rows"] for mc in view["countries"])
 
 
 def test_fragment_totals_come_from_the_selected_period(monkeypatch):

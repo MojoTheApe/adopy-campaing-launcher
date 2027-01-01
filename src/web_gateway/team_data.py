@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 
 from src.analysis_agent import campaign_inventory as inventory
 from src.web import account_notes
-from src.web.operational_auth import note_identity, saved_binding
+from src.web.operational_auth import note_identity, same_label, saved_binding
 from src.web.team_accounts import KEY_HEADER
 from src.web_gateway.children import multi_node, user_dir
 from src.web_gateway.config import GatewayConfig
@@ -135,6 +135,16 @@ class _Owners:
             self._same[email] = note_identity(self._rows, email, self.records(email))
         return self._same[email]
 
+    def note_doubt(self, email: str, account: str) -> str:
+        """ACL-3635: почему владелец может не увидеть заметку: у него есть похожее имя, а что это один аккаунт, не
+        доказано (`similar`), или его страница этот аккаунт ещё не читала и имя на ней неизвестно (`unread`)."""
+        records, same = self.records(email), self.same(email)
+        self.note(email, account)
+        if any(same(label) == same(account) for label in records):
+            return ""
+        return "similar" if any(same_label(label, account) and same(label) != same(account)
+                                for label in {*records, *self._notes[email]}) else "unread"
+
     def note(self, email: str, account: str) -> str:
         if email not in self._notes:
             self._notes[email] = account_notes.ByAccount(
@@ -184,8 +194,11 @@ def _summary(row: dict, own: bool, owners: _Owners) -> dict:
     counts = None if snap is None else {
         level: len(getattr(snap, level) or []) for level in ("campaigns", "adsets", "ads")}
     return {"assignment_ref": row["assignment_ref"], "account_name": _text(row["account_name"]), "own": own,
+            "owner": _text(row["user_email"]).lower(), "ready": row.get("ready") is True,
             "note": owners.note(row["user_email"], _text(row["account_name"])),
-            "status": {"account_status": None if snap is None else snap.account_status, "failed": failed},
+            "note_doubt": owners.note_doubt(row["user_email"], _text(row["account_name"])),
+            "status": {"account_status": None if snap is None else snap.account_status,
+                       "disable_reason": None if snap is None else snap.disable_reason, "failed": failed},
             "saved_at": saved_at, "counts": counts}
 
 

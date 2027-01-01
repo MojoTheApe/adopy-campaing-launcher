@@ -507,7 +507,7 @@ def test_page_scripts_send_batch_show_one_banner_and_retry_only_the_skipped():
     assert "body.append('batch', batch)" in report
     assert "fd.set('batch', batch.id)" in report                         # Publish all
     camp = (ROOT / "src/web/templates/_campaign_table.html").read_text(encoding="utf-8")
-    assert "stopped.map(function (x) { return x.job; })" in camp
+    assert "queueRun" not in camp          # ACL-3636: очередь этой таблицы никто не вызывал
     assert "data-cb-stop-retry" in report and "onlyKeys.indexOf" in report
     # ACL-2063 убирает ручное чтение по странам: его заменяет одна очередь.
     refresh = (ROOT / "src/web/static/account_refresh.js").read_text(encoding="utf-8")

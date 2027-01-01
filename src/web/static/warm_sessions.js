@@ -25,11 +25,6 @@
     '.warm-bar{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;justify-content:flex-end;padding:.3rem .85rem 0;font-size:.72rem}',
     '.warm-msg{color:var(--muted,#888)}',
     '.warm-msg.warm-bad{color:var(--bad,#c0392b)}',
-    '.aov-acts{display:flex;flex-direction:column;align-items:flex-start;gap:.3rem;flex:0 0 auto}',
-    '.aov-pop .aov-acts{margin:0 0 .5rem}',
-    '.aov-open,.aov-takeout{padding:0 .5rem;min-height:24px}',
-    '.aov-open:disabled,.aov-takeout:disabled{opacity:.6;cursor:default}',
-    '.aov-acts .acl-inline-err{display:block;color:var(--bad,#c0392b);font-size:.72rem}',
     '.aov-open-msg{color:var(--adopy-text-muted,#888)}',
     '.aov-open-msg.warm-bad{color:var(--bad,#c0392b)}'
   ].join('\n');
@@ -440,22 +435,12 @@
     }).catch(function () { homeFinish(btn, 'Could not reach the dashboard.', true); });
   }
 
-  // ACL-2653: the time of the last status read as the row shows it (the state cell carries it).
+  // ACL-2653: the time of the last status read of this account, from the data the page holds.
   function homeReadMark(account) {
-    var mark = '';
-    document.querySelectorAll('.aov-row').forEach(function (tr) {
-      var c = tr.querySelector('td.amap-list[data-account]');
-      if (c && c.getAttribute('data-account') === account) {
-        var st = tr.querySelector('[data-read-at]');       // ACL-3554: the state cell is not the first one any more
-        mark = (st && st.getAttribute('data-read-at')) || '';
-      }
-    });
-    var island = document.getElementById('ct-own-accounts');     // ACL-3630: without the rows below
-    if (!mark && island) {
-      try {
-        JSON.parse(island.textContent).items.forEach(function (a) { if (a.account === account) mark = a.read_at || ''; });
-      } catch (e) { /* no mark */ }
-    }
+    var mark = '', island = document.getElementById('ct-own-accounts');
+    try {
+      JSON.parse(island.textContent).items.forEach(function (a) { if (a.account === account) mark = a.read_at || ''; });
+    } catch (e) { /* no mark */ }
     return mark;
   }
 
@@ -487,6 +472,7 @@
           var secs = Number(r.elapsed_s);
           if (!lead && r.code === 'started' && isFinite(secs) && secs > 0) lead = 'Opened in ' + secs.toFixed(1) + ' s.';
           var opened = lead || 'Opened.';
+          if (r.status_reason === 'team') { homeFinish(btn, opened + note, false); homeRefresh(); return; }   // ACL-3635: not in this person's list
           homeFinish(btn, queued ? opened + ' Checking the account status…' + note
             : opened + ' The status was not read:' + (r.status_note ? note : ' ' + String(r.status_reason || 'it could not be queued').replace(/\.+$/, '') + '.'), !queued);
           homeRefresh();                                          // ACL-3630: "Open" turns into the green dot
@@ -497,7 +483,7 @@
         var m = homeFinish(btn, r.message || r.code || 'Could not open the profile.', true);
         if (r.code === 'open_by_hand' && m) {
           var again = document.createElement('button');
-          again.type = 'button'; again.className = 'aov-btn aov-open-reopen'; again.textContent = 'Reopen for automation';
+          again.type = 'button'; again.className = 'aov-open-reopen'; again.textContent = 'Reopen for automation';
           again.addEventListener('click', function () {
             window.aclConfirm('Close and reopen this profile for automation: ' + account,
               { title: 'Reopen for automation', okLabel: 'Reopen' })
@@ -532,8 +518,7 @@
       .catch(function () { say(lead ? 'Reload the page to see the new status.' : 'Opened. Reload the page to see the new status.', true); });
   }
 
-  // Перерисовать состояние аккаунта на Home из свежего фрагмента /account-map: ячейку состояния
-  // строки, плитку и счётчики. Остальные ячейки, раскрытые блоки и фильтры остаются как были.
+  // A fresh account map, parsed; nothing on the page changes.
   function homeFresh() {
     var per = typeof window.amapPeriod === 'function' ? window.amapPeriod() : {};
     var url = '/account-map?date_from=' + encodeURIComponent(per.from || '') + '&date_to=' + encodeURIComponent(per.to || '')
@@ -542,59 +527,20 @@
       .then(function (r) { if (!r.ok) throw new Error('refresh'); return r.text(); })
       .then(function (html) {
         var fresh = new DOMParser().parseFromString(html, 'text/html');
-        if (!fresh.querySelector('#aov, #ct-own-accounts')) throw new Error('refresh');
+        if (!fresh.querySelector('#ct-own-accounts')) throw new Error('refresh');
         return fresh;
       });
   }
 
-  function homeRepaint(account) {
-    return homeFresh()
-      .then(function (fresh) {
-        function rowOf(root) {
-          var out = null;
-          root.querySelectorAll('.aov-row').forEach(function (tr) {
-            var c = tr.querySelector('td.amap-list[data-account]');
-            if (c && c.getAttribute('data-account') === account) out = tr;
-          });
-          return out;
-        }
-        function tileOf(root) {
-          var out = null;
-          root.querySelectorAll('.aov-tile').forEach(function (t) { if (t.getAttribute('data-name') === account) out = t; });
-          return out;
-        }
-        var oldRow = rowOf(document), newRow = rowOf(fresh);
-        if (oldRow && newRow) {
-          oldRow.setAttribute('data-state', newRow.getAttribute('data-state'));
-          oldRow.className = newRow.className;
-          var cell = oldRow.querySelector('td[data-read-at]'), nc = newRow.querySelector('td[data-read-at]');
-          if (cell && nc) cell.replaceWith(nc.cloneNode(true));
-        }
-        var oldTile = tileOf(document), newTile = tileOf(fresh);
-        if (oldTile && newTile) oldTile.replaceWith(newTile.cloneNode(true));
-        var bar = document.querySelector('#aov .aov-fbar'), nbar = fresh.querySelector('#aov .aov-fbar');
-        if (bar && nbar) bar.innerHTML = nbar.innerHTML;
-        fresh.querySelectorAll('#aov .aov-block').forEach(function (blk) {
-          var key = blk.getAttribute('data-aov-country');
-          document.querySelectorAll('#aov .aov-block').forEach(function (cur) {
-            if (cur.getAttribute('data-aov-country') !== key) return;
-            var a = cur.querySelectorAll('.aov-bh .aov-cnt'), b = blk.querySelectorAll('.aov-bh .aov-cnt');
-            var after = cur.querySelector('.aov-bh .aov-sp');    // нулевых счётчиков нет, число их меняется
-            if (!after) return;
-            a.forEach(function (n) { n.remove(); });
-            b.forEach(function (n) { after.before(n.cloneNode(true)); });
-          });
-        });
-        if (typeof window.aovApply === 'function') window.aovApply();
-        homePaint();
-        if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627: states in the feed
-        return true;
-      })
-      .catch(function () { return false; });
+  // The feed takes the states and read times of a fresh account map (ACL-3627).
+  function homeRepaint() {
+    return homeFresh().then(function (fresh) {
+      homePaint();
+      if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);
+      return true;
+    }).catch(function () { return false; });
   }
 
-  // ACL-2560: после «Take out of <country>» страна на Home перерисовывается из свежего /account-map:
-  // блок страны (таблица), её строка плиток, строка фильтров и итог. Раскрытие других стран и фильтр остаются.
   // ACL-2671: узлы билдера и всё, что он держит, подменять нельзя: черновик, форма «Open account»,
   // ящик #cbd-root и строка/форма, взятые на время borrowConnect.
   var KEEP_SEL = '#cbd-root, details.manage-builder, form.open-account-form';
@@ -612,24 +558,12 @@
     return false;
   }
 
-  // Заменить блоки Home и строки стран из свежего фрагмента; ckey — одна страна, без него все.
-  // Раскрытие стран, фильтр, билдер и очередь публикаций остаются как были.
-  function swapFresh(fresh, ckey) {
-    ['#aov .aov-block', '#aov .aov-crow'].forEach(function (sel) {
-      var olds = {};
-      document.querySelectorAll(sel).forEach(function (n) { olds[n.getAttribute('data-aov-country')] = n; });
-      fresh.querySelectorAll(sel).forEach(function (nw) {
-        var key = nw.getAttribute('data-aov-country');
-        if (ckey && key !== ckey) return;
-        var cur = olds[key];
-        if (cur && !swapKept(cur)) cur.replaceWith(nw.cloneNode(true));
-      });
-    });
-    ['#aov .aov-fbar', '#amap-totals'].forEach(function (sel) {
-      var a = document.querySelector(sel), b = fresh.querySelector(sel);
-      if (a && b && !swapKept(a)) a.innerHTML = b.innerHTML;
-    });
-    if (!ckey) {
+  // Put a fresh account map in place: the totals of a period comparison, its country "Account read" lines (only with
+  // `reads`) and the accounts of the feed. The Builder and the publish queue stay as they are.
+  function swapFresh(fresh, reads) {
+    var was = document.getElementById('amap-totals'), now = fresh.querySelector('#amap-totals');
+    if (was && now && !swapKept(was)) was.innerHTML = now.innerHTML;
+    if (reads) {
       // Строки «Account read» стран в карте аккаунтов (тот же путь, что amapRefreshCountryLines).
       fresh.querySelectorAll('details.amap-country[data-country]').forEach(function (blk) {
         var live = null;
@@ -644,34 +578,29 @@
         else if (was && !swapKept(was)) was.remove();
       });
     }
-    var pop = document.getElementById('aov-pop');
-    if (pop) pop.hidden = true;
     if (typeof window.amapCampaignMountVisible === 'function' && window.AMAP_CAMPAIGN_TABLE) {
       try { window.amapCampaignMountVisible(); } catch (e) { /* дерево подтянется при следующем открытии */ }
     }
-    if (typeof window.aovApply === 'function') window.aovApply();
     if (typeof window.amapSearchApply === 'function') { try { window.amapSearchApply(); } catch (e) { /* поиск применится при вводе */ } }
     homePaint();
     if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627: accounts in the feed
-    document.dispatchEvent(new CustomEvent('acl:home-swapped'));   // ACL-3554: запуски в новых блоках
   }
 
   // ACL-2671: страница из сохранённой копии получила свежий отчёт — цифры карты аккаунтов
   // меняются на месте. Разбор до первой замены: негодный ответ ничего не трогает.
   function swapAccountMap(html) {
     var fresh = new DOMParser().parseFromString(String(html || ''), 'text/html');
-    if (!fresh.querySelector('#aov') && !fresh.querySelector('.amap')) throw new Error('refresh');
-    swapFresh(fresh, '');
+    if (!fresh.querySelector('.amap')) throw new Error('refresh');
+    swapFresh(fresh, true);
     document.dispatchEvent(new CustomEvent('acl:report-refreshed'));   // ACL-3554: перечитать Company traffic
   }
   window.aclSwapAccountMap = swapAccountMap;
 
-  // ACL-2560: после «Take out of <country>» страна на Home перерисовывается из свежего /account-map:
-  // блок страны (таблица), её строка плиток, строка фильтров и итог. Раскрытие других стран и фильтр остаются.
+  // ACL-2560: после «Remove from <country>» лента и Available accounts берут свежий /account-map.
   // ACL-2671: при сбое страница остаётся как была — перезагрузкой она не лечится и съела бы черновик билдера.
-  function homeAfterTakeOut(ckey) {
+  function homeAfterTakeOut() {
     return homeFresh().then(function (fresh) {
-      swapFresh(fresh, ckey);
+      swapFresh(fresh, false);
       // ACL-3630: the freed account is shown in Available accounts at once; the block stays closed or open as it was
       var box = document.querySelector('.amap-available');
       if (!box || !fresh.querySelector('.amap-available') || typeof window.amapAvailReload !== 'function') return;
@@ -684,13 +613,6 @@
   }
 
   document.addEventListener('click', function (e) {
-    var tk = e.target && e.target.closest ? e.target.closest('[data-aov-takeout]') : null;
-    if (tk && !tk.disabled && typeof window.amapUnlink === 'function') {
-      e.preventDefault(); e.stopPropagation();
-      var ck = tk.getAttribute('data-aov-ckey');
-      window.amapUnlink(tk.getAttribute('data-aov-takeout'), 'country', ck, tk, function () { return homeAfterTakeOut(ck); });
-      return;
-    }
     var t = e.target && e.target.closest ? e.target.closest('[data-aov-open]') : null;
     if (!t || t.disabled) return;
     homeOpen(t, t.getAttribute('data-aov-open'), false);

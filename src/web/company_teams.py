@@ -128,6 +128,24 @@ def read(http=None) -> dict:
                  {"available": False, "teams": [], "buyers": []}, "Company teams")
 
 
+def buyer_keys(emails, http=None) -> dict[str, str]:
+    """ACL-3635: email -> the buyer key of the feed, by the same naming rules; an email nobody can name is left out."""
+    try:
+        labels = _statistics_names()
+        key = user_accounts.load_key()
+        data = _hub_answer(http or my_buyers._transport(), key, "/v1/company-teams", ("teams", "buyers")) if key else None
+        rows = {row.get("match"): row for row in (data or {}).get("buyers") or [] if isinstance(row, dict)}
+        claimed, out = _claimed(labels), {}
+        for email in emails:
+            name = _buyer_name(rows.get(_match(email)) or {"match": _match(email)}, labels, claimed)
+            if name:
+                out[email] = name.casefold()
+        return out
+    except Exception as exc:  # noqa: BLE001 - without names no account is shown as a team one
+        log.warning("Buyers of team accounts were not named: %s", type(exc).__name__)
+        return {}
+
+
 def read_accounts(http=None) -> dict:
     return _read(http, "/v1/company-accounts", ("accounts",), _accounts_result,
                  {"available": False, "accounts": [], "mapped_names": []}, "Company accounts")

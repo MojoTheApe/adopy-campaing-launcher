@@ -20,8 +20,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from config import paths  # noqa: E402
+from src.web.period_compare import PeriodCompare
 from src.web import account_notes as notes  # noqa: E402
 from src.web import app as web  # noqa: E402
+
+# ACL-3636: Home draws its account list only in a period comparison; an empty earlier period here.
+EARLIER = PeriodCompare({"mode": "prev", "date_from": "2026-01-01", "date_to": "2026-01-02"}, {}, None)
 
 TPL = ROOT / "src" / "web" / "templates"
 
@@ -168,7 +172,7 @@ def _map(account_notes=None, country_notes=None, rows=None, country="Mexico"):
                                          spend=0, leads=0, deposits=0, note_key=notes.country_key(country))],
                 available=[], all_accounts=["Demo", "Quiet"], live={}, date_from="2026-09-01", date_to="2026-09-09",
                 span="", notes=account_notes or {}, country_notes=country_notes or {})
-    return web.templates.env.get_template("_account_map.html").render(amap=amap, mlx={"A": "A", "B": "B"})
+    return web.templates.env.get_template("_account_map.html").render(amap=amap, compare=EARLIER, mlx={"A": "A", "B": "B"})
 
 
 def test_an_empty_note_renders_no_text_anywhere():

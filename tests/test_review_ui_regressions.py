@@ -10,8 +10,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from src.web.period_compare import PeriodCompare
 from src.web import app
 from src.analysis_agent.money_format import fmt_currency
+
+# ACL-3636: Home draws its account list only in a period comparison; an empty earlier period here.
+EARLIER = PeriodCompare({"mode": "prev", "date_from": "2026-01-01", "date_to": "2026-01-02"}, {}, None)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,7 +62,7 @@ def test_rendered_inline_handlers_keep_quotes_and_argument_values(tmp_path):
         account_alias_map_json={}, draft_status={}, mlx_labels={"A":"A", "B":"B"},
         goals=dict(rows=[goal], deposits=0, target=5, pct=0, cm="Test", team_lead=False), account_map=amap)
     # The same real map template is also returned as a fragment.
-    rendered += app.templates.env.get_template("_account_map.html").render(amap=amap, mlx={"A":"A", "B":"B"})
+    rendered += app.templates.env.get_template("_account_map.html").render(amap=amap, compare=EARLIER, mlx={"A":"A", "B":"B"})
     parser = Handlers(); parser.feed(rendered)
     wanted = [h for h in parser.handlers if any(fn + "(" in h for fn in ("goalMenu", "amapUnlink", "amapLink", "amapClose"))]
     assert len(wanted) >= 4

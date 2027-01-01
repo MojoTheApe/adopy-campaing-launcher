@@ -32,10 +32,10 @@ BEFORE = {'Colombia': [(ACC, 117.0, None, '', 0), (OTHER, 5.0, None, '', 0)]}
 AFTER = {'Colombia': [(ACC, 0, 'restricted', 'Ad account not in BM', 0), (OTHER, 40.0, None, '', 0)]}
 MAP_CSV = ('account_name,ad_account_id,page_id,multilogin_instance,folder_id,profile_id,proxy_type,proxy_host,proxy_port,proxy_user,proxy_pass\n'
            f'{ACC},act_1,1,A,f,prof-214,,,,,\n{OTHER},act_2,2,A,f,,,,,,\n')
-# Что человек видит на Home: числа блока страны и итог. Меняются после обновления.
-HOME_PROBE = """() => ({block: document.querySelector('#aov .aov-block').innerText,
-  totals: document.getElementById('amap-totals').innerText})"""
-SWAPPED = "document.getElementById('amap-totals').innerText !== window.__before.totals"
+# What Home takes from the account map: the accounts and states of the feed (ACL-3636). Changes after a refresh.
+HOME_PROBE = """() => ({block: document.getElementById('ct-own-accounts').textContent,
+  totals: document.getElementById('ct-own-accounts').textContent})"""
+SWAPPED = "document.getElementById('ct-own-accounts').textContent !== window.__before.totals"
 UNUSABLE = '<div class="amap-empty">Could not calculate the selected period.</div>'
 
 
@@ -116,7 +116,7 @@ def open_page(browser, html, home, url='http://acl.test/', queue_state=None):
     p.evaluate('cbDrawer.open()')
     # Home страницы заменяется настоящим Home «до»; билдер и остальная страница — те же.
     p.evaluate("""(body) => { document.getElementById('amap-slot').innerHTML = body;
-        if (window.aovApply) window.aovApply(); window.__alive = 1; }""", home['before'])
+        window.__alive = 1; }""", home['before'])
     p.evaluate(f"window.__before = ({HOME_PROBE})()")
     return ctx, p, rig, errors
 

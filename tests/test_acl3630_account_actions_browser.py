@@ -216,7 +216,7 @@ def test_a_name_that_fits_two_own_accounts_and_an_account_off_the_map_get_no_act
     expect(off.locator(".ct-own-acts, .ct-ic")).to_have_count(0)
 
 
-def test_a_saved_note_shows_in_the_feed_and_below_and_after_a_reload(feed):
+def test_a_saved_note_shows_in_every_line_of_the_account_and_after_a_reload(feed):
     page = feed()
     field = acts(page, "Demo_AM01", "Peru").locator(".ct-notef")
     field.click()
@@ -224,12 +224,9 @@ def test_a_saved_note_shows_in_the_feed_and_below_and_after_a_reload(feed):
     note_box(page).press("Enter")
     expect(field).to_have_text(EVIL)
     assert page.served.ops == [("POST", "/api/account-notes", {"account": "Demo_AM01", "text": EVIL, "was": ""})]
-    below = page.locator('#aov td.aov-note[data-account="Demo_AM01"]')
-    expect(below.first.locator(".amap-note-box")).to_have_text(EVIL)
     expect(acts(page, "Demo_AM01", "Chile").locator(".ct-notef")).to_have_text(EVIL)    # the same account, other country
     page.reload()
     expect(acts(page, "Demo_AM01", "Peru").locator(".ct-notef")).to_have_text(EVIL)
-    expect(page.locator('#aov td.aov-note[data-account="Demo_AM01"] .amap-note-box').first).to_have_text(EVIL)
     assert page.evaluate("window.__pwned") is None and not page.errors, page.errors
 
 
@@ -273,7 +270,6 @@ def test_a_refused_note_shows_why_in_the_row_and_keeps_the_text(feed, answer, wh
     field = acts(page, "Demo_AM01", "Peru").locator(".ct-notef")
     expect(field).to_have_text("keep me")
     expect(acts(page, "Demo_AM01", "Peru").locator(".ct-nerr")).to_have_text(f"Note not saved: {why}")
-    expect(page.locator('#aov td.aov-note[data-account="Demo_AM01"] .amap-note-box').first).to_have_text("")
     del page.served.fail["/api/account-notes"]
     field.click()
     expect(note_box(page)).to_have_value("keep me")
@@ -570,7 +566,7 @@ def other_buyer(view):
     own = view["countries"]
     theirs = [{**c, "rows": [], "key": c["key"]} for c in own if c["country"] == "Peru"]
     for mc in theirs:
-        mc.update(rows_aov=[], state_counts={})
+        mc.update(state_counts={})
     return {**view, "countries": theirs, "own_countries": own}
 
 
@@ -600,6 +596,22 @@ def test_with_another_workspace_buyer_add_account_and_add_country_are_off_and_sa
     expect(page.locator(".ct-otherb")).to_be_visible()
     expect(page.locator("#ct-addc")).to_be_hidden()
     assert page.evaluate("window.__added") is None and page.served.ops == []
+
+
+def test_an_open_country_form_closes_when_another_buyer_is_chosen(feed):
+    page = feed()
+    button = page.locator(".ct-tools").get_by_role("button", name="Add country")
+    button.click()
+    expect(page.locator("#ct-addc")).to_be_visible()
+    page.evaluate("""() => {                                 // the account map of the page, as the server marks it
+      const map = document.getElementById('ct-own-accounts');
+      map.textContent = JSON.stringify({ ...JSON.parse(map.textContent), other_buyer: true });
+      window.aclCompanyTraffic.reload();
+    }""")
+    expect(page.locator("#ct-addc")).to_be_hidden()
+    expect(button).to_be_disabled()
+    expect(button).to_have_attribute("aria-expanded", "false")
+    assert page.served.ops == []
 
 
 def test_with_the_own_name_in_workspace_adding_is_on(feed):
