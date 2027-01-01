@@ -811,6 +811,36 @@ and Add country are disabled, because the server would act on the chosen buyer.
 All of them call the same handlers and endpoints as My campaigns and Manage.
 Whether profiles are open is asked once per account, never on a redraw.
 
+Managing an own account in the feed (ACL-3631). Rows of an opened own account
+that have a saved Meta id get an on/off switch, a checkbox, a budget window and
+Raise budget / Stop; `src/web/static/feed_manage.js` sends the ordinary campaign
+commands by id and changes the shown value only for what Meta confirmed. A budget
+is changed where it is set (campaign, or its ad set). Stop pauses the ad set of a
+campaign with one ad set and says so. The suggestion compares CPA with the goal:
+more than 20% below it +20%, at or below it +10%, above it or without FTDs none.
+Bulk actions take only the ticked rows on the screen. Rules, sorting by rejected
+ads and the command history open in a window over the feed. Only items of the
+account of the line are managed: statistics with a short name can bring items of
+another own account, they are shown with that account's name and no controls. On
+the website the server checks the right to the account on every command; on the
+Desktop the account list of the computer decides.
+
+Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
+of any buyer opens a panel on the right; a campaign of several ad sets has it on
+its row too. What it says is read from the same
+`GET /api/company-traffic/duplicate` answer a card is made of: without a saved
+composition the ad sets, ads, budget and texts are "Not known", and of a campaign
+of several ad sets one is copied, which the panel says; the line "Campaign name
+not known" with several ad sets has no Duplicate. Own accounts are
+ticked in it, the campaign's country first; Issue and Dead ones cannot be. One
+Builder card opens per campaign and account; two ad sets of one saved campaign
+are one campaign. A card whose answer differs in anything from the one the panel
+showed is not opened: the new answer is shown and the person presses again. With
+another buyer chosen in Workspace no card opens and the panel says why. A retry
+opens only the cards that are still missing.
+`window.aclDuplicatePanel.open(rows, opener)` takes several feed rows:
+the Duplicate of the ticked rows uses it.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP

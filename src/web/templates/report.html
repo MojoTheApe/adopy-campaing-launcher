@@ -10275,19 +10275,24 @@ window.cbMetaCaps = (function () {
 /* ACL-3178 / ACL-3601: «убран из страны» на сервере — отдельно от дерева: дерево само на сервер не ходит
    (test_the_builder_tree), оно зовёт этот модуль, как amapSend для «+ Country». */
 window.cbBuilderHidden = (function () {
-  /* fetch с пределом: зависший сервер не должен держать Undo вечно. */
+  /* fetch с пределом: зависший сервер не должен держать Undo вечно. ACL-3195: запрос не обрывается —
+     сервер его всё равно выполнит; поздний ответ отдаётся в err.late, чтобы экран пришёл к тому же. */
   function within(url, opts, ms) {
-    var ctl = ms && typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
-    return fetch(url, Object.assign({}, opts || {}, ctl ? { signal: ctl.signal } : {})).then(function (r) {
-      clearTimeout(timer);
+    var answer = fetch(url, opts || {}).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
         return d;
       });
-    }, function (err) {
-      clearTimeout(timer);
-      throw (err && err.name === 'AbortError') ? new Error('no answer in ' + Math.round(ms / 1000) + ' s') : err;
+    });
+    if (!ms) return answer;
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        var err = new Error('no answer in ' + Math.round(ms / 1000) + ' s');
+        err.late = answer;
+        reject(err);
+      }, ms);
+      answer.then(function (d) { clearTimeout(timer); resolve(d); },
+                  function (err) { clearTimeout(timer); reject(err); });
     });
   }
   return {
@@ -10998,18 +11003,54 @@ window.cbTree = (function () {
     accounts.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
     return Promise.all(Object.keys(byCountry).map(function (country) {
       var list = byCountry[country];
-      return window.cbBuilderHidden.send('hide', country, list.map(function (a) { return a.account; }), HIDE_WAIT_MS)
-      .then(function () {
-        if (entry.used) return true;   /* Undo нажали раньше ответа: строки не снимаем */
+      var names = list.map(function (a) { return a.account; });
+      function takeRows() {
+        var building = [];
         list.forEach(function (a) {
+          if (!a.row.isConnected) return;
+          if (tickLocked({ form: a.form })) { building.push(a.account); return; }
           entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
                                 country: a.country, account: a.account });
           a.row.remove();
         });
-        return true;
-      }, function (err) {
+        if (building.length) keepShown(building);
+      }
+      /* ACL-3195: сборка началась, пока hide ждал ответа. Строка остаётся на экране, значит и на
+         сервере аккаунт не должен быть спрятан (как в ACL-3178), иначе он пропал бы после reload. */
+      function keepShown(building) {
+        answered(postPutBack(country, building)).then(function () {
+          removeMsg(building.join(', ') + (building.length > 1 ? ' are' : ' is')
+            + ' being built now, so ' + (building.length > 1 ? 'they stay' : 'it stays') + ' in the country.');
+        }, function (err) { unhideFailed(building, err); });
+      }
+      function unhideFailed(accounts, err) {
+        removeMsg('Could not bring ' + accounts.join(', ') + ' back in the builder: '
+          + ((err && err.message) || err) + ' — put it into the country again on Home.');
+      }
+      function failed(err) {
         removeMsg('Could not remove the account from the country: ' + ((err && err.message) || err)
           + '. Its campaigns were removed; the account stays.');
+        return false;
+      }
+      /* ACL-3195: ответ пришёл после предела. Экран следует за сервером; после Undo спрятанное
+         снимаем ещё раз: первый unhide мог обогнать этот hide. */
+      function late() {
+        if (entry.used) {
+          answered(postPutBack(country, names)).catch(function (err) { unhideFailed(names, err); });
+          return;
+        }
+        removeMsg('');
+        takeRows();
+        paint();
+      }
+      return window.cbBuilderHidden.send('hide', country, names, HIDE_WAIT_MS)
+      .then(function () {
+        if (!entry.used) takeRows();   /* Undo нажали раньше ответа: строки не снимаем */
+        return true;
+      }, function (err) {
+        if (!err.late) return failed(err);
+        err.late.then(late, failed);
+        removeMsg('No answer yet about removing ' + names.join(', ') + ' from the country. The builder updates when it arrives.');
         return false;
       });
     })).then(function (all) {
@@ -11069,6 +11110,11 @@ window.cbTree = (function () {
     return window.cbBuilderHidden.send('unhide', country, accounts, HIDE_WAIT_MS);
   }
 
+  /* ACL-3195: ответ позже предела — ещё не отказ: ждём, что на самом деле ответит сервер. */
+  function answered(sent) {
+    return sent.catch(function (err) { if (err && err.late) return err.late; throw err; });
+  }
+
   function undoRemoval(entry) {
     if (!entry || entry.used) return Promise.resolve(false);
     if (removeEntry !== entry) {
@@ -11088,7 +11134,7 @@ window.cbTree = (function () {
     hideRemoveToast();
     /* Карточки — сразу: они от сервера не зависят. Аккаунты — после ответа на hide
        (иначе unhide мог бы обогнать hide), но не дольше HIDE_WAIT_MS на каждый шаг. */
-    var notes = [], lost = [], forms = [];
+    var notes = [], lost = [], forms = [], waiting = false;
     entry.camps.forEach(function (c) {
       if (!c.form || !c.form.isConnected) { lost.push(c); return; }
       restoreCard(c, forms);
@@ -11114,8 +11160,15 @@ window.cbTree = (function () {
         var names = byCountry[country].map(function (a) { return a.account; });
         return postPutBack(country, names).then(function () { return names; }, function (err) {
           if (window.console) console.warn('ACL-3178: unhide failed', err);
-          notes.push('Could not bring ' + names.join(', ') + ' back in the builder: ' + ((err && err.message) || err)
-            + ' — put it into the country again on Home.');
+          function text(e) {
+            return 'Could not bring ' + names.join(', ') + ' back in the builder: ' + ((e && e.message) || e)
+              + ' — put it into the country again on Home.';
+          }
+          if (err.late) {   /* ACL-3195: медленный ответ не называем отказом */
+            waiting = true;
+            notes.push('No answer yet about bringing ' + names.join(', ') + ' back in the builder.');
+            err.late.catch(function (e) { removeMsg(text(e)); });
+          } else notes.push(text(err));
           return [];
         });
       }));
@@ -11135,7 +11188,7 @@ window.cbTree = (function () {
       if (late.length) settleForms(late, entry, notes);
       if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
       var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
-      removeToast(entry.emptyAccount ? (shown.length ? 'Restored 1 account' : 'Could not restore the account') : 'Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
+      removeToast(entry.emptyAccount ? (shown.length ? 'Restored 1 account' : waiting ? 'Restoring the account' : 'Could not restore the account') : 'Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
         + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),
         null, { warn: notes.length > 0, notes: notes });
       return true;
@@ -18011,6 +18064,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     return false;
   }
   if (data && data.ok) {
+    /* ACL-3195: связь сохранена, но аккаунт остался спрятан в билдере — сказать до перерисовки. */
+    if (data.warning) await aclAlert(data.warning, { title: 'Linked' });
     /* ACL-2560: Home перерисовывает себя сам (onOk), остальные места — перезагрузка как раньше */
     if (typeof onOk === 'function') { await onOk(); return true; }
     location.reload(); return true;

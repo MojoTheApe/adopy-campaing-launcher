@@ -267,7 +267,7 @@ def test_closing_a_failed_account_and_opening_it_again_reads_again(feed):
     assert len(page.served.contents) == 2
 
 
-@pytest.mark.parametrize("names, words", [("incomplete", "Some campaign names could not be checked"),
+@pytest.mark.parametrize("names, words", [("incomplete", "The campaign history is incomplete: older campaigns are not loaded. Some campaign names could not be checked"),
                                           ("unavailable", "Campaign names could not be loaded. Ad sets and ads are shown.")])
 def test_names_that_could_not_be_loaded_are_one_line_and_ad_sets_are_still_shown(feed, names, words):
     page = feed()
@@ -393,7 +393,7 @@ def test_a_campaign_of_several_ad_sets_points_to_them_and_loses_no_action(feed):
     page.served.answers["Demo_AM01"] = two_ad_sets
     box = opened(page, "Demo_AM01", "Peru")
     row = rows_of(box).first
-    expect(row.locator(".ct-actions")).to_have_count(0)
+    expect(row.locator(".ct-actions button")).to_have_text(["Duplicate"])       # ACL-3632; Raise and Stop stay on Ad sets
     expect(row.locator("td").nth(9)).to_have_text("$90")
     link = row.locator(".ct-link")
     expect(link).to_contain_text("on Ad sets")

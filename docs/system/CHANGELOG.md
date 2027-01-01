@@ -1,5 +1,48 @@
 # System history
 
+## ACL-3652 — Home: Duplicate says when the campaign history is incomplete — 2026-12-31
+
+The Hub can give only a part of the campaign history of a country. Duplicate then said that only statistics are known,
+as if nothing had been saved. Now the panel and the tabs of an account use one reading of the history, and when the
+campaign is not in the loaded part both say that the history is incomplete. In a history that was not loaded completely
+a campaign counts as found only by its campaign id: a name alone can belong to another campaign, so nothing is copied then.
+An own campaign that is in the saved list is asked for by its id, so an incomplete history does not matter for it.
+"Try again" asks the Hub at once.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2652).
+
+## ACL-3632 — Home: Duplicate panel for any campaign — 2026-12-30
+
+Duplicate on Home opens a panel on the right instead of a small window. It says what is copied (ad sets, ads, audience,
+budget, texts) and, apart from it, what is left to fill in; for an unknown campaign it says what is not known. Own
+accounts are ticked there, this country first; Issue and Dead ones cannot be ticked. One Builder card opens per
+campaign and account. Nothing is published.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2632).
+
+## ACL-3631 — Home: manage an own account inside Company traffic — 2026-12-30
+
+An opened own account that is on the map has an on/off switch and a checkbox on campaigns, ad sets and ads, a budget
+button under the amount, and Raise budget and Stop on a row. Stop names what it stops: a campaign with one ad set is
+stopped by its ad set. Ticked rows can be turned on or off, raised by a percent, given a bid (ad sets) or duplicated.
+"Rules and history" opens the campaign table of the account map (rules, bulk edit, sorting by rejected ads) and the
+history of commands. Every change is the existing campaign command with its preview and confirmation. Bulk edit of
+that table no longer says that the command helper did not load.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2631).
+
+## ACL-3195 — Builder: read errors, warnings and late answers — 2026-12-30
+
+The Builder's per-country list that cannot be read is no longer replaced by an empty one: the save fails with a
+message and the file stays. A link that could not bring the account back into the Builder now says so. A removal or
+its Undo answered after the 15 s limit is not called a failure: the screen follows the answer when it arrives, and
+Undo still wins. An account that starts building while its removal is still pending stays in the country.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2195).
+
+## ACL-3582 — Joining map rows keeps each buyer's account — 2026-12-29
+
+An untagged map row belongs to the default buyer. Two rows of one account are no
+longer joined when that would give it another buyer (one row tagged, one not): both
+stay, as rows with two different tags already did. Rows of one buyer join as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2582).
+
 ## ACL-3664 — Two tests that failed by chance in CI — 2027-01-01
 
 Test-only changes. The network-failure sweep test waited on the queue view before the page
