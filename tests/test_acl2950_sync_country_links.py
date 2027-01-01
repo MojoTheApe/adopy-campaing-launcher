@@ -132,10 +132,16 @@ def test_account_removed_from_the_hub_is_not_placed(env):
     assert links() == [("Keep", "Peru")]                        # и на 304 тоже
 
 
-def test_account_hidden_by_hand_is_not_placed(env):
-    from src.web import hidden_accounts as ha
-    ha.set_hidden("Hid", True)
-    run(Hub([acc("Hid", country="Peru"), acc("Shown", country="Peru")]))
+def test_account_removed_by_hand_is_not_placed(env, monkeypatch):
+    monkeypatch.setattr(ua, "me", lambda: "buyer@adopy.test")
+    class OlderHub(Hub):
+        def __call__(self, method, url, headers, body):
+            if url.endswith("/v1/my-accounts/remove"):
+                return 404, {}, None
+            return super().__call__(method, url, headers, body)
+
+    ua.remove_accounts(["Hid"])
+    run(OlderHub([acc("Hid", country="Peru"), acc("Shown", country="Peru")]))
     assert links() == [("Shown", "Peru")]
 
 
@@ -208,7 +214,7 @@ def test_empty_placeholder_country_is_replaced_by_the_first_account(env):
 def test_no_extra_files_or_state_fields(env):
     run(Hub([acc("A", country="Peru")]))
     state = ua.load_state()
-    assert set(state) <= {"names", "etag", "sync_hidden", "signin_prompted", "placed"}
+    assert set(state) <= {"names", "etag", "removed", "signin_prompted", "placed"}
 
 
 # ── Fix round 1: один раз на аккаунт, одна запись, скрытые, испорченный файл, посев ──
@@ -274,12 +280,6 @@ def test_writes_to_the_links_file_take_turns(env):
         assert held == [] and t.is_alive()
     t.join(5)
     assert held == [1] and links() == [("X", "Peru")]
-
-
-def test_accounts_removed_from_available_accounts_are_not_placed(env):
-    account_links.hide_accounts(["Quiet"])
-    run(Hub([acc("Quiet", country="Peru"), acc("Loud", country="Peru")]))
-    assert links() == [("Loud", "Peru")]
 
 
 def test_an_undecodable_links_file_gives_a_note(env):

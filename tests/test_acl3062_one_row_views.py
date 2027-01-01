@@ -92,17 +92,17 @@ def test_conflicting_pair_still_shows_both(machine):
     assert sorted(labels(overview())) == [DROP, KEEP], "a pair the join left alone is not hidden"
 
 
-def test_names_without_rule_keep_exact_behaviour(machine):
+def test_a_sheet_only_name_is_not_listed_as_own(machine):
     write_map(machine["map"], [{"account_name": "Gamma 7", "ad_account_id": "act_100000004"}])
     machine["sheet"] = [{"account_label": "Delta 8", "account_status": "Active"}]
-    assert sorted(labels(overview())) == ["Delta 8", "Gamma 7"]
+    assert sorted(labels(overview())) == ["Gamma 7"], "a sheet-only name is offered under Add"
 
 
 def test_home_available_omits_rule_equal_of_placed(machine):
     from src.web import available_accounts as avail
 
     got = avail.split_available([DROP, "FacebookMKTOBFM902", "Other 1"], connected=[], placed=[KEEP],
-                                activity=None, hidden=set())
+                                activity=None)
     assert [r["account"] for r in got["shown"]] == ["FacebookMKTOBFM902", "Other 1"]
 
 
