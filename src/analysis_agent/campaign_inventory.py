@@ -592,8 +592,8 @@ def _store_path() -> Path:
     return Path(paths.get_local_config_dir()) / "campaign_inventory.json"
 
 
-def _load_all() -> dict[str, dict]:
-    path = _store_path()
+def _load_all(path: Path | None = None) -> dict[str, dict]:
+    path = path or _store_path()
     if not path.is_file():
         return {}
     try:
@@ -621,12 +621,23 @@ def _save_all(data: dict[str, dict]) -> None:
                 tmp.unlink(missing_ok=True)
 
 
+def read_records(path: Path) -> dict[str, dict]:
+    """ACL-3634: записи чужого хранилища по явному пути — только чтение, ничего не создаёт."""
+    return _load_all(Path(path))
+
+
 def get_snapshot(account: str) -> Snapshot | None:
     """Последний принятый снимок аккаунта (или `None`, если ни разу не читали)."""
     with _LOCK:
         rec = _load_all().get(account)
     snap = (rec or {}).get("snapshot") if isinstance(rec, dict) and _record_matches(rec, account) else None
     return _snapshot_from(snap) if isinstance(snap, dict) else None
+
+
+def saved_records() -> dict[str, dict]:
+    """ACL-3634: записи этой машины целиком — только чтение."""
+    with _LOCK:
+        return _load_all()
 
 
 def saved_accounts() -> list[str]:
