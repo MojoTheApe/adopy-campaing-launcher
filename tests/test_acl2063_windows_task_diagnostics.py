@@ -21,7 +21,7 @@ def _payload():
 
 def test_timeout_reports_the_last_safe_com_phase_without_payload(monkeypatch):
     def timeout(command, **kwargs):
-        assert kwargs["timeout"] == 30
+        assert kwargs["timeout"] == 90
         assert json.loads(kwargs["input"])["password"] == "not-a-real-credential"
         assert "not-a-real-credential" not in str(command)
         raise subprocess.TimeoutExpired(command, 30, stderr=(
@@ -29,7 +29,7 @@ def test_timeout_reports_the_last_safe_com_phase_without_payload(monkeypatch):
             b"untrusted diagnostic: not-a-real-credential\n"))
 
     monkeypatch.setattr(subprocess, "run", timeout)
-    with pytest.raises(RuntimeError, match=r"start.*30.*register.begin") as caught:
+    with pytest.raises(RuntimeError, match=r"start.*90.*register.begin") as caught:
         native.scheduled_tasks(_payload())
     assert "not-a-real-credential" not in str(caught.value)
     frame = caught.value.__traceback__
@@ -85,7 +85,7 @@ def test_cleanup_failure_without_a_primary_still_fails():
 
 def test_start_success_still_requires_real_registered_instance(monkeypatch):
     def complete(command, **kwargs):
-        assert kwargs["timeout"] == 30
+        assert kwargs["timeout"] == 90
         assert json.loads(kwargs["input"])["operation"] == "start"
         return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(
             {"completed": True, "instance": "550e8400-e29b-41d4-a716-446655440000"}))
