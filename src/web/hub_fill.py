@@ -115,13 +115,16 @@ def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> boo
     email = ua._email_of(key)
     state = ua._load_json(ua._own(STATE_FILE))
     settled = {k: v for k, v in (state.get("settled") or {}).items() if isinstance(v, dict)}
-    waiting = {ua._name_key(r["account_name"]) for r in ua.load_pending(email)}
+    listed = [str(a.get("account_name") or "").strip() for a in accounts
+              if isinstance(a, dict) and not a.get("removed_at")]
+    # ACL-3720: a waiting change and a settled value belong to one spelling, never to a twin.
+    waiting = {ua._exact(ua.listed_as(listed, r["account_name"].strip()) or "") for r in ua.load_pending(email)}
     email_id, aside = signed_in.person_id(email), []
     notes, todo, before = [], [], json.dumps(settled, sort_keys=True)
     unfinished: dict[str, list[str]] = {}
     for row, hub in _pairs(accounts):
-        name = ua._name_key(row["account_name"])
-        if name in waiting:
+        name = ua._exact(row["account_name"])
+        if ua._exact(hub.get("account_name")) in waiting:
             continue                             # its own change is in the queue
         here = {f: str(row.get(f) or "").strip() for f in ua.SERVER_FIELDS}
         there = {f: str(hub.get(f) or "").strip() for f in ua.SERVER_FIELDS}
@@ -159,7 +162,7 @@ def _send(http: ua.Http, key: str, email: str, todo: list, settled: dict, notes:
         return False
     complete = True
     for row, hub_name, fields in todo:
-        name = ua._name_key(row["account_name"])
+        name = ua._exact(row["account_name"])
         theirs = [o for o in others if ua.hub_name([str(o.get("account_name") or "")], hub_name)]
         differ = [f for f in SHARED if fields.get(f) and any(
             str(o.get(f) or "").strip() and not _same(f, o[f], fields[f]) for o in theirs)]

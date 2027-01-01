@@ -778,13 +778,22 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
 
 def _with_unsent(accounts: list, key: str, web: bool, mark: int) -> list[dict]:
     """The Hub list with this person's changes that are still waiting: they win until the Hub has them."""
-    waiting = {} if web else {_name_key(r["account_name"]): r for r in load_pending(_email_of(key))}
-    rows = [{**a, **{f: v for f, v in (waiting.get(_name_key(a.get("account_name"))) or {}).items() if f in SERVER_FIELDS}}
-            for a in accounts if isinstance(a, dict)]
+    accounts = [a for a in accounts if isinstance(a, dict)]
+    names = [str(a.get("account_name") or "").strip() for a in accounts]
+    # ACL-3720: a waiting change belongs only to the account it would be sent to (`listed_as`), never to a twin.
+    active = [n for n, a in zip(names, accounts) if not a.get("removed_at")]
+    waiting: dict = {}
+    for r in [] if web else load_pending(_email_of(key)):
+        if target := listed_as(active, r["account_name"].strip()):
+            changed = {f: v for f, v in r.items() if f in SERVER_FIELDS}
+            own = _exact(target) == _exact(r["account_name"])           # the exact spelling wins
+            waiting[_exact(target)] = ({**waiting.get(_exact(target), {}), **changed} if own
+                                       else {**changed, **waiting.get(_exact(target), {})})
     removed_now = _since(me(), mark, "remove")
     leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _name_key(n) in removed_now]
-    return [{**a, "removed_at": "pending"} if leaving and hub_name(leaving, str(a.get("account_name") or "").strip())
-            else a for a in rows]
+    left = meant(names, leaving)
+    return [{**a, **waiting.get(_exact(name), {}), **({"removed_at": "pending"} if name in left else {})}
+            for name, a in zip(names, accounts)]
 
 
 def _flush_step(http: Http, key: str) -> dict:
@@ -997,10 +1006,9 @@ def queue_pending(email: str, rows: list[dict], *, edit: bool = False) -> None:
         for row in rows:
             clean = {**_add_row(row), "account_name": str(row.get("account_name") or "").strip()}
             key = _exact(clean["account_name"])
-            if key not in mine:
-                # Ещё не отправленный add уходит с одним пробелом: то же название с другими пробелами - он же.
-                key = next((k for k, r in mine.items() if not (edit and r.get(EDIT))
-                            and _name_key(k) == _name_key(key)), key)
+            if key not in mine and not edit:
+                # Два ещё не отправленных add уходят с одним пробелом: это один аккаунт. Edit - всегда свой.
+                key = next((k for k, r in mine.items() if not r.get(EDIT) and _name_key(k) == _name_key(key)), key)
             if key:
                 old = mine.get(key, {})
                 mine[key] = {**old, **clean, "account_name": (old or clean)["account_name"]}
@@ -1081,7 +1089,11 @@ def _edit_queue(email: str, *, drop: set[str], add: list[str] = [], drop_adds: s
         email = (email or "").lower()
         block[email] = [n for n in block.get(email) or [] if _name_key(n) not in drop] + add
         by_email = _rows_by_owner(data, "by_email")
-        by_email[email] = [r for r in by_email.get(email, []) if _name_key(r["account_name"]) not in drop_adds]
+        # ACL-3720: an add goes out with single spaces, so any spacing of it is the removed account; an edit is sent to
+        # its exact name, so only that one goes.
+        adds = {_name_key(n) for n in drop_adds}
+        by_email[email] = [r for r in by_email.get(email, []) if _exact(r["account_name"]) not in drop_adds
+                           and (r.get(EDIT) or _name_key(r["account_name"]) not in adds)]
         _write_pending_file(by_email, _rows_by_owner(data, "attention"), block)
 
 
@@ -1112,7 +1124,7 @@ def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]
     # A removal still waiting for a name that differs only in spaces stays.
     spelled = {_exact(n) for n in names}
     waiting = [n for n in pending_removals(email) if _name_key(n) in keys and _exact(n) not in spelled]
-    _edit_queue(email, drop=keys, add=waiting + names, drop_adds=keys)
+    _edit_queue(email, drop=keys, add=waiting + names, drop_adds=spelled)
     state = load_state()
     _save_state(state["names"], "", removed=[n for n in state["removed"] if _name_key(n) not in keys] + names)
     key = load_key()
@@ -1128,6 +1140,17 @@ def listed_as(names: "list[str]", name: str) -> "str | None":
     if found:
         return found
     return None if sum(_name_key(n) == _name_key(name) for n in names) > 1 else name
+
+
+def meant(names: "list[str]", queued: "list[str]") -> dict:
+    """ACL-3720: {account of the Hub list: the queued name that stands for it}; a twin of it is not one of them."""
+    out = {}
+    for n in names:
+        if q := hub_name(queued, n):
+            own = listed_as(names, q)
+            if own is not None and (_name_key(n) != _name_key(q) or _exact(own) == _exact(n)):
+                out[n] = q
+    return out
 
 
 def flush_removals(http: Http, key: str) -> dict:
@@ -1147,12 +1170,7 @@ def flush_removals(http: Http, key: str) -> dict:
         active = [str(a.get("account_name") or "").strip() for a in data["accounts"]
                   if isinstance(a, dict) and not a.get("removed_at")]
         # ACL-3720: only the account the name stands for; a second one differing in spaces stays.
-        theirs, unclear = [], [q for q in queued if listed_as(active, q) is None]
-        for n in active:
-            if q := hub_name(queued, n):
-                own = listed_as(active, q)
-                if own is not None and (_name_key(n) != _name_key(q) or _exact(own) == _exact(n)):
-                    theirs.append(n)
+        theirs, unclear = list(meant(active, queued)), [q for q in queued if listed_as(active, q) is None]
         add_notes(email, [{"account_name": q, "reason": "not_removed"} for q in unclear])
         for start in range(0, len(theirs), REMOVE_PART):
             status, _h, _data = http("POST", hub_url() + "/v1/my-accounts/remove",

@@ -7765,6 +7765,9 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
         answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit))
         if answer["status"] == "ok":
             res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
+            if res.get("similar_to"):       # ACL-3720
+                return {"hub": "refused", "hub_message": f"The hub refused it: "
+                        f"{_uacc.similar_refusal(res['similar_to'])}. It is on this computer only."}
             if res.get("status") == "taken":
                 return {"hub": "taken", "hub_message": f"Already at {res.get('by_name') or 'another buyer'} in the hub: "
                         "it was added to this computer only."}

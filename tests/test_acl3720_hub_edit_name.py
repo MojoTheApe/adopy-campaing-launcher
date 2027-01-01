@@ -5,7 +5,8 @@ import pytest
 
 from src.web import account_move
 from src.web import user_accounts as ua
-from tests.test_acl3603_accounts_follow_the_person import A, computer, hub, sign_in  # noqa: F401 - the Hub double
+from tests.test_acl3603_accounts_follow_the_person import (  # noqa: F401 - the Hub double
+    A, _save, computer, hub, shown, sign_in)
 
 ONE, TWO, THREE = "Alpha 1", "Alpha  1", "Alpha   1"
 
@@ -47,11 +48,13 @@ def test_queued_edits_of_both_accounts_stay_apart(signed):
     assert ua.load_pending(A) == []
 
 
-def test_an_edit_of_a_waiting_add_is_still_one_add(signed):
-    ua.queue_pending(A, [{"account_name": TWO}])
-    ua.queue_pending(A, [{"account_name": ONE, "folder_id": "f-1"}], edit=True)
+def test_a_waiting_add_and_an_edit_of_its_twin_stay_two_changes(signed):
+    ua.queue_pending(A, [{"account_name": ONE, "profile_id": "p-9"}])
+    ua.queue_pending(A, [{"account_name": TWO, "folder_id": "f-2"}], edit=True)
+    ua.queue_pending(A, [{"account_name": THREE, "country": "Peru"}])           # another spelling of the waiting add
 
-    assert [(r["account_name"], r["folder_id"], r.get(ua.EDIT)) for r in ua.load_pending(A)] == [(TWO, "f-1", None)]
+    assert [(r["account_name"], r.get("folder_id", ""), r.get("country", ""), bool(r.get(ua.EDIT)))
+            for r in ua.load_pending(A)] == [(ONE, "", "Peru", False), (TWO, "f-2", "", True)]
 
 
 def test_nothing_is_sent_when_the_account_cannot_be_told_apart(signed):
@@ -112,3 +115,65 @@ def test_a_refused_twin_name_is_explained_and_the_local_row_stays(signed, monkey
     rows = [{"state": "add", "account_name": ONE}]
     app._local_add_apply_hub(rows, answer)
     assert rows[0]["state"] == "taken" and rows[0]["error"].startswith("An account named Alpha  1 already exists.")
+
+
+@pytest.mark.parametrize("one", [{}, {"profile_id": "p-1", "folder_id": "f-1"}])
+def test_a_waiting_edit_never_reaches_the_twin_over_several_syncs(hub, computer, monkeypatch, one):
+    computer()
+    hub.give(A, ONE, **one)
+    hub.give(A, TWO, profile_id="p-2")
+    sign_in(A)
+    down = [True]
+
+    def flaky(method, url, headers, raw):
+        if url.endswith("/binding") and down[0]:
+            return 503, {}, {}
+        return hub(method, url, headers, raw)
+
+    monkeypatch.setattr(ua, "_urllib_http", flaky)
+    def one_now():
+        return [{f: row.get(f) or "" for f in ("profile_id", "folder_id", "ad_account_id")}
+                for row in (hub.rows[A][ONE], shown()[ONE])]
+
+    before = one_now()
+    assert _save(account_name=TWO, folder_id="f-2", profile_id="p-2", ad_account_id="act_222222222")["hub"] == "pending"
+    for step in range(4):
+        down[0] = step < 1
+        ua.sync()
+        assert one_now() == before
+    assert hub.rows[A][TWO]["folder_id"] == "f-2" and ua.load_pending(A) == []
+
+
+def test_a_waiting_edit_of_an_account_without_a_twin_is_kept_under_another_spacing(signed):
+    give(signed, TWO)
+    ua.queue_pending(A, [{"account_name": ONE, "folder_id": "f-1"}], edit=True)
+    rows = [dict(signed.rows[A][TWO])]
+
+    assert ua._with_unsent(rows, ua.load_key(), False, 0)[0]["folder_id"] == "f-1"
+
+
+def test_removing_one_account_keeps_the_waiting_edit_of_its_twin(signed):
+    give(signed, ONE, TWO)
+    ua.queue_pending(A, [{"account_name": TWO, "folder_id": "f-2"}], edit=True)
+    ua.queue_pending(A, [{"account_name": THREE}])                  # a waiting add of the removed name goes with it
+
+    ua.remove_accounts([ONE], signed)
+
+    assert [r["account_name"] for r in ua.load_pending(A)] == [TWO]
+
+
+def test_connecting_a_twin_name_says_that_the_name_is_too_similar(hub, computer, monkeypatch):
+    computer()
+    hub.give(A, TWO, profile_id="p-2")
+    sign_in(A)
+
+    def http(method, url, headers, raw):
+        if url.endswith("/add"):
+            return 200, {}, {"results": [{"account_name": "Gamma 1", "status": "taken", "by_name": "Someone Else",
+                                          "similar_to": "Gamma  1"}]}
+        return hub(method, url, headers, raw)
+
+    monkeypatch.setattr(ua, "_urllib_http", http)
+    answer = _save(account_name="Gamma 1", profile_id="p-9", folder_id="f-9")
+
+    assert answer["hub"] == "refused" and "an account named Gamma  1 already exists" in answer["hub_message"]
