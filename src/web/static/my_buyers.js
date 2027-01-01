@@ -485,7 +485,7 @@
   if (typeof MutationObserver === 'function' && document.body) {
     new MutationObserver(function () {
       var root = $('mb-root');
-      if (root && !root.__mbDrawn) { if (S.loaded) draw(); else load(); }   // first shown after a comparison
+      if (root && !root.__mbDrawn) { if (S.loaded) draw(); else if (!S.current) load(); }   // first shown after a comparison
     }).observe(document.body, { childList: true, subtree: true });
   }
 
