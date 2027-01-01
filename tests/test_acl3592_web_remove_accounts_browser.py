@@ -37,7 +37,7 @@ def opened(html):
                     {"label": label, "connected": connected, "assigned": assigned, "local_only": False, "missing": [],
                      "country": "", "ad_account_id": "1", "profile_id": "", "hidden": False}
                     for label, connected, assigned in ROWS]})
-            if path in ("/api/accounts-hidden", "/account-map-remove"):
+            if path == "/account-map-remove":
                 page.posts.append((path, r.request.post_data_json))
                 if page.refuse:
                     return r.fulfill(status=403, json={"detail": WHY})
@@ -61,22 +61,20 @@ def drop(page, label):
 def test_one_account_of_another_person_also_leaves_the_countries(opened, label):
     drop(opened, label).click()
     expect(opened.locator("#ac-msg")).to_contain_text("Removed from ACL")
-    assert opened.posts == [("/account-map-remove", {"account_name": label, "also_unlink": True})]
+    assert opened.posts == [("/account-map-remove", {"account_names": [label], "also_unlink": True})]
 
 
 def test_an_assigned_account_is_removed_as_before(opened):
     drop(opened, "Own").click()
     expect(opened.locator("#ac-msg")).to_contain_text("Removed from ACL")
-    assert opened.posts == [("/account-map-remove", {"account_name": "Own"})]
+    assert opened.posts == [("/account-map-remove", {"account_names": ["Own"], "also_unlink": True})]
 
 
 def test_bulk_removal(opened):
     opened.locator("#ac-check-all").check()
     opened.locator("#ac-bulk-drop").click()
     expect(opened.locator("#ac-msg")).to_contain_text("removed: 3")
-    assert sorted(opened.posts, key=str) == sorted([
-        ("/account-map-remove", {"account_names": ["Mate", "Mate unfinished"], "also_unlink": True}),
-        ("/account-map-remove", {"account_names": ["Own"]})], key=str)
+    assert opened.posts == [("/account-map-remove", {"account_names": [label for label, *_ in ROWS], "also_unlink": True})]
 
 
 def test_a_refusal_is_shown_next_to_the_button(opened):

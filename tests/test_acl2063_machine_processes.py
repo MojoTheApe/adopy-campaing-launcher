@@ -15,7 +15,9 @@ def test_two_real_processes_union_relay_halt_recovery_and_restart(tmp_path):
     helper = Path(__file__).with_name('acl2063_machine_person.py')
     processes = [subprocess.Popen([sys.executable, str(helper), str(settings), person, 'person'],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                 env={**os.environ, 'ACL_CONFIG_DIR': str(tmp_path / person)})
+                                 env={**os.environ, 'ACL_CONFIG_DIR': str(tmp_path / person),
+                                      # ACL-3650: fixed folder names there; one left by an earlier run breaks it
+                                      'LOCALAPPDATA': str(tmp_path / 'appdata')})  # linux-ok: unused outside Windows
                  for person in ('one', 'two')]
     scenario = MachinePeople(tmp_path, ['one', 'two'])
     try:

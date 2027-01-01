@@ -101,29 +101,20 @@ def test_new_account_appended_and_local_only_untouched(env):
     assert ua.load_state()["names"] == ["Server One"]
 
 
-def test_removed_hides_and_keeps_row_then_reassign_unhides(env):
+def test_removed_keeps_the_row_and_reassign_lists_it_again(env):
     write_map(env, [{"account_name": "Acc", "proxy_host": "h"}])
     run(Hub([acc("Acc", ad_account_id="1")], etag='"e1"'))
     run(Hub([acc("Acc", ad_account_id="1", removed_at="2026-11-24T10:00:00Z")], etag='"e2"'))
-    assert hidden_accounts.is_hidden("acc")
+    assert ua.is_removed("acc")
     assert "Acc" in read_map(env) and read_map(env)["Acc"]["proxy_host"] == "h"
     run(Hub([acc("Acc", ad_account_id="1")], etag='"e3"'))
-    assert not hidden_accounts.is_hidden("acc")
+    assert not ua.is_removed("acc")
 
 
-def test_manual_hide_survives_sync(env):
-    # Ревью: юзер сам скрыл назначенный аккаунт — синхронизация его не возвращает
-    write_map(env, [{"account_name": "Acc"}])
-    run(Hub([acc("Acc", ad_account_id="1")], etag='"e1"'))
-    hidden_accounts.set_hidden("Acc", True)
-    run(Hub([acc("Acc", ad_account_id="2")], etag='"e2"'))
-    assert hidden_accounts.is_hidden("acc")
-
-
-def test_removed_local_only_account_is_not_hidden(env):
+def test_a_row_of_this_computer_the_hub_says_removed_is_removed(env):
     write_map(env, [{"account_name": "Mine"}])
     run(Hub([acc("Mine", removed_at="2026-11-24T10:00:00Z")]))
-    assert not hidden_accounts.is_hidden("Mine")
+    assert ua.is_removed("Mine") and "Mine" in read_map(env)
 
 
 def test_304_does_nothing(env):
