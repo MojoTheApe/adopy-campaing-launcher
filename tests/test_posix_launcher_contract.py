@@ -67,7 +67,8 @@ def test_update_uses_only_the_promoted_channel_and_gate() -> None:
     # ACL-3211: the no-prompt fetch lives in its own file (the call line keeps the
     # old fetch line's byte length, see test_acl3211_launcher_offsets.py).
     assert "if ! sh scripts/acl_launcher_git_fetch.sh; then" in launcher
-    assert "exec git -c core.askPass= fetch --quiet origin main --tags" in _text(
+    # ACL-3222: that file runs the fetch under a time limit.
+    assert 'acl_git_fetch.py" -c core.askPass= fetch --quiet origin main --tags' in _text(
         "scripts/acl_launcher_git_fetch.sh")
     assert "scripts/acl_update_gate.py --candidate origin/main" in launcher
     assert "git merge --ff-only origin/main" in launcher

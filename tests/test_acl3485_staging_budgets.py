@@ -254,3 +254,29 @@ def test_ambiguous_readback_cannot_confirm_save(env, tmp_path, monkeypatch):
     assert len(w.meta.posts) == 1
     assert final["affected"][0]["result"] == "unknown"
     assert final["state"] != "Succeeded"
+
+
+def test_one_budget_that_cannot_be_changed_is_named_and_the_rest_is_saved(env, tmp_path, monkeypatch):
+    """ACL-3631: the reason stands beside its object, the others are not refused with it."""
+    setup, _ = env
+    w = setup(single.World(tmp_path))
+    done = []
+    monkeypatch.setattr(budgets.api, "_refresh_after_write", lambda op, sess: done.append([a["id"] for a in op["affected"]]))
+    monkeypatch.setattr(budgets.api, "_refresh_after_release", lambda op: done.append("read again"))
+    body = {**request(), "targets": [single.t("campaign", single.CAMP_CBO), single.t("campaign", "999000999")]}
+    op, code = budgets.dispatch("preview", body)
+    assert code == 200 and [a["id"] for a in op["affected"]] == [single.CAMP_CBO]
+    assert op["skipped"][0]["id"] == "999000999" and op["skipped"][0]["reason"]
+    confirm(op)
+    assert budgets.dispatch("status", op)[0]["state"] == "Succeeded"
+    assert [path for path, _ in w.meta.posts] == ["/" + single.CAMP_CBO]
+    assert done == [[single.CAMP_CBO], "read again"]                 # the saved list gets the budget, as on the Desktop
+
+
+def test_nothing_to_change_gives_the_reason_and_nothing_to_confirm(env, tmp_path):
+    setup, _ = env
+    w = setup(single.World(tmp_path))
+    op, code = budgets.dispatch("preview", {**request(), "targets": [single.t("campaign", "999000999")]})
+    assert code == 200 and not op["affected"] and op["skipped"] and not budgets._bindings
+    assert budgets.dispatch("execute", dict(revision_id=op["revision_id"], idempotency_key="key-0000001"))[1] == 403
+    assert not w.meta.posts

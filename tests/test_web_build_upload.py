@@ -71,7 +71,13 @@ def _minimal_report() -> dict:
     }
 
 
+def _own_account(monkeypatch) -> None:
+    """ACL-3601: the Builder (and so its error panel) shows only the person's accounts; here MX-acc-1 is one."""
+    monkeypatch.setattr("src.web.app._own_desktop_accounts", lambda: lambda label: True)
+
+
 def test_build_upload_requires_strategy(monkeypatch) -> None:
+    _own_account(monkeypatch)
     monkeypatch.setattr(
         "src.web.app.get_cached_report",
         lambda **kw: (_minimal_report(), None, []),
@@ -106,6 +112,7 @@ def test_build_upload_renders_form_controls() -> None:
 
 
 def _upload(monkeypatch, extra):
+    _own_account(monkeypatch)
     monkeypatch.setattr("src.web.app.get_cached_report", lambda **kw: (_minimal_report(), None, []))
     request = MagicMock()
     request.form = AsyncMock(return_value=FormData(

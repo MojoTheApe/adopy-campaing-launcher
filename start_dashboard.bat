@@ -353,5 +353,6 @@ setlocal EnableDelayedExpansion
 if defined GIT_SSH_COMMAND set "SSH_CMD=!GIT_SSH_COMMAND!"
 if not defined SSH_CMD if not defined GIT_SSH set "SSH_CMD=ssh"
 if defined SSH_CMD set "GIT_SSH_COMMAND=!SSH_CMD! -o BatchMode=yes"
-git -c core.askPass= fetch --quiet origin main --tags
+REM The fetch has a time limit (ACL-3222): git itself would wait for ever.
+.venv\Scripts\python.exe scripts\acl_git_fetch.py -c core.askPass= fetch --quiet origin main --tags
 exit /b !errorlevel!

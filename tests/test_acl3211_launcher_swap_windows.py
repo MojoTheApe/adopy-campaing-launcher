@@ -21,18 +21,21 @@ import pytest
 from tests.acl3211_launcher_harness import base_env
 from tests.acl3211_launcher_swap import pre_safe_release_tag
 from tests.acl3211_launcher_swap import (
-    PORT_BUSY, UPDATED, crlf, current, make_update, normalized, pre_helper_release_tag, release_tag, released,
+    PORT_BUSY, RUNNER, UPDATED, crlf, current, make_update, normalized, pre_helper_release_tag, release_tag, released,
+    released_launcher,
 )
 
 # ACL-1582: файл идёт только в Windows-задание CI; причина — в маркере.
 pytestmark = pytest.mark.windows_only(reason="runs start_dashboard.bat in cmd.exe while git replaces it")
 
-_FAKE_PY = r"""import os, sys
+_FAKE_PY = r"""import os, subprocess, sys
 
 def main():
     args = " ".join(sys.argv[1:])
     with open(os.environ["SIM_LOG"], "a", encoding="utf-8") as log:
         log.write("PY " + args + chr(10))
+    if "acl_git_fetch.py" in args:  # the real fetch limiter (ACL-3222)
+        return subprocess.call([os.environ["REAL_PY"], *sys.argv[1:]])
     return 1 if "check-active" in args else 0
 """
 _FAKE_CURL = "import sys\n\ndef main():\n    return 7\n"
@@ -49,12 +52,6 @@ def _exe(scripts, folder: Path, name: str, module: str) -> Path:
     exe = [m for m in made if m.endswith(name + ".exe")]
     assert exe, made
     return Path(exe[0])
-
-
-@pytest.fixture(scope="module")
-def newest():
-    """Последний выпуск — то, что сейчас запущено у машин."""
-    return release_tag()
 
 
 @pytest.fixture(scope="module", params=("newest", "pre-helper"))
@@ -78,12 +75,15 @@ def fakes(tmp_path):
     return bin_dir, _exe(scripts, python_dir, "python", "fakepy")
 
 
-def _simulate(root: Path, fakes, old: bytes, new: bytes) -> dict[str, str]:
+def _simulate(root: Path, fakes, old: bytes, new: bytes, tag: str = "") -> dict[str, str]:
+    """`tag` — the installed release, so its helper files are present; else this branch's."""
+    extra = released_launcher("start_dashboard.bat", tag) if tag else {RUNNER: current(RUNNER)}
+    installed = {name: data for name, data in extra.items() if name != "start_dashboard.bat"}
     root.mkdir(parents=True)
     bin_dir, python = fakes
     env = base_env(root)
-    checkout, before, after = make_update(root, env, {"start_dashboard.bat": old},
-                                          {"start_dashboard.bat": new})
+    checkout, before, after = make_update(root, env, {**installed, "start_dashboard.bat": old},
+                                          {**installed, "start_dashboard.bat": new, RUNNER: current(RUNNER)})
     local = root / "localappdata"
     (local / "ACL").mkdir(parents=True)
     (local / "ACL" / "update_once").write_text("", encoding="utf-8")
@@ -93,7 +93,7 @@ def _simulate(root: Path, fakes, old: bytes, new: bytes) -> dict[str, str]:
         shutil.copyfile(python, target)
     log = root / "sim.log"
     env.update({"PATH": str(bin_dir) + os.pathsep + env["PATH"], "PYTHONPATH": str(bin_dir),
-                "SIM_LOG": str(log), "LOCALAPPDATA": str(local), "TEMP": str(root), "TMP": str(root)})
+                "SIM_LOG": str(log), "REAL_PY": sys.executable, "LOCALAPPDATA": str(local), "TEMP": str(root), "TMP": str(root)})
     result = subprocess.run(["cmd.exe", "/d", "/c", str(checkout / "start_dashboard.bat")], cwd=checkout,
                             env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=checkout, env=env, capture_output=True,
@@ -108,8 +108,8 @@ def _simulate(root: Path, fakes, old: bytes, new: bytes) -> dict[str, str]:
 
 def test_the_released_bat_launcher_updates_to_this_branch_and_goes_on(swap_base, fakes, tmp_path):
     old = released("start_dashboard.bat", swap_base)
-    swap = _simulate(tmp_path / "swap", fakes, old, current("start_dashboard.bat"))
-    control = _simulate(tmp_path / "control", fakes, old, old)
+    swap = _simulate(tmp_path / "swap", fakes, old, current("start_dashboard.bat"), swap_base)
+    control = _simulate(tmp_path / "control", fakes, old, old, swap_base)
 
     assert control["updated"] == "True" and UPDATED in control["stdout"], control
     assert PORT_BUSY in control["stdout"], control
@@ -118,11 +118,12 @@ def test_the_released_bat_launcher_updates_to_this_branch_and_goes_on(swap_base,
 
 def test_a_launcher_shifted_by_a_few_bytes_breaks_the_same_run(fakes, tmp_path):
     """Контроль самой симуляции: сдвиг байтов (как в первой версии PR, −11 Б) ломает прогон."""
-    old = released("start_dashboard.bat", pre_safe_release_tag("start_dashboard.bat"))
+    tag = pre_safe_release_tag("start_dashboard.bat")
+    old = released("start_dashboard.bat", tag)
     shifted = old.replace(b"title Adopy Campaign Manager", b"title ACL", 1)
     assert len(shifted) != len(old)
-    broken = _simulate(tmp_path / "shifted", fakes, old, shifted)
-    control = _simulate(tmp_path / "control", fakes, old, old)
+    broken = _simulate(tmp_path / "shifted", fakes, old, shifted, tag)
+    control = _simulate(tmp_path / "control", fakes, old, old, tag)
 
     assert broken != control
     assert UPDATED not in broken["stdout"], broken

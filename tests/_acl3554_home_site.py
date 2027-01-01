@@ -74,7 +74,8 @@ def answer(df=None, *, stats=True, team_list=None, goals=GOALS) -> dict:
         if row["mine"]:
             row["account_key"] = web._account_names.account_key(row["account"])
             row["budget_day"] = BUDGETS.get((row["account"], row["adset"][-1]))
-    return {"period": {"from": "2026-12-01", "to": "2026-12-28"}, "stats_time": None, **data}
+    return {"period": {"from": "2026-12-01", "to": "2026-12-28"}, "stats_time": None,
+            "accounts_without_spend": {"available": True, "items": []}, **data}
 
 
 def amap(monkeypatch, tmp_path, accounts=MY_ACCOUNTS) -> dict:
@@ -116,9 +117,17 @@ def render(monkeypatch, tmp_path, view, role: str = "", email: str = "") -> str:
 
 
 def open_accounts(page) -> None:
-    """ACL-3596: the campaigns of Company traffic stand under closed accounts; opens every one that is drawn."""
-    page.evaluate("""() => { let b;
-      while ((b = document.querySelector('#ct-body [data-ct-account][aria-expanded="false"]'))) b.click(); }""")
+    """ACL-3596: the campaigns of Company traffic stand under closed accounts; opens every one of the open countries.
+    ACL-3629: with Expand all, which shows the rows of the feed and reads no account; the other countries stay closed."""
+    page.evaluate("""() => {
+      const open = () => [...document.querySelectorAll('#ct-body [data-ct-country][aria-expanded="true"]')].map(b => b.dataset.ctCountry);
+      const before = open();
+      const all = document.querySelector('#ct-body [data-ct-fold="open"]');
+      if (!all) return;
+      all.click();
+      for (const country of open().filter(c => !before.includes(c)))
+        document.querySelector(`#ct-body [data-ct-country="${CSS.escape(country)}"]`).click();
+    }""")
 
 
 class Site:
@@ -139,6 +148,8 @@ class Site:
                 return r.fulfill(path=str(asset))
         if request.resource_type == "script":
             return r.fulfill(content_type="application/javascript", body="")
+        if path == "/api/company-traffic/account":       # ACL-3629: this stand has no contents, so the rows stay
+            return r.fulfill(status=503, json={"error": "Not in this stand."})
         if path == "/api/company-traffic":
             self.asked.append(url.query)
             return r.fulfill(status=self.status, json=self.traffic)

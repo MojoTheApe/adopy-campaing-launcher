@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 STARTED = "HARNESS: dashboard starts on the current version"
 HELPER = "scripts/acl_launcher_git_fetch.sh"
+RUNNER = "scripts/acl_git_fetch.py"  # the fetch time limit (ACL-3222)
 HELPER_CALL = "sh " + HELPER
 BAT_LABEL = ":git_fetch_origin_main_noprompt"
 PROJECT_URL = "https://github.com/maragents/adopy-campaing-launcher.git"

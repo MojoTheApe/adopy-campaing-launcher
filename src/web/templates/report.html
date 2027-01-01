@@ -2432,8 +2432,6 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .amap .amap-state .amap-btn { border: 1px solid var(--adopy-control-border); }
     .amap-avail-inactive td { color: var(--muted); }
     .amap-avail-rule { padding: 0.35rem 0.8rem 0.5rem; font-size: var(--adopy-text-sm); color: var(--muted); }
-    .amap-avail-hidden { margin: 0 0.8rem 0.6rem; }
-    .amap-avail-hidden > summary { cursor: pointer; font-size: var(--adopy-text-table); color: var(--muted); padding: 0.3rem 0; }
     /* ── Календарь периода ────────────────────────────────────────────
        Дни, которых нет в книге, не кликаются. Предлагать полный месяц, когда
        в файле два дня, — значит приглашать выбрать день и решить, что аккаунты
@@ -3172,14 +3170,6 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     .acc-bulk.on { display: flex; }
 
-    /* Спрятанное видно счётчиком: список, молча глотающий строки, хуже
-       длинного списка. */
-    .acc-hidden-bar {
-      display: flex; align-items: center; gap: var(--space-sm);
-      margin: 0 0 var(--space-sm);
-      color: var(--muted); font-size: var(--adopy-text-table);
-    }
-
     @media (max-width: 860px) {
       .acc-form { grid-template-columns: 1fr; }
       .acc-manual.open { grid-template-columns: 1fr; }
@@ -3807,8 +3797,6 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     .cbd-remove-selected:disabled { opacity: 0.55; cursor: default; }
     .cbd-remove-msg { flex-basis: 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
-    .cbd-hidden-note { font-size: 12px; color: var(--muted); }
-    .cbd-hidden-note button { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
     .cbd-root .cbd-foot .cbd-publish-all:disabled {
       background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
       border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
@@ -8509,11 +8497,17 @@ window.cbLayout = (function () {
 
   /* Статус аккаунта из того, что страница знает сегодня: идёт ли сборка и
      что говорит сохранённая настройка аккаунта (ссылка, поля карты). */
-  function accountState(pf, busy) {
+  function accountState(pf, busy, countryKey) {
     if (busy) return { state: 'busy', sign: '', why: 'Being built now' };
     if (!pf) return { state: 'wait', sign: '·', why: 'Account settings are not loaded' };
     var missing = [];
-    if (pf.link_status !== 'tracking') missing.push('tracking link');
+    var link = pf.link_status;
+    /* ACL-3255: этот блок страны — своя ссылка карты, иначе ссылка аккаунта (как в его Pre-flight). */
+    if (countryKey) {
+      var own = pf.links_status || {};
+      link = Object.prototype.hasOwnProperty.call(own, countryKey) ? own[countryKey] : (pf.account_link_status || pf.link_status);
+    }
+    if (link !== 'tracking') missing.push('tracking link');
     (pf.missing_map_fields || []).forEach(function (f) { missing.push(f); });
     if (missing.length) return { state: 'warn', sign: '!', why: 'Needs setup: ' + missing.join(', ') };
     return { state: 'ok', sign: '✓', why: 'Account is configured' };
@@ -10278,28 +10272,30 @@ window.cbMetaCaps = (function () {
  * подключения. Страница знает, какие аккаунты к какой стране привязаны,
  * — её и спрашиваем.
  */
-/* ACL-3178: «hidden in builder» на сервере — отдельно от дерева: дерево само на сервер не ходит
+/* ACL-3178 / ACL-3601: «убран из страны» на сервере — отдельно от дерева: дерево само на сервер не ходит
    (test_the_builder_tree), оно зовёт этот модуль, как amapSend для «+ Country». */
 window.cbBuilderHidden = (function () {
-  /* fetch с пределом: зависший сервер не должен держать Undo вечно. */
+  /* fetch с пределом: зависший сервер не должен держать Undo вечно. ACL-3195: запрос не обрывается —
+     сервер его всё равно выполнит; поздний ответ отдаётся в err.late, чтобы экран пришёл к тому же. */
   function within(url, opts, ms) {
-    var ctl = ms && typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
-    return fetch(url, Object.assign({}, opts || {}, ctl ? { signal: ctl.signal } : {})).then(function (r) {
-      clearTimeout(timer);
+    var answer = fetch(url, opts || {}).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (!r.ok || !d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + r.status));
         return d;
       });
-    }, function (err) {
-      clearTimeout(timer);
-      throw (err && err.name === 'AbortError') ? new Error('no answer in ' + Math.round(ms / 1000) + ' s') : err;
+    });
+    if (!ms) return answer;
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        var err = new Error('no answer in ' + Math.round(ms / 1000) + ' s');
+        err.late = answer;
+        reject(err);
+      }, ms);
+      answer.then(function (d) { clearTimeout(timer); resolve(d); },
+                  function (err) { clearTimeout(timer); reject(err); });
     });
   }
   return {
-    list: function (country) {
-      return within('/api/builder-hidden?country=' + encodeURIComponent(country));
-    },
     send: function (action, country, accounts, ms) {
       return within('/api/builder-hidden', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -10663,6 +10659,12 @@ window.cbTree = (function () {
   }
 
   function flushBuildRefresh() {
+    // ACL-3551: the functions used below are defined later in the page. A frame that runs while the page is still
+    // loading keeps what was queued (buildFrame stays set, so no second frame) and applies it once the page is ready.
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', flushBuildRefresh, { once: true });
+      return;
+    }
     var keys = Array.from(buildKeys);
     var locksChanged = buildLocksChanged;
     buildFrame = null;
@@ -10696,6 +10698,14 @@ window.cbTree = (function () {
     }
   }
 
+  /* ACL-3255: только аккаунт с блоками в нескольких странах оценивается по ссылке своей страны;
+     у аккаунта одной страны ключа нет — общее состояние, как было. */
+  function linkCountry(a) {
+    var blocks = Array.prototype.filter.call(document.querySelectorAll('.cb-acc-row[data-acc-label]'),
+      function (row) { return row.dataset.accLabel === a.account; });
+    return blocks.length > 1 && a.form ? a.form.dataset.countryKey : '';
+  }
+
   /* Значок аккаунта (идёт ли сборка, настроен ли) обновляется на месте, как и
      галочки: сборка стартует и кончается без перерисовки дерева. */
   function refreshAccountStates() {
@@ -10709,7 +10719,7 @@ window.cbTree = (function () {
       var a = map[box.dataset.acc];
       var dot = box.querySelector('.cbd-acc-state');
       if (!a || !dot) return;
-      var st = L.accountState(window.ACCOUNT_PREFLIGHT && window.ACCOUNT_PREFLIGHT[a.account], tickLocked(a));
+      var st = L.accountState(window.ACCOUNT_PREFLIGHT && window.ACCOUNT_PREFLIGHT[a.account], tickLocked(a), linkCountry(a));
       var tick = box.querySelector('.cbd-acc-tick-box');
       if (tick) {
         var on = a.campaigns.filter(function (c) { return picked(c.slot); }).length;
@@ -10765,14 +10775,13 @@ window.cbTree = (function () {
      Те же галочки, что у публикации: отмеченные карточки уходят из билдера
      тем же путём, что «×» (cbRemoveSlot → надгробие cbKeep), а аккаунт,
      отмеченный целиком, по второму вопросу уходит из билдера этой страны
-     (список «hidden in builder» на сервере: книга статистики иначе вернула бы
+     (сервер снимает связь со страной и помнит это: книга статистики иначе вернула бы
      его). Meta, карта аккаунтов и вкладка Accounts не трогаются никогда.
      Карточки аккаунта, который сейчас собирается, пропускаются с причиной.
      Undo 10 с возвращает карточки под НОВЫМ id: старый id лежит надгробием. */
   var REMOVE_UNDO_MS = 10000, HIDE_WAIT_MS = 15000;
   var SKIP_BUSY = 'being built now — wait for the run or press Stop';
   var removing = false, removeEntry = null, removeToastEl = null, removeToastTimer = 0;
-  var hiddenState = { country: '', name: '', accounts: [] }, hiddenSeq = 0;
 
   /* Аккаунт отмечен целиком: все его кампании отмечены. Аккаунт без кампаний
      в рейле не рисуется (см. paint), поэтому отметить его здесь нечем. */
@@ -10829,7 +10838,6 @@ window.cbTree = (function () {
         ? 'The selected campaigns are ' + SKIP_BUSY
         : 'Remove the selected campaigns from the builder. Nothing is changed in Meta.';
     }
-    paintHidden();
   }
 
   function removeMsg(text) {
@@ -10873,9 +10881,10 @@ window.cbTree = (function () {
       if (!yes) return false;
       if (!plan.accounts.length) return true;
       var k = plan.accounts.length;
-      return window.aclConfirm(plan.accounts.map(function (a) { return a.account; }).join('\n')
-        + '\n\nStatistics, the account map and Meta are not changed. «show» under the builder brings '
-        + (k === 1 ? 'it' : 'them') + ' back.', {
+      return window.aclConfirm(plan.accounts.map(function (a) { return a.account + ' — ' + a.country; }).join('\n')
+        + '\n\n' + (k === 1 ? 'The account leaves this country' : 'Each account leaves its country')
+        + ' on Home and in the Builder, on every computer. '
+        + 'Statistics and Meta are not changed.', {
         title: 'Also remove ' + (k === 1 ? 'this account' : 'these ' + k + ' accounts') + ' from the builder?',
         okLabel: 'Remove ' + (k === 1 ? 'account' : 'accounts'), cancelLabel: 'Campaigns only'
       }).then(function (alsoAccounts) { withAccounts = !!alsoAccounts; return true; });
@@ -10907,7 +10916,7 @@ window.cbTree = (function () {
       var chosen = emptyPickedAccount(cid, account);
       if (!chosen) { removeMsg('Pick an empty account that is not being built. Accounts with campaigns use Remove selected.'); return; }
       removing = true;
-      window.aclConfirm(account + ' — ' + chosen.country + '\n\nRemove this empty account from the builder? Statistics, the account map and Meta stay unchanged.', {
+      window.aclConfirm(account + ' — ' + chosen.country + '\n\nRemove this empty account from the builder? It leaves this country on Home and in the Builder, on every computer. Statistics and Meta are not changed.', {
         title: 'Remove 1 account from the builder?', okLabel: 'Remove account', danger: true
       }).then(function (yes) {
         if (!yes) return;
@@ -10960,14 +10969,14 @@ window.cbTree = (function () {
     paint();
     var nc = entry.camps.length, na = accounts.length;
     var head = nc ? 'Removed ' + nc + (nc === 1 ? ' campaign' : ' campaigns') + ' from the builder' : 'Removing 1 empty account from the builder';
-    removeToast(head, entry, { notes: na ? ['Hiding ' + na + (na === 1 ? ' account' : ' accounts') + '…'] : [] });
+    removeToast(head, entry, { notes: na ? ['Removing ' + na + (na === 1 ? ' account' : ' accounts') + ' from the country…'] : [] });
     if (na) {
       entry.hidePromise = hideAccounts(accounts, entry).then(function (ok) {
         /* Тост говорит то, что сервер сделал, а не то, что просили. */
         var done = entry.accounts.length;
-        setToastNotes(entry, done ? [done + (done === 1 ? ' account' : ' accounts') + ' removed from the builder.'] : [],
-                      ok ? [] : ['Could not hide ' + (na - done === 1 ? 'an account' : (na - done) + ' accounts')
-                                  + ' in the builder — see the message under the rail.']);
+        setToastNotes(entry, done ? [done + (done === 1 ? ' account' : ' accounts') + ' removed from the country.'] : [],
+                      ok ? [] : ['Could not remove ' + (na - done === 1 ? 'an account' : (na - done) + ' accounts')
+                                  + ' from the country — see the message under the rail.']);
         return ok;
       });
     }
@@ -10994,23 +11003,58 @@ window.cbTree = (function () {
     accounts.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
     return Promise.all(Object.keys(byCountry).map(function (country) {
       var list = byCountry[country];
-      return window.cbBuilderHidden.send('hide', country, list.map(function (a) { return a.account; }), HIDE_WAIT_MS)
-      .then(function () {
-        if (entry.used) return true;   /* Undo нажали раньше ответа: строки не снимаем */
+      var names = list.map(function (a) { return a.account; });
+      function takeRows() {
+        var building = [];
         list.forEach(function (a) {
+          if (!a.row.isConnected) return;
+          if (tickLocked({ form: a.form })) { building.push(a.account); return; }
           entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
                                 country: a.country, account: a.account });
           a.row.remove();
         });
+        if (building.length) keepShown(building);
+      }
+      /* ACL-3195: сборка началась, пока hide ждал ответа. Строка остаётся на экране, значит и на
+         сервере аккаунт не должен быть спрятан (как в ACL-3178), иначе он пропал бы после reload. */
+      function keepShown(building) {
+        answered(postPutBack(country, building)).then(function () {
+          removeMsg(building.join(', ') + (building.length > 1 ? ' are' : ' is')
+            + ' being built now, so ' + (building.length > 1 ? 'they stay' : 'it stays') + ' in the country.');
+        }, function (err) { unhideFailed(building, err); });
+      }
+      function unhideFailed(accounts, err) {
+        removeMsg('Could not bring ' + accounts.join(', ') + ' back in the builder: '
+          + ((err && err.message) || err) + ' — put it into the country again on Home.');
+      }
+      function failed(err) {
+        removeMsg('Could not remove the account from the country: ' + ((err && err.message) || err)
+          + '. Its campaigns were removed; the account stays.');
+        return false;
+      }
+      /* ACL-3195: ответ пришёл после предела. Экран следует за сервером; после Undo спрятанное
+         снимаем ещё раз: первый unhide мог обогнать этот hide. */
+      function late() {
+        if (entry.used) {
+          answered(postPutBack(country, names)).catch(function (err) { unhideFailed(names, err); });
+          return;
+        }
+        removeMsg('');
+        takeRows();
+        paint();
+      }
+      return window.cbBuilderHidden.send('hide', country, names, HIDE_WAIT_MS)
+      .then(function () {
+        if (!entry.used) takeRows();   /* Undo нажали раньше ответа: строки не снимаем */
         return true;
       }, function (err) {
-        removeMsg('Could not hide the account in the builder: ' + ((err && err.message) || err)
-          + '. Its campaigns were removed; the account stays.');
+        if (!err.late) return failed(err);
+        err.late.then(late, failed);
+        removeMsg('No answer yet about removing ' + names.join(', ') + ' from the country. The builder updates when it arrives.');
         return false;
       });
     })).then(function (all) {
       paint();
-      loadHidden();
       return all.every(Boolean);
     });
   }
@@ -11062,8 +11106,13 @@ window.cbTree = (function () {
     }, o.warn ? 20000 : REMOVE_UNDO_MS);
   }
 
-  function postUnhide(country, accounts) {
+  function postPutBack(country, accounts) {
     return window.cbBuilderHidden.send('unhide', country, accounts, HIDE_WAIT_MS);
+  }
+
+  /* ACL-3195: ответ позже предела — ещё не отказ: ждём, что на самом деле ответит сервер. */
+  function answered(sent) {
+    return sent.catch(function (err) { if (err && err.late) return err.late; throw err; });
   }
 
   function undoRemoval(entry) {
@@ -11085,7 +11134,7 @@ window.cbTree = (function () {
     hideRemoveToast();
     /* Карточки — сразу: они от сервера не зависят. Аккаунты — после ответа на hide
        (иначе unhide мог бы обогнать hide), но не дольше HIDE_WAIT_MS на каждый шаг. */
-    var notes = [], lost = [], forms = [];
+    var notes = [], lost = [], forms = [], waiting = false;
     entry.camps.forEach(function (c) {
       if (!c.form || !c.form.isConnected) { lost.push(c); return; }
       restoreCard(c, forms);
@@ -11109,10 +11158,17 @@ window.cbTree = (function () {
       entry.targets.forEach(function (a) { (byCountry[a.country] = byCountry[a.country] || []).push(a); });
       return Promise.all(Object.keys(byCountry).map(function (country) {
         var names = byCountry[country].map(function (a) { return a.account; });
-        return postUnhide(country, names).then(function () { return names; }, function (err) {
+        return postPutBack(country, names).then(function () { return names; }, function (err) {
           if (window.console) console.warn('ACL-3178: unhide failed', err);
-          notes.push('Could not bring ' + names.join(', ') + ' back in the builder: ' + ((err && err.message) || err)
-            + ' — use «show» under the builder.');
+          function text(e) {
+            return 'Could not bring ' + names.join(', ') + ' back in the builder: ' + ((e && e.message) || e)
+              + ' — put it into the country again on Home.';
+          }
+          if (err.late) {   /* ACL-3195: медленный ответ не называем отказом */
+            waiting = true;
+            notes.push('No answer yet about bringing ' + names.join(', ') + ' back in the builder.');
+            err.late.catch(function (e) { removeMsg(text(e)); });
+          } else notes.push(text(err));
           return [];
         });
       }));
@@ -11131,9 +11187,8 @@ window.cbTree = (function () {
       });
       if (late.length) settleForms(late, entry, notes);
       if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
-      loadHidden();
       var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
-      removeToast(entry.emptyAccount ? (shown.length ? 'Restored 1 account' : 'Could not restore the account') : 'Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
+      removeToast(entry.emptyAccount ? (shown.length ? 'Restored 1 account' : waiting ? 'Restoring the account' : 'Could not restore the account') : 'Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
         + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),
         null, { warn: notes.length > 0, notes: notes });
       return true;
@@ -11164,52 +11219,7 @@ window.cbTree = (function () {
     paint();
   }
 
-  /* «Hidden in builder: N · show» для страны, выбранной внизу рейла. */
-  function hiddenCountry() {
-    var sel = foot.querySelector('.cbd-pick-country');
-    var cid = (sel && sel.value) || currentCountry();
-    return { cid: cid, name: realCountryName(cid, null) };
-  }
-
-  function loadHidden() {
-    var where = hiddenCountry();
-    var seq = ++hiddenSeq;
-    if (!where.name || !window.cbBuilderHidden) { hiddenState = { country: where.cid, name: '', accounts: [] }; paintHidden(); return Promise.resolve(); }
-    return window.cbBuilderHidden.list(where.name).then(function (d) {
-      if (seq !== hiddenSeq) return;
-      hiddenState = { country: where.cid, name: where.name, accounts: d.accounts || [] };
-      paintHidden();
-    }, function (err) {
-      /* счётчик не важнее билдера: без ответа его нет, но и чужой страны он не показывает */
-      if (window.console) console.warn('ACL-3178: hidden list unavailable', err);
-      if (seq !== hiddenSeq) return;
-      hiddenState = { country: where.cid, name: where.name, accounts: [] };
-      paintHidden();
-    });
-  }
-
-  function paintHidden() {
-    var note = foot.querySelector('.cbd-hidden-note');
-    if (!note) return;
-    var n = hiddenState.accounts.length;
-    note.hidden = !n;
-    var count = note.querySelector('.cbd-hidden-count');
-    if (count) count.textContent = 'Hidden in builder: ' + n;
-    note.title = n ? hiddenState.accounts.join(', ') : '';
-  }
-
-  function showHidden() {
-    if (!hiddenState.name || !hiddenState.accounts.length) return;
-    postUnhide(hiddenState.name, hiddenState.accounts).then(function () {
-      location.reload();
-    }, function (err) {
-      removeMsg('Could not bring the hidden accounts back: ' + ((err && err.message) || err));
-    });
-  }
-
-  window.cbdBulkRemove = { plan: deletePlan, undo: function () { return undoRemoval(removeEntry); },
-                           loadHidden: loadHidden };
-  setTimeout(loadHidden, 0);
+  window.cbdBulkRemove = { plan: deletePlan, undo: function () { return undoRemoval(removeEntry); } };
 
   /* ── отрисовка ────────────────────────────────────────────────────── */
 
@@ -11279,7 +11289,7 @@ window.cbTree = (function () {
     var key = g.country + '|' + a.account;
     var closed = folded.indexOf(key) !== -1;
     var pf = window.ACCOUNT_PREFLIGHT && window.ACCOUNT_PREFLIGHT[a.account];
-    var st = L.accountState(pf, tickLocked(a));
+    var st = L.accountState(pf, tickLocked(a), linkCountry(a));
     var name = aclEscHtml(a.account);
     return '<div class="cbd-acc" data-acc="' + aclEscHtml(key) + '" data-collapsed="' + (closed ? '1' : '0') + '">'
       + '<div class="cbd-account">'
@@ -11690,8 +11700,6 @@ window.cbTree = (function () {
       + '<span class="cbd-new-msg"></span>'
       + '</div>'
       + '<button type="button" class="cbd-add" data-act="connect-picked">+ Account in selected country</button>'
-      + '<span class="cbd-hidden-note" hidden><span class="cbd-hidden-count"></span> · '
-      + '<button type="button" data-act="hidden-show">show</button></span>'
       + '</div>';
     foot.hidden = false;
     // Та же разметка, что и в прошлый раз, - узлы остаются теми же.
@@ -13028,8 +13036,6 @@ window.cbTree = (function () {
         .finally(function () { archivePending = false; hit.disabled = false; refreshTicks(); });
     } else if (act === 'remove-selected') {
       removeSelected();
-    } else if (act === 'hidden-show') {
-      showHidden();
     } else if (act === 'add-here') {
       var trustedHere = e.isTrusted;
       whenBuilt(hit.dataset.country, function () {
@@ -13111,7 +13117,7 @@ window.cbTree = (function () {
   });
 
   foot.addEventListener('change', function (e) {
-    if (e.target.classList.contains('cbd-pick-country')) { paintAccounts(); loadHidden(); }
+    if (e.target.classList.contains('cbd-pick-country')) paintAccounts();
   });
 
   /* ACL-2658: галочка аккаунта — отметить все его кампании (кроме собираемых сейчас) или снять
@@ -13151,7 +13157,7 @@ window.cbTree = (function () {
     var sel = foot.querySelector('.cbd-pick-country');
     if (!id || !sel) return;
     for (var i = 0; i < sel.options.length; i += 1) {
-      if (sel.options[i].value === id) { sel.value = id; paintAccounts(); loadHidden(); return; }
+      if (sel.options[i].value === id) { sel.value = id; paintAccounts(); return; }
     }
   });
 
@@ -16139,6 +16145,7 @@ function amapRefreshCountryLines(per) {
       if (count) count.textContent = (map.querySelectorAll('details.amap-country[data-country]').length || map.querySelectorAll('.aov-block').length) + ' countries · numbers from ' + AMAP_SOURCE;
       if (typeof amapWatchOpen === 'function') amapWatchOpen();
       if (typeof amapSearchApply === 'function') amapSearchApply();
+      if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627
     });
 }
 
@@ -18057,6 +18064,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     return false;
   }
   if (data && data.ok) {
+    /* ACL-3195: связь сохранена, но аккаунт остался спрятан в билдере — сказать до перерисовки. */
+    if (data.warning) await aclAlert(data.warning, { title: 'Linked' });
     /* ACL-2560: Home перерисовывает себя сам (onOk), остальные места — перезагрузка как раньше */
     if (typeof onOk === 'function') { await onOk(); return true; }
     location.reload(); return true;
@@ -18091,7 +18100,13 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
    только через textContent/value. Заметки никуда не отправляются, кроме
    локального POST /api/account-notes. */
 (function () {
-  var MAX = 10000, SEL = 'td.amap-acct-note';
+  var MAX = 10000, SEL = '.amap-acct-note';          // ACL-3630: a table cell below, a field in Company traffic
+  var failed = {};                                   // kind|key → the text that was not saved, and why
+  function told(kind, key, text, error) {
+    document.dispatchEvent(new CustomEvent('acl:note-state', { detail: { kind: kind, key: key, text: text, error: error || '' } }));
+  }
+  function why(e) { return e && e.status ? e.message : 'Could not reach the dashboard.'; }
+  window.aclAccountNotes = { failed: function (account) { return failed['account|' + account]; } };
   var pop = null, toast = null, cur = null, saving = 0, hideTimer = null, toastTimer = null;
   // cur: {kind, label, original, cell}; undo: то, что вернёт Undo (одна запись за раз)
   var undo = null;
@@ -18111,6 +18126,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
       var box = el.querySelector('.amap-note-box');
       if (box) box.textContent = text ? first(text) : '';
     });
+    delete failed[kind + '|' + key];
+    told(kind, key, text);
   }
 
   // Файл заметок был испорчен и отложен в сторону: говорим об этом на странице.
@@ -18156,7 +18173,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     cur = { kind: el.getAttribute('data-note-kind'), label: el.getAttribute('data-account') || '', key: el.getAttribute('data-key') || el.getAttribute('data-account') || '', original: text, cell: el };
     var ta = pop.querySelector('textarea');
     ta.setAttribute('aria-label', 'Note for ' + cur.label);
-    ta.value = text; state('', false);
+    var lost = failed[cur.kind + '|' + cur.key];     // not saved last time: the typed text is still here
+    ta.value = lost ? lost.text : text; state(lost ? 'Save failed' : '', !!lost);
     pop.hidden = false;
     var r = el.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
     // Не закрываем строку, которую правят: ниже ячейки, а если не влезает — выше.
@@ -18172,7 +18190,11 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   function close() {
     if (!cur || !pop) return Promise.resolve();
     var c = cur, text = pop.querySelector('textarea').value;
-    if (text === c.original) { cur = null; pop.hidden = true; return Promise.resolve(); }
+    if (text === c.original) {
+      cur = null; pop.hidden = true;
+      if (failed[c.kind + '|' + c.key]) { delete failed[c.kind + '|' + c.key]; told(c.kind, c.key, c.original); }
+      return Promise.resolve();
+    }
     state('Saving', false);
     saving += 1;
     return post(c.kind, c.label, text).then(function (j) {
@@ -18182,8 +18204,10 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
         cur = null; state('Saved', false);
         hideTimer = setTimeout(function () { if (!cur) pop.hidden = true; }, 500);
       }
-    }).catch(function () {
+    }).catch(function (e) {
       // Не закрываем: текст остаётся в поле, иначе заметка потерялась бы молча.
+      failed[c.kind + '|' + c.key] = { text: text, error: why(e) };
+      told(c.kind, c.key, text, why(e));
       if (cur === c) state('Save failed', true);
     }).then(function () { saving -= 1; });
   }
@@ -18218,7 +18242,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
       paint(c.kind, j.key || c.key, '');
       if (cur === c) { cur = null; pop.hidden = true; }
       if (previous.trim()) showToast(c, previous);
-    }).catch(function () { if (cur === c) state('Save failed', true); })
+    }).catch(function (e) { told(c.kind, c.key, null, why(e)); if (cur === c) state('Save failed', true); })
       .then(function () { saving -= 1; });
   }
 
@@ -18228,13 +18252,19 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     e.preventDefault(); e.stopPropagation(); // заметка стоит внутри <summary>: строка не раскрывается
     open(el);
   }, true);
+  // Из клавиатуры фокус возвращается на поле, с которого редактор открыли.
+  function closeBack() {
+    var el = cur.cell;
+    close();
+    if (el.isConnected) el.focus({ preventScroll: true });
+  }
   document.addEventListener('keydown', function (e) {
-    if (cur && e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (cur && e.key === 'Escape') { e.preventDefault(); closeBack(); return; }
     // ACL-1721: Enter сохраняет и закрывает, Shift+Enter — перенос строки (Ctrl/Cmd+Enter по-прежнему сохраняют).
-    if (cur && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); close(); return; }
+    if (cur && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeBack(); return; }
     // Простой Enter — только из textarea редактора: на кнопке Delete и других контролах он работает как обычно.
     if (cur && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && pop && e.target === pop.querySelector('textarea')) {
-      e.preventDefault(); if (!saving) close(); return;
+      e.preventDefault(); if (!saving) closeBack(); return;
     }
     var el = e.target.closest && e.target.closest(SEL);
     if (el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(el); }
@@ -18255,10 +18285,10 @@ function amapLink(select, kind, value) {
   amapSend({ action: 'link', kind: kind, value: value, account: account }, msg);
 }
 
-async function amapUnlink(account, kind, value, anchor, onOk) {
+async function amapUnlink(account, kind, value, anchor, onOk, shown) {
   /* ACL-142: «×» убирает аккаунт из ОДНОЙ страны, а выглядит как «удалить».
      Спрашиваем и говорим, что останется; удаление из ACL — отдельная кнопка. */
-  if (!await aclConfirm('Take ' + account + ' out of ' + value + '?' + String.fromCharCode(10, 10)
+  if (!await aclConfirm('Take ' + account + ' out of ' + (shown || value) + '?' + String.fromCharCode(10, 10)
     + 'The ' + kind + ' stays. The account stays in ACL with its Multilogin profile, proxy, '
     + 'history and campaigns, and moves to Available accounts.', { okLabel: 'Take out', danger: true })) return;
   if (anchor) anchor.disabled = true;
@@ -18276,20 +18306,23 @@ function aclRefusal(data, fallback) {
   return (data && (data.error || (typeof data.detail === 'string' && data.detail))) || fallback;
 }
 
-/* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL на этой машине. */
-async function amapRemoveFromAcl(account, anchor) {
-  /* ACL-3526: в Web назначение остаётся за человеком — это не «этот компьютер». */
-  if (!await aclConfirm(typeof window !== 'undefined' && window.ACL_WEB ? 'Remove ' + account + ' from ACL?\n\n'
-    + 'This takes it out of every country and disconnects it. It also leaves your countries and the Accounts list in Desktop ACL.\n\n'
-    + 'It stays assigned and moves to Available accounts; Save on Accounts connects it again. '
-    + 'An account that is not assigned to you only leaves your countries and lists. '
-    + 'Its history, its campaigns in Meta and its Multilogin profile stay as they are.'
-    : 'Remove ' + account + ' from ACL on this computer?\n\n'
-    + 'This deletes its row in this computer\'s account map (the Multilogin profile link and '
-    + 'the ad account number) and takes it out of every country.\n\n'
-    + 'Nothing is deleted anywhere else: the shared sheet, the account\'s history, its '
-    + 'campaigns in Meta and its Multilogin profile stay as they are. You can connect it again later.',
-    { okLabel: 'Remove from ACL', danger: true })) return;
+/* ACL-3601: что сказать, когда хаб не ответил: убрано здесь, уйдёт на хаб позже. */
+function aclRemovalWaits(names) {
+  return 'Removed here. The ACL Hub did not answer, so it does not have '
+    + (names.length === 1 ? 'this removal' : 'these ' + names.length + ' removals')
+    + ' yet. ACL sends it again on the next sync.';
+}
+
+/* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL. */
+async function amapRemoveFromAcl(account, anchor, feed) {
+  var app = feed ? 'ACM' : 'ACL';
+  var meta = !feed ? '' : '\n\nNothing changes in Meta' + (feed.spending
+    ? ': running campaigns keep spending, ' + feed.spending + ' a day for the ones listed here.' : ': running campaigns keep running.');
+  /* ACL-3630: feed - из ленты Company traffic: окно называет продукт ACM и бюджет работающих кампаний. */
+  if (!await aclConfirm('Remove ' + account + ' from ' + app + '?\n\n'
+    + 'It leaves your accounts and every country, on every computer. Add brings it back.\n\n'
+    + 'The shared sheet, its history, its campaigns in Meta and its Multilogin profile stay as they are.' + meta,
+    { okLabel: 'Remove from ' + app, danger: true })) return;
   if (anchor) anchor.disabled = true;
   aclInlineError(anchor, '');
   try {
@@ -18299,6 +18332,7 @@ async function amapRemoveFromAcl(account, anchor) {
     });
     var d = null; try { d = await r.json(); } catch (e) {}
     if (!d || !d.ok) { aclInlineError(anchor, aclRefusal(d, 'Could not remove the account')); return; }
+    if (d.waiting && d.waiting.length) await aclAlert(aclRemovalWaits(d.waiting));
     location.reload();
   } catch (e) { aclInlineError(anchor, String(e && e.message || e)); }
   finally {
@@ -18333,11 +18367,10 @@ function amapClose(kind, value, label, count, stay, anchor) {
 }
 
 // ── Available accounts: выбрать и убрать (ACL-1319) ───────────────────
-// Убирание — настройка вида одного списка на этой машине: сервер пишет имя в
-// available_hidden.csv рядом со связями, и больше ничего не трогается. После
-// ответа блок перерисовывается с сервера целиком (/account-map/available,
-// тот же шаблон, что в карте), а не правится на месте: счётчики, «Hidden
-// accounts» и «Show inactive» считает один источник, и разойтись им не с чем.
+// ACL-3601: Remove убирает аккаунт из ACL (/account-map-remove, и на хабе),
+// а не прячет его из одного списка. После ответа блок перерисовывается с
+// сервера целиком (/account-map/available, тот же шаблон, что в карте):
+// счётчики и «Show inactive» считает один источник.
 var amapAvailInactiveOn = false;
 try { amapAvailInactiveOn = localStorage.getItem('amap-avail-inactive') === '1'; } catch (e) {}
 
@@ -18445,54 +18478,35 @@ function amapAvailRemove(btn) {
   var names = amapAvailVisiblePicks(box).filter(function (cb) { return cb.checked; })
     .map(function (cb) { return cb.value; });
   if (!names.length) return;
-  if (names.length < 2) return amapAvailSave(box, names, true);
-  return aclConfirm((typeof window !== 'undefined' && window.ACL_WEB
-      ? 'They are only hidden from this list. Nothing is deleted — profiles, placements and history stay. '
-      : 'They are only hidden from this list on this machine. Nothing is deleted — '
-      + 'profiles, the account map, placements and history stay. ')
-      + 'You can bring them back from "Hidden accounts".',
-    { title: 'Remove ' + names.length + ' accounts from Available accounts?', okLabel: 'Remove' })
-    .then(function (yes) { if (yes) return amapAvailSave(box, names, true); });
+  return aclConfirm((names.length === 1 ? 'It leaves' : 'They leave') + ' your accounts on every computer. Add brings '
+      + (names.length === 1 ? 'it' : 'them') + ' back. The shared sheet, history and campaigns stay.',
+    { title: 'Remove ' + (names.length === 1 ? names[0] : names.length + ' accounts') + ' from ACL?', okLabel: 'Remove' })
+    .then(function (yes) { if (yes) return amapAvailDrop(box, names); });
 }
 
-function amapAvailRestore(btn, name) {
-  return amapAvailSave(amapAvailBox(btn), [name], false);
-}
-
-async function amapAvailSave(box, names, hide) {
+async function amapAvailDrop(box, names) {
   amapAvailMsg(box, 'saving…', false);
   var data = null, status = 0;
   try {
-    var r = await fetch('/api/available-accounts/hidden', {
+    var r = await fetch('/account-map-remove', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
-      body: JSON.stringify({ accounts: names, hidden: hide })
+      body: JSON.stringify({ account_names: names, also_unlink: true })
     });
     status = r.status;
     try { data = await r.json(); } catch (e) { data = null; }
   } catch (e) { data = null; }
   if (!data || !data.ok) {
-    amapAvailMsg(box, (data && data.error) ? data.error : ('Could not save (HTTP ' + status + ')'), true);
+    amapAvailMsg(box, aclRefusal(data, 'Could not remove (HTTP ' + status + ')'), true);
     return false;
   }
   var ok = await amapAvailReload(box);
-  if (ok && data.skipped && data.skipped.length) {
-    amapAvailMsg(amapAvailBox(), amapPlacedMsg(data.skipped), true);
-  }
+  if (ok && data.waiting && data.waiting.length) amapAvailMsg(amapAvailBox(), aclRemovalWaits(data.waiting), true);
   return ok;
 }
 
-// ACL-1319, финальное ревью PR #314: одно имя — «is placed in a country»,
-// несколько — «are placed in countries» (было «A, B is placed…»).
-function amapPlacedMsg(names) {
-  if (names.length === 1) {
-    return names[0] + ' is placed in a country — take it out of the country first.';
-  }
-  return names.join(', ') + ' are placed in countries — take them out of their countries first.';
-}
-
-async function amapAvailReload(box) {
+async function amapAvailReload(box, quiet) {
   var per = (typeof amapPeriod === 'function') ? amapPeriod() : { from: '', to: '', span: '' };
   try {
     // Свой маршрут, а не /account-map: тот считает по отчёту без периода, и
@@ -18503,19 +18517,17 @@ async function amapAvailReload(box) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     var fresh = new DOMParser().parseFromString(await r.text(), 'text/html').querySelector('.amap-available');
     if (!fresh) throw new Error('no list in the response');
-    var hiddenOpen = !!(box && box.querySelector('.amap-avail-hidden[open]'));
     var live = box || document.querySelector('.amap-available');
     var node = document.importNode(fresh, true);
     node.open = true;
-    var h = node.querySelector('.amap-avail-hidden');
-    if (h && hiddenOpen) h.open = true;
     live.replaceWith(node);
     amapAvailApplyInactive(node);
     return true;
   } catch (e) {
     // Сохранено, но перерисовать не вышло — честнее перезагрузить страницу,
     // чем оставить на экране список, который уже неправда.
-    location.reload();
+    // ACL-3630: не из ленты Company traffic — перезагрузка стёрла бы набранную заметку и поиск.
+    if (!quiet) location.reload();
     return false;
   }
 }
@@ -19400,10 +19412,13 @@ function amapAddThisCountry(name, btn) {
   amapSend({ action: 'add', kind: 'country', value: name }, msg);
 }
 
-function amapAddCountry() {
-  var name = (document.getElementById('amap-new-country').value || '').trim();
-  var acc = document.getElementById('amap-new-country-acc').value || '';
-  var msg = document.getElementById('amap-new-msg');
+function amapAddCountry(fields) {
+  /* ACL-3630: та же форма стоит над лентой Company traffic и передаёт свои поля. */
+  var f = fields || { name: document.getElementById('amap-new-country'), acc: document.getElementById('amap-new-country-acc'),
+    msg: document.getElementById('amap-new-msg') };
+  var name = (f.name.value || '').trim();
+  var acc = f.acc.value || '';
+  var msg = f.msg;
   if (!name) { msg.textContent = 'name the country'; msg.className = 'amap-msg bad'; return; }
   // Аккаунт необязателен. Порядок «сначала страна, потом аккаунт из
   // Multilogin» — обычный: аккаунта, который ещё не подключён, в списке
@@ -27531,6 +27546,99 @@ function _doCbPublish(form) {
     return { rest: JSON.stringify(rest), camps: flat, order: order };
   }
 
+  /* ACL-3181 begin */
+  var RV_FIELDS = { name: 'Name', budget: 'Budget', budget_type: 'Budget type', ad_count: 'Ads', adset_count: 'Ad sets',
+    asset: 'Asset', tracking_link: 'Link', page_id: 'Page', pixel_id: 'Pixel', schedule: 'Schedule', age: 'Age',
+    language: 'Language', copy: 'Text', headline: 'Headline', creative_file: 'File' };
+  function rvLabel(key) {
+    var prefix = '', m;
+    if ((m = /^ad_(\d+)_(.+)$/.exec(key))) { prefix = 'Ad ' + (Number(m[1]) + 1) + ' '; key = m[2]; }
+    else if ((m = /^adset_(\d+)_(.+)$/.exec(key))) { prefix = 'Ad set ' + (Number(m[1]) + 1) + ' '; key = m[2]; }
+    var label = RV_FIELDS[key] || key.replace(/_/g, ' ');
+    return prefix ? prefix + label.toLowerCase() : label.charAt(0).toUpperCase() + label.slice(1);
+  }
+  function rvValues(pairs) {
+    var out = {};
+    pairs.forEach(function (kv) {
+      if (/^builder_(id|card)$/.test(kv[0])) return;
+      out[kv[0]] = out[kv[0]] === undefined ? String(kv[1]) : out[kv[0]] + ', ' + kv[1];
+    });
+    return out;
+  }
+  /* Both values around their first difference: two long links often differ only at the end. */
+  function rvPair(a, b) {
+    function chars(v) { return Array.from(String(v === undefined ? '' : v).replace(/\r\n?|\n/g, '⏎').replace(/\s/g, ' ')); }
+    var x = chars(a), y = chars(b), at = 0;
+    if (x.join('').replace(/ +/g, ' ').trim() === y.join('').replace(/ +/g, ' ').trim()) return 'only spaces or line breaks changed';
+    while (at < x.length && x[at] === y[at]) at++;
+    var from = Math.max(x.length, y.length) > 40 && at > 25 ? at - 15 : 0;
+    function part(v) {
+      if (!v.length) return 'empty';
+      return (from ? '…' : '') + v.slice(from, from + 40).join('') + (v.length > from + 40 ? '…' : '');
+    }
+    return part(x) + ' → ' + part(y);
+  }
+  function rvFieldLines(before, after) {
+    var a = rvValues(before), b = rvValues(after), lines = [];
+    Object.keys(Object.assign({}, a, b)).forEach(function (k) {
+      if ((a[k] || '') !== (b[k] || '')) lines.push(rvLabel(k) + ': ' + rvPair(a[k], b[k]));
+    });
+    return lines;
+  }
+  /* The first six changes are shown, the rest fold under «and N more changes». */
+  function rvEntry(head, lines) {
+    return { text: head + (lines.length ? ' — ' + lines.slice(0, 6).join('; ') : ''), more: lines.slice(6) };
+  }
+  /* Two digests of one account form -> «campaign, field, before → after». Empty: the values are the same. */
+  function rvDiff(a, b) {
+    function list(d) {
+      return d.order.map(function (n) {
+        var fields = JSON.parse(d.camps[n]);
+        var id = fields.filter(function (kv) { return kv[0] === 'builder_id'; })[0];
+        return { name: n, id: id ? id[1] : '', fields: fields };
+      });
+    }
+    var before = list(a), after = list(b), out = [];
+    var common = rvFieldLines(JSON.parse(a.rest), JSON.parse(b.rest));
+    if (common.length) out.push(rvEntry('All campaigns of the account', common));
+    before.forEach(function (x) {
+      var i = -1;
+      after.forEach(function (y, n) { if (i < 0 && (x.id ? y.id === x.id : y.name === x.name)) i = n; });
+      if (i < 0) { out.push(rvEntry(x.name + ' — removed', [])); return; }
+      var lines = rvFieldLines(x.fields, after.splice(i, 1)[0].fields);
+      if (lines.length) out.push(rvEntry(x.name, lines));
+    });
+    after.forEach(function (y) { out.push(rvEntry(y.name + ' — added', [])); });
+    return out;
+  }
+  /* Why the server publishes this campaign as «copy N». */
+  function rvNameReason(r) {
+    if (!r || !r.name) return '';
+    var when = r.created ? 'created ' + String(r.created).slice(0, 10) : '';
+    var status = r.status ? 'status ' + r.status : '';
+    var about = [when, status].filter(Boolean).join(', ');
+    return '“' + r.name + '” already exists on the account' + (about ? ' (' + about + ')' : '') + '. '
+      + (r.acl ? 'It looks like an earlier attempt from ACL, so publishing makes a duplicate.'
+               : 'It has no ACL tag.');
+  }
+  /* One plain answer: can Publish create duplicates now. items: [{checked, reason, existing}] */
+  function rvDupVerdict(items) {
+    var acl = 0, other = 0, unchecked = 0, reused = 0;
+    items.forEach(function (x) {
+      if (!x.checked) unchecked++;
+      else if (x.reason && x.reason.name) { if (x.reason.acl) acl++; else other++; }
+      else if (x.existing) reused++;
+    });
+    if (acl) return { bad: true, text: 'Publishing now can create duplicates: ' + acl + (acl === 1 ? ' campaign looks' : ' campaigns look')
+      + ' like an earlier ACL attempt. Safe choice: Cancel and check Ads Manager first.' };
+    if (unchecked) return { bad: false, text: 'Not every campaign was checked with Meta, so duplicates cannot be ruled out.' };
+    if (other) return { bad: false, text: 'Some names are already taken on the account; publishing adds separate “copy” campaigns.' };
+    if (reused) return { bad: false, text: 'Publishing now creates no duplicates: it reuses '
+      + (reused === 1 ? 'a campaign' : reused + ' campaigns') + ' already on the account.' };
+    return { bad: false, text: 'Publishing now creates no duplicates: Meta shows no other campaign with these names.' };
+  }
+  /* ACL-3181 end */
+
   /* ── данные кампании ────────────────────────────────────────────────── */
   function hitOf(c) {
     var store = c.form._pfAudit, hit = store && store.byName[c.name];
@@ -27711,6 +27819,8 @@ function _doCbPublish(form) {
       published = ' → published as <strong>' + esc(res.published_as) + '</strong>';
     }
     var existing = sum && sum.existing ? ' <span class="rv-grey">already exists; a publish would reuse it</span>' : '';
+    var why = published ? rvNameReason(res.name_reason) : '';
+    if (why) published += ' <span class="rv-grey">' + esc(why) + '</span>';
     var unchecked = !checked && !c._blockers.length ? ' <span class="rv-grey">' + REUSE_NOTE + '</span>' : '';
     if (c._blockers.length || c._out) {
       return '<div class="rv-camp rv-out"><s>' + esc(c.name) + '</s> <span class="rv-grey">— '
@@ -27875,8 +27985,24 @@ function _doCbPublish(form) {
 
   function bannerHtml() {
     if (!model.stale || !model.stale.length) return '';
+    var lines = (model.staleDiff || []).map(function (l) {
+      var rest = l.more.map(function (m) { return '<div>' + esc(m) + '</div>'; }).join('');
+      return '<div>' + esc(l.text) + '</div>'
+        + (rest ? '<details><summary>and ' + l.more.length + ' more changes</summary>' + rest + '</details>' : '');
+    }).join('')
+      || '<div>The builder reloaded these cards; the values are the same.</div>';
     return '<div class="pc-note pc-block rv-stale" role="alert"><strong>Campaigns changed since this review: '
-      + esc(model.stale.join(', ')) + '.</strong> <button type="button" class="rv-btn" data-rv-again="1">Review again</button></div>';
+      + esc(model.stale.join(', ')) + '.</strong> <button type="button" class="rv-btn" data-rv-again="1">Review again</button>'
+      + lines + '<div>Nothing was sent. Review again shows the current values before you publish.</div></div>';
+  }
+  function dupHtml(ev) {
+    if (model.checking || !ev.create.length) return '';
+    var v = rvDupVerdict(ev.create.map(function (x) {
+      var hit = hitOf(x.c), sum = summaryOf(x.c);
+      return { checked: checkedOk(x.c), reason: hit && hit.result && hit.result.name_reason,
+        existing: !!(sum && sum.existing) };
+    }));
+    return '<div class="pc-note rv-dup' + (v.bad ? ' pc-block' : '') + '">' + esc(v.text) + '</div>';
   }
 
   function paint() {
@@ -27893,7 +28019,7 @@ function _doCbPublish(form) {
       modeHtml: '<b>' + esc(cbPublishMode().split(' — ')[0]) + '</b> ' + esc(cbPublishMode().split(' — ').slice(1).join(' — ')),
       leadExtraHtml: budgetLine(ev) + checkLine(),
       campaignHtml: function (a, i) { return campaignHtml(a.e, a.e.reps[i]); },
-      noticesHtml: bannerHtml() + alreadyHtml(ev) + blockedHtml(ev) + notReadyHtml() + warningsHtml(ev) + noteHtml(),
+      noticesHtml: bannerHtml() + dupHtml(ev) + alreadyHtml(ev) + blockedHtml(ev) + notReadyHtml() + warningsHtml(ev) + noteHtml(),
     });
     var box = document.getElementById('safe-confirm-modal');
     if (!box) return;
@@ -28122,16 +28248,21 @@ function _doCbPublish(form) {
   function staleNames() {
     var fresh = model.reselect().map(function (it) {
       return { form: it.form, slots: it.slots.filter(function (s) { return model.removed.indexOf(s) < 0; }) };
-    }).filter(function (it) { return it.slots.length; }), names = [];
+    }).filter(function (it) { return it.slots.length; }), names = [], diff = model.staleDiff = [];
     var byKey = {};
     fresh.forEach(function (it) { byKey[cbFormKey(it.form)] = it; });
     model.entries.forEach(function (e) {
       var f = byKey[e.key];
-      if (!f) { names = names.concat(e.camps.map(function (c) { return c.name; })); return; }
+      if (!f) {
+        names = names.concat(e.camps.map(function (c) { return c.name; }));
+        e.camps.forEach(function (c) { diff.push(rvEntry(c.name + ' — removed', [])); });
+        return;
+      }
       delete byKey[e.key];
       var picked = allSlots(f.form).filter(function (s) { return f.slots.indexOf(s) >= 0; });
       var sameSet = picked.length === e.slots.length && picked.every(function (s, i) { return s === e.slots[i]; });
       var a = digest(e.fd), b = digest(snapshotOf(f.form, picked));
+      diff.push.apply(diff, rvDiff(a, b));
       if (!sameSet || a.rest !== b.rest) {
         e.camps.forEach(function (c) { names.push(c.name); });
         picked.forEach(function (s) { var n = cbPfName(s); if (names.indexOf(n) < 0) names.push(n); });
@@ -28139,7 +28270,13 @@ function _doCbPublish(form) {
       }
       a.order.concat(b.order).forEach(function (n) { if (a.camps[n] !== b.camps[n] && names.indexOf(n) < 0) names.push(n); });
     });
-    Object.keys(byKey).forEach(function (k) { byKey[k].slots.forEach(function (s) { names.push(cbPfName(s) || cbSlotTitle(s)); }); });
+    Object.keys(byKey).forEach(function (k) {
+      byKey[k].slots.forEach(function (s) {
+        var n = cbPfName(s) || cbSlotTitle(s);
+        names.push(n);
+        diff.push(rvEntry(n + ' — added', []));
+      });
+    });
     return names;
   }
 
@@ -28933,7 +29070,7 @@ function aclPickerSearchAll(text, insts) {
 // вывести не удалось.
 (function () {
   if (document.getElementById('web-onboarding')) return;
-  var loaded = false, openProfiles = [], knownLabels = [], showHidden = false, loading = false;
+  var loaded = false, openProfiles = [], knownLabels = [], loading = false;
   /* ACL-1202: найденное поиском по имени, по строке; и сам аккаунт строки. */
   var rowExtras = {}, accByLabel = {};
 
@@ -29160,25 +29297,18 @@ function aclPickerSearchAll(text, insts) {
             + 'open the profile for that account and it will appear in the list.</p>';
     }
 
-    /* Спрятанные не показываем, но и не теряем: счётчик и «показать» рядом.
-       Список, молча глотающий строки, хуже длинного списка. */
-    var hiddenCount = accs.filter(function (a) { return a.hidden; }).length;
-    if (hiddenCount) {
-      html += '<p class="acc-hidden-bar">'
-        + '<span>' + hiddenCount + (hiddenCount === 1 ? ' account hidden' : ' accounts hidden')
-        + (window.ACL_WEB ? '' : ' on this machine') + '</span> '
-        + '<button type="button" class="acc-btn" id="ac-show-hidden">'
-        + (showHidden ? 'hide them again' : 'show them') + '</button></p>';
+    var waiting = d.removals_waiting || [];
+    if (waiting.length) {
+      html += '<p class="acc-waiting" style="color:var(--warn);font-size:var(--adopy-text-table)">'
+        + esc(aclRemovalWaits(waiting)) + '</p>';
     }
-    var shown = showHidden ? accs : accs.filter(function (a) { return !a.hidden; });
 
     html += '<div class="table-scroll"><table class="acc-table"><thead><tr>'
-      + '<th class="col-pick"><input type="checkbox" id="ac-check-all" title="Select everything that can be removed"></th>'
+      + '<th class="col-pick"><input type="checkbox" id="ac-check-all" title="Select all"></th>'
       + '<th>Account</th><th>Country</th><th>Ad account</th><th>Profile</th><th class="col-act"></th>'
       + '</tr></thead><tbody>';
 
-    shown.forEach(function (a) {
-      var removable = a.connected || a.local_only;
+    accs.forEach(function (a) {
       var pill = a.connected
         ? '<span class="acc-pill ok">connected</span>'
         : '<span class="acc-pill todo">missing: ' + esc(a.missing.join(', ')) + '</span>';
@@ -29188,9 +29318,7 @@ function aclPickerSearchAll(text, insts) {
            насколько аккаунт настроен — не дело того, кто наводит порядок
            в списке. Что произойдёт под кнопкой, решается по строке. */
         + '<td class="col-pick">'
-        + '<input type="checkbox" class="ac-check" data-removable="' + (removable ? '1' : '0')
-        + '" data-assigned="' + (a.assigned === false ? '0' : '1')
-        + '" aria-label="select ' + esc(a.label) + '">' + '</td>'
+        + '<input type="checkbox" class="ac-check" aria-label="select ' + esc(a.label) + '">' + '</td>'
         + '<td><div class="acc-name">' + esc(a.label) + '</div>'
         + '<div class="acc-meta">' + pill + local
         + (a.not_saved ? ' <span class="acc-pill todo" title="ACL sends it again on the next sync.">not saved to the Hub yet</span>' : '')
@@ -29207,26 +29335,8 @@ function aclPickerSearchAll(text, insts) {
         + ' placeholder="find a profile by name" aria-label="find a profile by name for ' + esc(a.label) + '">'
         + '<div class="ac-prof-note acc-meta"></div></td>'
         + '<td class="col-act"><button type="button" class="acc-btn ac-save">Save</button>'
-        /* Удалить можно только то, что здесь записано. Строка из общей
-           таблицы, про которую на машине ничего нет, удалению не поддаётся —
-           удалять нечего, а вычеркнуть её из таблицы дешборд не вправе: она
-           вернётся на следующем обновлении. Поэтому не «Remove», а «Hide», и
-           подсказка объясняет разницу — прежде на этом месте была пустота, и
-           она читалась как сломанная кнопка. */
-        /* Кнопка одна и называется одинаково. Под ней разное, и это
-           честно: у настроенного аккаунта есть локальная запись, её и
-           убираем; у пришедшего из общей таблицы её нет — убирать нечего,
-           поэтому строка уходит с глаз. Результат для человека один: её
-           больше нет в списке. Подсказка говорит, что именно случится. */
-        + (a.hidden
-            ? ' <button type="button" class="acc-btn ac-hide" data-back="1"'
-              + ' title="Bring it back into the list">Unhide</button>'
-            : ' <button type="button" class="acc-btn danger ac-drop" data-removable="'
-              + (removable ? '1' : '0') + '" data-assigned="' + (a.assigned === false ? '0' : '1') + '" title="'
-              + (window.ACL_WEB ? (a.assigned === false ? NOT_MINE_REMOVE : WEB_REMOVE) : removable
-                  ? 'Removes the account from ACL on this machine. The shared sheet keeps it.'
-                  : 'Comes from the shared sheet — it leaves the list on this machine. The shared sheet keeps it.')
-              + '">Remove</button>')
+        /* ACL-3601: одно действие у каждой строки — аккаунт убирается совсем; вернуть через Add. */
+        + ' <button type="button" class="acc-btn danger ac-drop" title="' + REMOVE_TITLE + '">Remove</button>'
         + ' <span class="ac-row-msg acc-meta"></span></td>'
         + '</tr>';
     });
@@ -29256,7 +29366,7 @@ function aclPickerSearchAll(text, insts) {
       ldl.innerHTML = '';
       (d.suggestions || []).forEach(function (n) {
         var o = document.createElement('option'); o.value = n;
-        o.label = 'in the stats, not connected here'; ldl.appendChild(o);
+        o.label = 'known from the sheet or statistics, not added'; ldl.appendChild(o);
       });
     }
     refreshBulk();
@@ -29314,17 +29424,10 @@ function aclPickerSearchAll(text, insts) {
       });
   }
 
-  /* Возвращается не только подпись, но и есть ли у строки запись на этой
-     машине: от этого зависит, что с ней делать, и решать это должен код, а
-     не человек, выбирающий строки вперемешку. */
   function selected() {
     return [].slice.call(document.querySelectorAll('#ac-list .ac-check:checked'))
-      .map(function (c) {
-        var row = c.closest('tr');
-        return { label: row && row.getAttribute('data-label'),
-                 removable: c.dataset.removable === '1', notMine: c.dataset.assigned === '0' };
-      })
-      .filter(function (x) { return x.label; });
+      .map(function (c) { var row = c.closest('tr'); return row && row.getAttribute('data-label'); })
+      .filter(Boolean);
   }
 
   function refreshBulk() {
@@ -29335,141 +29438,55 @@ function aclPickerSearchAll(text, insts) {
     label.textContent = 'Selected: ' + n;
   }
 
-  /* Группой — то же, что по одной: у кого есть запись на машине, у того
-     она убирается; остальные уходят с глаз. Выбирают их вперемешку, и
-     разбираться, какой строке что положено, человек не должен. */
-  /* ACL-3526: что делает Remove в Web — строка остаётся, потому что аккаунт назначен человеку. */
-  var WEB_REMOVE = 'ACL disconnects the account. It stays assigned and in this list; press Save to connect it again. '
-    + 'It leaves the Accounts list in Desktop ACL.';
-  /* ACL-3592: чужой аккаунт уходит из своих стран и своего списка. */
-  var NOT_MINE_REMOVE = 'It is not assigned to you: it leaves your countries and your list. Its assignment does not change.';
-  async function removeMany(picked) {
-    if (!picked.length) return;
-    var labels = picked.map(function (x) { return x.label; });
+  /* ACL-3601: Remove убирает аккаунт из списка человека и на хабе, по одному и группой одинаково. */
+  var REMOVE_TITLE = 'Removes the account from your accounts. Add brings it back.';
+
+  function removeFromAcl(labels) {
+    return fetch('/account-map-remove', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account_names: labels, also_unlink: true })
+    }).then(function (r) { return r.json(); });
+  }
+
+  async function removeMany(labels) {
+    if (!labels.length) return;
     var list = labels.slice(0, 8).join(', ') + (labels.length > 8 ? ' and ' + (labels.length - 8) + ' more' : '');
-    var others = picked.filter(function (x) { return x.notMine; }).map(function (x) { return x.label; });
-    var mapped = picked.filter(function (x) { return !x.notMine && x.removable; }).map(function (x) { return x.label; });
-    var sheet = picked.filter(function (x) { return !x.notMine && !x.removable; }).map(function (x) { return x.label; });
     if (!await aclConfirm('Remove ' + labels.length + ' account(s) from ACL?'
         + String.fromCharCode(10, 10) + list + String.fromCharCode(10, 10)
-        + (window.ACL_WEB ? 'ACL disconnects them. They stay assigned and in this list; press Save on an account to connect it again. '
-            + 'They leave the Accounts list in Desktop ACL.'
-            + (others.length ? ' ' + others.length + ' not assigned to you leave your countries and your list.' : '') :
-          (mapped.length ? mapped.length + ' had a row on this machine — it is dropped.' + String.fromCharCode(10) : '')
-        + (sheet.length ? sheet.length + ' came from the shared sheet with nothing stored here — '
-            + 'they leave the list on this computer and can be brought back.' + String.fromCharCode(10) : '')
-        + String.fromCharCode(10) + 'Nothing in the shared sheet changes.'),
+        + 'They leave your accounts and every country, on every computer. Add brings them back. '
+        + 'The shared sheet, history and campaigns stay.',
         { okLabel: 'Remove', danger: true })) return;
 
     var btn = el('ac-bulk-drop');
     if (btn) btn.disabled = true;
     aclInlineError(btn, '');
     say('Working through ' + labels.length + '…');
-
-    var jobs = [];
-    if (others.length) {
-      jobs.push(fetch('/account-map-remove', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account_names: others, also_unlink: true })
-      }).then(function (r) { return r.json(); }));
-    }
-    if (mapped.length) {
-      jobs.push(fetch('/account-map-remove', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account_names: mapped })
-      }).then(function (r) { return r.json(); }));
-    }
-    sheet.forEach(function (label) {
-      jobs.push(fetch('/api/accounts-hidden', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: label, hidden: true })
-      }).then(function (r) { return r.json(); }));
-    });
-
-    Promise.all(jobs).then(function (all) {
+    removeFromAcl(labels).then(function (d) {
       if (btn) btn.disabled = false;
-      var bad = all.filter(function (d) { return !d || !d.ok; });
-      if (bad.length) {
-        var why = aclRefusal(bad[0], 'failed');
-        /* Ничего не вышло — список и галочки не трогаем: причина стоит у кнопки. */
-        say(why, 'err');
-        if (bad.length === all.length) aclInlineError(btn, why); else load(true);
-        return;
-      }
-      var parts = [];
-      if (mapped.length + others.length) parts.push('removed: ' + (mapped.length + others.length));
-      if (sheet.length) parts.push('removed from the list: ' + sheet.length);
-      say(parts.join(' · '), 'ok');
+      /* Ничего не вышло — список и галочки не трогаем: причина стоит у кнопки. */
+      if (!d || !d.ok) { var why = aclRefusal(d, 'failed'); say(why, 'err'); aclInlineError(btn, why); return; }
+      say('removed: ' + labels.length, 'ok');
       load(true);
     }).catch(function (e) { if (btn) btn.disabled = false; say(String(e), 'err'); load(true); });
   }
 
-  /* Спрятать — не удалить. Удалять тут нечего: строка пришла из общей
-     таблицы, и на этой машине про неё не записано ничего. Прячем только
-     вид, и только на этой машине; в таблице аккаунт остаётся со всеми
-     своими цифрами и работает везде, где работал. */
-  function hide(btn) {
-    var row = btn.closest('tr'); if (!row) return;
-    var label = row.getAttribute('data-label');
-    var back = btn.textContent.trim() === 'Unhide';
-    btn.disabled = true;
-    fetch('/api/accounts-hidden', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: label, hidden: !back })
-    }).then(function (r) { return r.json(); })
-      .then(function (d) {
-        btn.disabled = false;
-        if (!d.ok) { aclInlineError(btn, aclRefusal(d, 'failed')); return; }
-        say(back ? ('Back in the list: ' + label) : ('Hidden here: ' + label), 'ok');
-        load(true);
-      })
-      .catch(function (e) { btn.disabled = false; say(String(e), 'err'); });
-  }
-
-  /* Одна кнопка, два исхода — и выбирает их строка, а не человек.
-     У настроенного аккаунта есть запись на этой машине: её и убираем. У
-     пришедшего из общей таблицы её нет, убирать нечего — строка уходит с
-     глаз. Для человека результат один: аккаунта больше нет в списке, и
-     общая таблица не тронута ни в том, ни в другом случае. */
   async function drop(btn) {
     var row = btn.closest('tr'); if (!row) return;
     var label = row.getAttribute('data-label');
-    var hasRow = btn.dataset.removable === '1';
-    var notMine = !!window.ACL_WEB && btn.dataset.assigned === '0';
     if (!await aclConfirm('Remove "' + label + '" from ACL?'
         + String.fromCharCode(10, 10)
-        + (window.ACL_WEB ? (notMine ? NOT_MINE_REMOVE : WEB_REMOVE) : hasRow
-            ? 'This computer drops its row for the account and the account leaves '
-              + 'the Accounts list. It stays in the shared sheet with all its '
-              + 'history; add it again any time.'
-            : 'It comes from the shared sheet and nothing is stored for it here, '
-              + 'so it just leaves the Accounts list on this computer. It stays in '
-              + 'the shared sheet and can be brought back.'),
+        + 'It leaves your accounts and every country, on every computer. Add brings it back. '
+        + 'The shared sheet, its history and its campaigns stay.',
         { okLabel: 'Remove', danger: true })) return;
     if (!btn.isConnected) return;
     btn.disabled = true;
     aclInlineError(btn, '');
-    var done = function (ok, err) {
+    removeFromAcl([label]).then(function (d) {
       btn.disabled = false;
-      if (!ok) { aclInlineError(btn, err || 'failed'); return; }
+      if (!d || !d.ok) { aclInlineError(btn, aclRefusal(d, 'failed')); return; }
       say('Removed from ACL: ' + label, 'ok');
       load(true);
-    };
-    if (!hasRow && !notMine) {
-      fetch('/api/accounts-hidden', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: label, hidden: true })
-      }).then(function (r) { return r.json(); })
-        .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
-        .catch(function (e) { done(false, String(e)); });
-      return;
-    }
-    fetch('/account-map-remove', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(notMine ? { account_name: label, also_unlink: true } : { account_name: label })
-    }).then(function (r) { return r.json(); })
-      .then(function (d) { done(d && d.ok, aclRefusal(d, '')); })
-      .catch(function (e) { done(false, String(e)); });
+    }).catch(function (e) { btn.disabled = false; aclInlineError(btn, String(e)); });
   }
 
   // Клик по строке дрилла: открыть или закрыть, а не открывать ещё раз.
@@ -29711,8 +29728,6 @@ function aclPickerSearchAll(text, insts) {
     if (t.classList && t.classList.contains('acq-add')) { addFromCountry(t); return; }
     if (t.classList && t.classList.contains('ac-save')) { save(t); return; }
     if (t.classList && t.classList.contains('ac-drop')) { drop(t); return; }
-    if (t.classList && t.classList.contains('ac-hide')) { hide(t); return; }
-    if (t.id === 'ac-show-hidden') { showHidden = !showHidden; load(true); return; }
     var view = t.getAttribute && t.getAttribute('data-view');
     if (view === 'accounts') { load(false); return; }
 
