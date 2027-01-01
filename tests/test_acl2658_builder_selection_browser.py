@@ -185,7 +185,7 @@ def test_account_tick_follows_and_clears_its_campaigns_only(ui):
     for b in a2:
         expect(b).not_to_be_checked()
     assert ticked_names(p) == sorted(names_of(p, 'A1'))
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (3)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (3)')
 
     # Снял галочку аккаунта - сняты все его кампании, у соседа ничего не изменилось.
     a2[0].click()
@@ -193,7 +193,7 @@ def test_account_tick_follows_and_clears_its_campaigns_only(ui):
     for b in a1:
         expect(b).not_to_be_checked()
     assert ticked_names(p) == [names_of(p, 'A2')[0]]
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (1)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (1)')
     expect(acc_box(p, 'A2')).not_to_be_checked()
     assert acc_box(p, 'A2').evaluate('b => b.indeterminate') is True
 
@@ -205,12 +205,12 @@ def test_account_tick_follows_and_clears_its_campaigns_only(ui):
     expect(acc_box(p, 'A1')).not_to_be_checked()
     assert ticked_names(p) == sorted(names_of(p, 'A2'))
     assert visible_checked(p) == 3
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (3)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (3)')
 
     # Снята одна - галочка аккаунта «частично», остальные на месте.
     a2[1].click()
     assert acc_box(p, 'A2').evaluate('b => b.indeterminate') is True
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (2)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (2)')
 
 
 def test_publish_sends_exactly_the_ticked_campaigns(ui):
@@ -222,7 +222,7 @@ def test_publish_sends_exactly_the_ticked_campaigns(ui):
     boxes(p, 'A1')[1].click()
     boxes(p, 'A2')[0].click()
     boxes(p, 'A2')[2].click()
-    expect(publish_button(p)).to_have_text('Publish selected → drafts (3)')
+    expect(publish_button(p)).to_have_text('Publish selected → Graph API required (3)')
     publish_button(p).click()
     p.locator('#sfc-ok').click()
     wait_posts(p, state, 2)
@@ -236,6 +236,6 @@ def test_publish_sends_exactly_the_ticked_campaigns(ui):
     # Отправленное снято с галочек; аккаунты в сборке второй раз не берутся.
     assert ticked_names(p) == []
     assert visible_checked(p) == 0
-    expect(publish_button(p)).to_have_text('Publish all → drafts (0)')
+    expect(publish_button(p)).to_have_text('Publish all → Graph API required (0)')
     assert len(state['posts']) == 2
     assert state['dialogs'] == []

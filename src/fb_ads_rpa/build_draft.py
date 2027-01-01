@@ -31,13 +31,11 @@ def _parse_budget(raw: str) -> float | None:
 
 
 def parse_adset_index(raw: Any, count: int | None = None) -> int | None:
-    """Номер набора строго: целое в [0, count) (без `count` - в [0, MAX_AD_SETS)).
+    """Номер набора строго: целое в [0, count) (без `count` - любое неотрицательное целое).
 
     Всё остальное ("abc", "-1", "1.5", "", None, 7 при двух наборах) - None: такой номер
     не угадывается и не прячется в набор 0 (ACL-1768, ревью).
     """
-    from src.fb_ads_rpa.draft import MAX_AD_SETS
-
     if isinstance(raw, bool) or raw is None:
         return None
     if isinstance(raw, int):
@@ -46,8 +44,7 @@ def parse_adset_index(raw: Any, count: int | None = None) -> int | None:
         k = int(raw.strip())
     else:
         return None
-    limit = MAX_AD_SETS if count is None else min(count, MAX_AD_SETS)
-    return k if 0 <= k < limit else None
+    return k if k >= 0 and (count is None or k < count) else None
 
 
 _COPY_N = re.compile(r"[1-9][0-9]{0,5}")

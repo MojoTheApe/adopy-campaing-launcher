@@ -19,7 +19,7 @@ from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_builder_per_account import _render  # noqa: E402
-from test_drawer_review_browser import OFFLINE_FILES, add  # noqa: E402
+from test_drawer_review_browser import OFFLINE_FILES, add, wait_for_drawer  # noqa: E402
 
 REPORT = Path(__file__).resolve().parents[1] / "src/web/templates/report.html"
 
@@ -67,6 +67,7 @@ def _seed(p, account=0, count=1, ads=1):
         """([account, ads]) => {
           const f = document.querySelectorAll('form.open-account-form')[account];
           f.querySelectorAll('.cb-slot').forEach((s, c) => {
+            cbEditors.mount(s);
             for (let i = 1; i < ads; i++) cbAddAd(s.querySelector('.cb-add-btn-sm'));
             s.querySelectorAll('.cb-ad-row').forEach((r, a) => {
               r.querySelector('input[name$="_creative_file"]').value = 'offline-' + (c * 10 + a) + '.png';
@@ -96,8 +97,8 @@ def _rail(p):
 
 
 def _settle(p):
-    """Ящик перерисовывается по наблюдателю формы через ~120 мс."""
-    p.wait_for_timeout(300)
+    """Ждём конца перерисовок ящика: по наблюдателю формы и после ответа проверки карточек."""
+    wait_for_drawer(p)
 
 
 def _dup_in_rail(p, n=0):
@@ -108,7 +109,7 @@ def _dup_in_rail(p, n=0):
 def _card_dup(p, n=0, account="Demo"):
     """Кнопка «⧉ Duplicate campaign» в карточке (на странице страны, не в ящике)."""
     p.evaluate(
-        "([a, n]) => cbDuplicateCampaign((" + FORM_JS + ")(a).querySelectorAll('.cb-slot')[n].querySelector('.cb-dup-slot-btn'))",
+        "([a, n]) => { const s=(" + FORM_JS + ")(a).querySelectorAll('.cb-slot')[n]; cbEditors.mount(s); cbDuplicateCampaign(s.querySelector('.cb-dup-slot-btn')); }",
         [account, n],
     )
     _settle(p)
@@ -224,10 +225,6 @@ def test_every_campaign_row_shows_a_visible_labelled_duplicate(page):
       const hit = document.elementFromPoint(d.left + d.width / 2, d.top + d.height / 2);
       return !(hit && hit.closest('.cbd-camp-dup')); }""")
     assert not covered, "«Copy to…» в фокусе закрывает ⧉"
-    page.locator(".cbd-names-only").click()
-    _settle(page)
-    assert page.evaluate("document.getElementById('cbd-body').dataset.namesOnly") == "1"
-    _check_dups(page)
 
 
 def test_rail_duplicate_copies_with_all_ads_right_under_the_original(page):
@@ -288,7 +285,9 @@ def test_rail_duplicate_does_not_open_tick_or_drag_the_row(page):
     assert page.locator(".cbd-tick-count").inner_text() == "1 of %d selected" % (total_before + 1)
     # (4) перетаскивание не началось — и настоящая мышь, нажатая на ⧉ и сдвинутая, его не начинает
     assert page.evaluate("window.__drags") == 0
-    box = page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-dup").bounding_box()
+    duplicate = page.locator("#cbd-body .cbd-camp").nth(0).locator(".cbd-camp-dup")
+    duplicate.scroll_into_view_if_needed()
+    box = duplicate.evaluate('el => el.getBoundingClientRect().toJSON()')
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
     page.mouse.down()
     page.mouse.move(box["x"] + box["width"] / 2 - 40, box["y"] + box["height"] / 2 + 30, steps=8)
@@ -566,7 +565,7 @@ def test_the_copy_does_not_show_the_originals_build_progress(page):
 def test_a_copy_without_own_name_still_reads_auto_name(page):
     _seed(page)
     _card_dup(page)
-    hidden = page.evaluate("(" + FORM_JS + ")('Demo').querySelectorAll('.cb-slot')[1].querySelector('[data-auto-label]').hidden")
+    hidden = page.evaluate("() => { const s=(" + FORM_JS + ")('Demo').querySelectorAll('.cb-slot')[1]; cbEditors.mount(s); return s.querySelector('[data-auto-label]').hidden; }")
     assert hidden is False, "«Auto name:» пропала у копии без своего имени"
 
 

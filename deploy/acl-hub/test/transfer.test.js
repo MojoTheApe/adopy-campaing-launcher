@@ -344,3 +344,38 @@ test("assign: a D1 failure in the taken check is a logged 503, not 400", async (
   assert.match(logs[0], /assign buyer\.y@example\.com by lead\.a@example\.com: D1 down/);
   assert.deepEqual(await active(env, "N1"), []);
 });
+
+for (const role of [ADMIN, LEAD]) {
+  test(`Unicode: ${role} cannot assign another case of an active Cyrillic name`, async () => {
+    const { env, keys } = await company();
+    await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("Аккаунт-1")] });
+    const before = await allRows(env);
+    const logs = await env.DB.prepare("SELECT * FROM assignment_log ORDER BY id").all();
+    const res = await call(env, "POST", "/api/assignments", keys[role], {
+      user_email: Y, rows: [ROW("FREE"), ROW("аккаунт-1")],
+    });
+    assert.equal(res.status, 409);
+    assert.deepEqual(await res.json(), { error: "taken", account_name: "Аккаунт-1", now_at: "Buyer X",
+      taken: [{ account_name: "Аккаунт-1", now_at: "Buyer X" }] });
+    assert.deepEqual(await allRows(env), before, "no row of the refused batch was written");
+    assert.deepEqual(await env.DB.prepare("SELECT * FROM assignment_log ORDER BY id").all(), logs);
+  });
+  test(`Unicode: ${role} transfers the stored Cyrillic spelling and finds a moved holder`, async () => {
+    const { env, keys } = await company();
+    await call(env, "POST", "/api/assignments", OWNER, { user_email: X, rows: [ROW("Аккаунт-1")] });
+    const res = await call(env, "POST", TRANSFER, keys[role], {
+      account_name: "аккаунт-1", from_email: X, to_email: Y,
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, account_name: "Аккаунт-1", from_email: X, to_email: Y });
+    const rows = (await allRows(env)).filter(r => r.account_name.toLowerCase() === "аккаунт-1");
+    assert.equal(rows.filter(r => !r.removed_at).length, 1);
+    assert.equal(rows.find(r => !r.removed_at).user_email, Y);
+    assert.equal(rows.find(r => !r.removed_at).profile_id, "pr_Аккаунт-1");
+    const again = await call(env, "POST", TRANSFER, keys[role], {
+      account_name: "АККАУНТ-1", from_email: X, to_email: Y,
+    });
+    assert.equal(again.status, 409);
+    assert.deepEqual(await again.json(), { error: "moved", now_at: "Buyer Y" });
+  });
+}

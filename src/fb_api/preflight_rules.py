@@ -179,6 +179,7 @@ _TOPIC_OF = {
     "vertical_ratio": "creative",
     "texts_limit": "creative",
     "devices_consistent": "audience",
+    "targeting_in_library": "audience",
     "start_time_valid": "budget",
     "end_time_valid": "budget",
     "schedule_valid": "budget",
@@ -200,12 +201,12 @@ RULES: list[dict[str, Any]] = [
     # ACL-3075: one account under two names (explicit name rule) whose map rows name different ad accounts.
     _r("account_identity", "One ad account in the account map", ERROR, "server",
        "this account is in the account map under two names with different ad accounts: keep one ad account "
-       "in both rows (Accounts page), then run Check plan again"),
+       "in both rows (Accounts page), then press Check with Meta again"),
     _r("page_ok", "Facebook Page", ERROR, "server",
        "choose a Facebook Page in this campaign or use Automatic; Refresh pages to retry loading"),
     _r("instagram_identity", "Instagram account of the Page", ERROR, "server",
        "the ad is set for Instagram placements: in Ads Manager press 'Use Facebook Page' for this Page "
-       "(or connect an Instagram account), then run Check plan again; or choose Manual Facebook-only placements"),
+       "(or connect an Instagram account), then press Check with Meta again; or choose Manual Facebook-only placements"),
     _r("pixel_ok", "Pixel for conversions", ERROR, "server",
        "website conversions need a pixel: choose it in the Pixel field of this campaign "
        "(Automatic works only when the ad account has exactly one)", sel=".cb-pixel-select",
@@ -237,8 +238,11 @@ RULES: list[dict[str, Any]] = [
        "Meta found no exact match for some terms: pick one of the candidates or fix the term in the library",
        sel=".cb-targeting-search", level="adset"),
     _r("interests_confirmed", "Detailed targeting picks confirmed", ERROR, "server",
-       "Meta has only a near match for some terms: Confirm the pick in Check plan (it is remembered)",
+       "Meta has only a near match for some terms: Confirm the pick in Check with Meta (it is remembered)",
        sel=".cb-targeting-search", level="adset"),
+    _r("targeting_in_library", "Targeting is in the Target library", WARNING, "client",
+       "not in the Target library, so the build runs without detailed targeting: pick a target from the list "
+       "or add this one in Target library", sel=".cb-targeting-search", level="adset"),
     _r("link_https", "Link https://", ERROR, "client", "enter the website URL, starting with https://",
        sel='input[name="tracking_link"]', level="campaign", applies="website"),
     _r("link_tracking", "Tracking parameters in the link", ERROR, "client",
@@ -312,8 +316,9 @@ RULES: list[dict[str, Any]] = [
     _r("ad_names_unique", "Ad names are unique", WARNING, "client",
        "ads with the same creative file and the same text get '2', '3'... added to their names",
        sel=".cb-adtitle-search", level="ad", unit="ad"),
-    _r("adset_names_unique", "Ad set names are unique", ERROR, "client",
-       "give every ad set of the campaign its own name", sel=".cb-adset-name", level="adset"),
+    _r("adset_names_unique", "Ad set names are unique", WARNING, "client",
+       "ad sets with the same name get '2', '3'... added to the later names",
+       sel=".cb-adset-name", level="adset"),
     _r("adset_has_ads", "Every ad set has an ad", ERROR, "client",
        "add an ad to the ad set or remove the ad set", sel="", level="ad"),
     _r("existing_diffs", "Campaign name is free, or gets a copy 1, copy 2 counter", ERROR, "server",
@@ -369,6 +374,7 @@ def load_json() -> dict[str, Any]:
 #    Stories / Reels (у ленты не будет второго правила).
 #    ACL-3047 (необязательный, набор): "placement_auto": bool - площадки Advantage+ (`mode == "advantage_plus"`;
 #    пусто = прежний полный ручной список, не auto). С auto или одной группой вертикальный файл не уходит.
+#    Набор (необязательное): "targeting_missing": str - выбранный таргет, которого нет в Target library.
 #    ACL-1767 (необязательные): "os": "All"|"iOS"|"Android", "device": ""|"mobile"|"desktop",
 #    "os_min": str, "start_time": "YYYY-MM-DDTHH:MM", "now": "YYYY-MM-DDTHH:MM" (часы страницы)}
 #    ACL-1443 (необязательные, уровень кампании): "budget_type": "daily"|"lifetime" (нет = daily),
@@ -464,7 +470,7 @@ def audit_sets(inp: dict[str, Any]) -> list[dict[str, Any]]:
     if isinstance(given, list) and given:
         return given
     flat = {k: inp.get(k) for k in ("name", "destination", "age_min", "age_max", "os", "device", "os_min",
-                                     "start_time", "ads")}
+                                     "start_time", "targeting_missing", "ads")}
     return [flat]
 
 
@@ -579,6 +585,44 @@ def _per_set_graded(rule: str, inp: dict, check) -> dict[str, Any]:
             return _v(rule, WARNING, warns[0][1])
         return _v(rule, WARNING, "; ".join(f"Ad set {i}: {t}" for i, t in warns), sets=[i for i, _ in warns])
     return _v(rule, OK)
+
+
+def unique_adset_names(names: list[str]) -> list[tuple[str, int]]:
+    """ACL-3049: имена наборов кампании без повторов, как у объявлений (ACL-2538) и кампаний (ACL-2250).
+
+    Повтор (без учёта регистра, пробелы по краям не в счёт; пустое имя - тоже имя) у более позднего набора
+    получает " 2", " 3"...; номер не занимает имя, которое уже есть у другого набора. Возвращает
+    (итоговое имя, номер первого набора с таким именем - 0, если набор не переименован). Номера 1-based.
+    Зеркало `uniqueAdsetNames` на странице; сервер (`creator.plan_from_draft`) зовёт эту же функцию.
+    """
+    clean = [str(n or "").strip() for n in names]
+    first: dict[str, int] = {}
+    for i, nm in enumerate(clean, start=1):
+        first.setdefault(nm.casefold(), i)
+    used = {nm.casefold() for nm in clean}
+    counts: dict[str, int] = {}
+    out: list[tuple[str, int]] = []
+    for i, nm in enumerate(clean, start=1):
+        key = nm.casefold()
+        if first[key] == i:
+            out.append((nm, 0))
+            continue
+        n = counts.get(key, 1)
+        while True:
+            n += 1
+            cand = f"{nm} {n}".strip()
+            if cand.casefold() not in used:
+                break
+        counts[key] = n
+        used.add(cand.casefold())
+        out.append((cand, first[key]))
+    return out
+
+
+def adset_rename_note(index: int, new_name: str, first: int, *, future: bool = True) -> str:
+    """Одна фраза для страницы (будущее время) и сервера (прошедшее): сверка не расходится."""
+    return (f"Ad set {index} {'will be named' if future else 'named'} '{new_name}' "
+            f"because Ad set {first} has the same name")
 
 
 def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
@@ -754,10 +798,22 @@ def evaluate_client(inp: dict[str, Any]) -> list[dict[str, Any]]:
                                  "same creative and text")
             out.append(_v(rid, WARNING if later else OK, "; ".join(notes), later))
         elif rid == "adset_names_unique":
-            names = [_s(st.get("name")).casefold() for st in sets]
-            bad_sets = [i + 1 for i, nm in enumerate(names) if nm and names.count(nm) > 1]
-            out.append(_v(rid, ERROR if bad_sets else OK,
-                          ("Ad set " + ", ".join(map(str, bad_sets))) if bad_sets else "", sets=bad_sets))
+            # ACL-3049: повтор имени набора - не ошибка: сервер назовёт поздние "Имя 2", "Имя 3"...
+            fallback = _s(inp.get("campaign_name")) or "Ad set"
+            renamed = unique_adset_names([_s(st.get("name")) or fallback for st in sets])
+            later = [i for i, (_n, f) in enumerate(renamed, start=1) if f]
+            notes = [adset_rename_note(i, n, f) for i, (n, f) in enumerate(renamed, start=1) if f]
+            out.append(_v(rid, WARNING if later else OK, "; ".join(notes), sets=later))
+        elif rid == "targeting_in_library":
+            lost = [(si, _s(st.get("targeting_missing"))) for si, st in enumerate(sets, start=1)
+                    if _s(st.get("targeting_missing"))]
+            if not lost:
+                out.append(_v(rid, OK))
+            elif len(sets) == 1:
+                out.append(_v(rid, WARNING, lost[0][1]))
+            else:
+                out.append(_v(rid, WARNING, "; ".join(f"Ad set {si}: {name}" for si, name in lost),
+                              sets=[si for si, _n in lost]))
         elif rid == "adset_has_ads":
             empty = [i + 1 for i, st in enumerate(sets) if not (st.get("ads") or [])]
             out.append(_v(rid, ERROR if empty else OK, ("Ad set " + ", ".join(map(str, empty))) if empty else "",

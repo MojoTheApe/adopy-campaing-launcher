@@ -57,6 +57,7 @@ def test_runtime_safety_allows_only_verified_draft_backend(
 ) -> None:
     monkeypatch.setenv("FB_RPA_ENGINE", engine)
     monkeypatch.setenv("FB_PUBLISH_BACKEND", backend)
+    monkeypatch.setenv("ACL_FB_BACKEND", "api")
 
     doctor.check_runtime_safety()
 
@@ -208,3 +209,11 @@ def test_stats_source_uses_the_full_read(tmp_path, monkeypatch, capsys) -> None:
     out = capsys.readouterr().out
     assert "could not be read" in out and "ValueError: bad row" in out
     assert "saved days" not in out
+
+
+def test_runtime_safety_rejects_retired_rpa_campaign_configuration(monkeypatch):
+    monkeypatch.setenv("FB_PUBLISH_BACKEND", "rpa")
+    monkeypatch.setenv("FB_RPA_ENGINE", "recorded_flow")
+    monkeypatch.setenv("ACL_FB_BACKEND", "rpa")
+    doctor.check_runtime_safety()
+    assert doctor._failed == 1

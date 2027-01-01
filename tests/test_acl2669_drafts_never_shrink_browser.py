@@ -55,6 +55,7 @@ class Profile:
         self.errors: list[str] = []
         self.html = html
         self.posts: list[dict] = []
+        self.busy = {"GET": 0, "POST": 0}       # столько ответов подряд — 503
         self.page = self.ctx.new_page()
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.route("**/*", self._route)
@@ -65,6 +66,9 @@ class Profile:
             r.fulfill(content_type="text/html", body=self.html)
         elif r.request.resource_type == "script":
             r.fulfill(content_type="application/javascript", body="")
+        elif path == "/api/builder-state" and self.busy[r.request.method]:
+            self.busy[r.request.method] -= 1
+            r.fulfill(status=503, json={"ok": False, "error": "Accounts can't be loaded, try again."})
         elif path == "/api/builder-state" and r.request.method == "GET":
             r.fulfill(json={"ok": True, "docs": bd.load()})
         elif path == "/api/builder-state":
@@ -152,6 +156,47 @@ def test_campaigns_of_an_account_not_on_the_page_survive_an_edit(make):
     assert len(server_keep()["forms"]["Peru|UL869"]["campaigns"]) == 3
 
 
+@pytest.mark.parametrize("busy", ["GET", "POST"])
+def test_a_save_refused_by_a_short_outage_is_repeated_by_itself(make, busy):
+    """ACL-3526: Hub на минуту не ответил (503) — правка доходит сама, без новой правки."""
+    prof = make()
+    if busy == "GET":
+        prof.busy["GET"] = 1
+        prof.page.goto(prof.origin + "/")
+        p = prof.page
+    else:
+        p = prof.open()
+        prof.busy["POST"] = 1
+    add(p)
+    edit_first_asset(p, "Survives")
+    p.evaluate("cbKeep.save()")
+    _until(lambda: not prof.busy[busy], p)
+    _until(lambda: "Survives" in json.dumps((bd.load().get("keep") or {}).get("data")), p, 15)
+    p.wait_for_timeout(2000)        # последняя правка могла уйти отдельной записью
+    sent = len(prof.posts)
+    p.wait_for_timeout(4000)
+    assert len(prof.posts) == sent, "сохранено — больше не повторяем"
+
+
+def test_many_edits_during_an_outage_keep_one_read_retry(make):
+    prof = make()
+    p = prof.page
+    asked = []
+    p.on("request", lambda r: asked.append(r.method) if "/api/builder-state" in r.url else None)
+    prof.busy["GET"] = 10 ** 6
+    p.goto(prof.origin + "/")
+    add(p)
+    for i in range(20):
+        edit_first_asset(p, f"e{i}")
+        p.evaluate("cbKeep.save()")
+        p.wait_for_timeout(50)
+    p.wait_for_timeout(4000)                    # сразу, через 3 с и дальше через 6 с
+    assert 1 <= asked.count("GET") <= 2 and "POST" not in asked, asked
+    prof.busy["GET"] = 0
+    _until(lambda: "e19" in json.dumps((bd.load().get("keep") or {}).get("data")), p, 15)
+    assert asked.count("GET") <= 3, asked
+
+
 def test_a_fifteen_day_old_draft_survives_reload(make):
     old = int(time.time() * 1000) - 15 * DAY
     seed_keep({FORM_KEY: ["Ancient"]}, touched=old)
@@ -194,7 +239,7 @@ def test_removing_the_last_campaign_stays_removed_after_reload(make):
     prof = make()
     p = prof.open()
     p.wait_for_function("document.querySelectorAll('.cb-slot').length === 1", polling=100)
-    p.evaluate("cbRemoveSlot(document.querySelector('.cb-remove-btn'))")
+    p.evaluate("cbRemoveSlot(document.querySelector('.cb-slot'))")
     _until(lambda: FORM_KEY not in server_keep()["forms"], p)
     # R11: надгробие формы целиком не пишется, только кампании
     assert FORM_KEY not in server_keep()["removed"]
@@ -216,7 +261,7 @@ def test_removing_a_campaign_is_tombstoned_and_an_older_copy_cannot_bring_it_bac
     _until(lambda: all(c.get("id") for c in server_keep()["forms"][FORM_KEY]["campaigns"]), p)
     full = json.loads(json.dumps(server_keep()))
     gone = full["forms"][FORM_KEY]["campaigns"][1]
-    p.evaluate("cbRemoveSlot(document.querySelectorAll('.cb-remove-btn')[1])")
+    p.evaluate("cbRemoveSlot(document.querySelectorAll('.cb-slot')[1])")
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 1, p)
     assert f"{FORM_KEY}#{gone['id']}" in server_keep()["removed"]
     # старая копия с обоими кампаниями приходит позже и новее по saved_at
@@ -247,7 +292,7 @@ def test_duplicated_campaign_gets_its_own_id_and_ids_survive_reload(make):
     prof = make()
     p = prof.open()
     p.wait_for_function("document.querySelectorAll('.cb-slot').length === 1", polling=100)
-    p.evaluate("cbDuplicateCampaign(document.querySelector('.cb-dup-slot-btn'))")
+    p.evaluate("() => { cbEditors.mount(document.querySelector('.cb-slot')); cbDuplicateCampaign(document.querySelector('.cb-dup-slot-btn')); }")
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 2, p)
     ids = [c["id"] for c in server_keep()["forms"][FORM_KEY]["campaigns"]]
     assert len(set(ids)) == 2
@@ -270,7 +315,7 @@ def test_moving_the_last_campaign_to_another_form_tombstones_only_the_source(mak
     p.evaluate("""() => {
       const forms = document.querySelectorAll('form.open-account-form');
       const copy = cbDuplicateSlot(forms[0].querySelector('.cb-slot'), forms[1]);
-      cbRemoveSlot(forms[0].querySelector('.cb-remove-btn'));
+      cbRemoveSlot(forms[0].querySelector('.cb-slot'));
     }""")
     _until(lambda: FORM_KEY not in server_keep()["forms"] and other in server_keep()["forms"], p)
     assert any(k.startswith(FORM_KEY + "#") for k in server_keep()["removed"])
@@ -471,7 +516,7 @@ def test_form_tombstone_is_never_written_and_a_second_tab_campaign_survives(make
     b.wait_for_function("document.querySelectorAll('.cb-slot').length === 1", polling=100)
     add(b)
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 2, b)
-    a.evaluate("cbRemoveSlot(document.querySelector('.cb-remove-btn'))")
+    a.evaluate("cbRemoveSlot(document.querySelector('.cb-slot'))")
     _until(lambda: any(k.startswith(FORM_KEY + "#") for k in (server_keep().get("removed") or {})), a)
     assert FORM_KEY not in server_keep()["removed"]
     assert len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 1
@@ -486,7 +531,7 @@ def test_stale_tab_editing_another_campaign_does_not_bring_a_removed_one_back(ma
     a.wait_for_function("document.querySelectorAll('.cb-slot').length === 2", polling=100)
     b = make("http://127.0.0.1:8001").open()
     b.wait_for_function("document.querySelectorAll('.cb-slot').length === 2", polling=100)
-    a.evaluate("cbRemoveSlot(document.querySelector('.cb-remove-btn'))")
+    a.evaluate("cbRemoveSlot(document.querySelector('.cb-slot'))")
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 1, a)
     # B ничего не знает о снятии; правит вторую кампанию (его touched новее надгробия)
     b.evaluate("() => { const x = document.querySelectorAll('.cb-slot [name$=\"_asset\"]')[1]; x.value = 'Y edited';"
@@ -547,7 +592,7 @@ def test_removing_a_campaign_of_a_stored_idless_copy_survives_reload(make):
         camps = post["data"]["forms"][FORM_KEY]["campaigns"]
         assert len(camps) == 3 and all(c.get("id") for c in camps)
         assert not post["data"].get("removed")
-    p.evaluate("cbRemoveSlot(document.querySelector('.cb-remove-btn'))")
+    p.evaluate("cbRemoveSlot(document.querySelector('.cb-slot'))")
     _until(lambda: len(server_keep()["forms"][FORM_KEY]["campaigns"]) == 2, p)
     assert "X" not in json.dumps(server_keep()["forms"])
     p.reload()
@@ -569,7 +614,7 @@ def test_stale_tab_editing_y_does_not_undo_the_newer_edits_of_x_in_the_same_form
     b = make("http://127.0.0.1:8001").open()
     b.wait_for_function("document.querySelectorAll('.cb-slot').length === 2", polling=100)
     # вкладка A: переименовала X и убрала у него объявление
-    a.evaluate("() => { const x = document.querySelectorAll('.cb-slot [name$=\"_asset\"]')[0]; x.value = 'X renamed';"
+    a.evaluate("() => { cbEditors.mount(document.querySelector('.cb-slot')); const x = document.querySelectorAll('.cb-slot [name$=\"_asset\"]')[0]; x.value = 'X renamed';"
                " x.dispatchEvent(new Event('input', {bubbles: true}));"
                " const rows = document.querySelectorAll('.cb-slot')[0].querySelectorAll('.cb-remove-ad-btn');"
                " cbRemoveAd(rows[rows.length - 1]); }")

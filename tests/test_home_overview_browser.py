@@ -73,8 +73,10 @@ def test_default_is_expanded_and_countries_with_active_first(open_page):
     assert not pg.errors
 
 
-def test_narrow_default_is_compact_and_explicit_choice_wins(open_page):
-    assert view(open_page(width=390)) == "compact"
+def test_narrow_default_is_the_table_and_explicit_choice_wins(open_page):
+    # ACL-3554: на телефоне та же таблица с запусками, она прокручивается вбок (утверждённый макет).
+    assert view(open_page(width=390)) == "expanded"
+    assert view(open_page(width=390, storage={"acl.aov.view": "compact"})) == "compact"
     assert view(open_page(width=390, storage={"acl.aov.view": "expanded"})) == "expanded"
     assert view(open_page(width=1280, storage={"acl.aov.view": "compact"})) == "compact"
 
@@ -228,9 +230,11 @@ def test_expanded_table_has_cpa_notes_and_campaign_cells(open_page, amap):
     amap["notes"] = {"Facebook_DQ-214": "call back on Monday"}
     pg = open_page()
     heads = pg.eval_on_selector_all('[data-aov-country="Colombia"] thead th', "els => els.map(e => e.textContent)")
-    assert heads == ["State", "Account", "Spend", "Leads", "CPL", "FTDs", "CPA", "Notes", "Take out of Colombia"]
+    # ACL-3554: колонки «My campaigns» стоят под колонками Company traffic (утверждённый макет)
+    assert heads == ["Account", "Status", "Spend", "FTDs", "CPL", "CPA", "Result", "Budget / day", "Notes",
+                     "Open, or take out of Colombia"]
     cells = pg.eval_on_selector_all('[data-aov-country="Colombia"] tr.aov-row:first-child td', "els => els.map(e => e.textContent.trim())")
-    assert "Facebook_DQ-214" in cells[1] and cells[2] == "$117" and cells[5] == "1" and cells[6] == "$117"
+    assert "Facebook_DQ-214" in cells[0] and cells[2] == "$117" and cells[3] == "1" and cells[5] == "$117"
     assert pg.inner_text('[data-note-kind=account][data-account="Facebook_DQ-214"]') == "call back on Monday"
     assert pg.get_attribute('[data-note-kind=account][data-account="Facebook_DQ-214"]', "data-note") == "call back on Monday"
     # итог страны несёт CPA тем же правилом (spend / FTD)
@@ -260,7 +264,7 @@ def test_campaign_tree_is_mounted_per_country_from_saved_data(open_page):
 def test_ftd_and_cpa_reach_row_total_and_compact(open_page):
     """Строка с FTD показывает FTD и CPA в таблице, итоге страны и плитке (Chile B95: спенд делится на FTD)."""
     pg = open_page()
-    assert pg.eval_on_selector('[data-aov-country="Colombia"] tr.tot', "e => [e.cells[4].textContent.trim(), e.cells[5].textContent.trim()]") == ["1", "$117"]
+    assert pg.eval_on_selector('[data-aov-country="Colombia"] tr.tot', "e => [e.cells[2].textContent.trim(), e.cells[4].textContent.trim()]") == ["1", "$117"]
     pg.click("[data-aov-view=compact]")
     assert pg.get_attribute('.aov-tile[data-name="Facebook_DQ-214"]', "data-cpa") == "$117"
     pg.click('.aov-tile[data-name="Facebook_DQ-214"]')
@@ -268,15 +272,15 @@ def test_ftd_and_cpa_reach_row_total_and_compact(open_page):
 
 
 def test_close_country_button_in_both_views(open_page):
-    """ACL-2384: «Close» (retire country) вернулась в шапку страны и в Compact; зовёт тот же amapClose, пустой виртуальной страны нет."""
+    """ACL-2384: «Remove country» (до ACL-3526 «Close») в шапке страны и в Compact; зовёт тот же amapClose, пустой виртуальной страны нет."""
     pg = open_page()
-    pg.evaluate("window.__closed = []; window.amapClose = function (k, v, l) { window.__closed.push([k, v, l]); }; 0")
-    assert pg.locator('#aov-expanded [data-aov-country="Chile"] [data-aov-close]').get_attribute("title").startswith("Retire this country.")
+    pg.evaluate("window.__closed = []; window.amapClose = function (k, v, l, n) { window.__closed.push([k, v, l, n]); }; 0")
+    assert pg.locator('#aov-expanded [data-aov-country="Chile"] [data-aov-close]').inner_text() == "Remove country"
     pg.click('#aov-expanded [data-aov-country="Costa Rica"] [data-aov-close]')
-    assert pg.evaluate("window.__closed") == [["country", "Costa Rica", "Costa Rica"]]
+    assert pg.evaluate("window.__closed") == [["country", "Costa Rica", "Costa Rica", 0]]
     pg.click("[data-aov-view=compact]")
     pg.click('#aov-compact [data-aov-country="Brazil"] [data-aov-close]')
-    assert pg.evaluate("window.__closed")[-1] == ["country", "Brazil", "Brazil"]
+    assert pg.evaluate("window.__closed")[-1] == ["country", "Brazil", "Brazil", 1]
 
 
 def test_account_cell_shows_act_id_state_tip_and_no_empty_strip(open_page, amap):
@@ -347,11 +351,14 @@ def test_active_by_spend_row_with_failed_read_shows_active_and_agreeing_line(mon
         pg.route("http://acl.test/**", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
         pg.goto("http://acl.test/")
         for acc, badge, line in (("Facebook_ACT1", "Active", "status not refreshed"),
-                                 ("Facebook_ACT2", "Active", "active by spend"),
+                                 ("Facebook_ACT2", "Active", ""),
                                  ("Facebook_UNK1", "Unknown", "unknown")):
             cell = pg.locator('#aov-expanded [data-aov-country="Chile"] tr.aov-row', has_text=acc).locator("td:has(.aov-st)")
             text = cell.inner_text().lower()
             assert badge.lower() in text and line in text, (acc, text)
             if badge == "Active":
                 assert "unknown" not in text, (acc, text)
+            if acc == "Facebook_ACT2":      # ACL-3526: nothing new in this line, it is the tooltip of the state
+                assert cell.locator(".aov-stline").count() == 0 and "by spend" not in text
+                assert "Active by spend" in cell.locator(".aov-st").get_attribute("title")
         browser.close()

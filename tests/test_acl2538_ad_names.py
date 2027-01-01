@@ -89,12 +89,12 @@ def test_numbered_suffix_does_not_collide_with_an_existing_name(tmp_path):
     assert len(set(names)) == 3 and names[0] == "dog - Head" and names[1] == "dog - Head 2"
 
 
-def test_ad_set_name_duplicates_are_still_refused(tmp_path):
+def test_ad_set_name_duplicates_get_a_suffix(tmp_path):
     d = _draft(tmp_path, ads=1)
     import copy
     d.ad_sets.append(copy.deepcopy(d.ad_sets[0]))
-    with pytest.raises(cr.PlanError, match="Two ad sets are named"):
-        cr.plan_from_draft(d)
+    plan = cr.plan_from_draft(d)          # ACL-3049: renamed with " 2" instead of refused
+    assert [s.name for s in plan.ad_sets][-1] == plan.ad_sets[0].name + " 2"
 
 
 def test_stem_digits_are_not_read_as_a_creative_number():

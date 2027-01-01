@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from config.paths import get_local_config_dir
+from config.paths import get_local_config_dir, is_web_child
 from src import github_repos
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -69,16 +69,14 @@ def _no_prompt_env() -> dict[str, str]:
 
 
 def _git(*args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-c", "core.askPass=", *args],
-        cwd=str(_ROOT),
-        env=_no_prompt_env(),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-    )
+    cmd = ["git", "-c", "core.askPass=", *args]
+    options: dict[str, Any] = {"cwd": str(_ROOT), "env": _no_prompt_env(), "text": True,
+                               "encoding": "utf-8", "errors": "replace"}
+    if args[0] == "fetch":  # ACL-3222: on timeout stop git's helpers too
+        from scripts.acl_git_fetch import run_bounded
+
+        return run_bounded(cmd, timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+    return subprocess.run(cmd, capture_output=True, timeout=timeout, **options)
 
 
 def _git_out(*args: str, timeout: int = 30) -> str:
@@ -115,6 +113,11 @@ def installed() -> dict[str, str]:
     Cached: a running process cannot change its own checkout — the launcher
     updates the code and then starts a new one.
     """
+    if is_web_child():
+        from src.web_source_identity import web_identity
+
+        # Only a proven Web export or its own embedded packaged identity counts.
+        return web_identity(_ROOT) or {"sha": "", "short": "", "tag": ""}
     global _installed
     if _installed is None and getattr(sys, "frozen", False):
         from src.packaged_runtime import build_identity
@@ -144,6 +147,8 @@ RELEASES_REPO = github_repos.RELEASES
 RELEASE_TAG_PREFIX = "acl-release-"
 RELEASE_REFRESH_S = 600
 RELEASE_API_TIMEOUT_S = 10
+BADGE_FETCH_TIMEOUT_S = 60
+CHECK_FETCH_TIMEOUT_S = 120
 
 _badge_lock = threading.Lock()
 # `checked` = None — ещё ни разу: monotonic() на Windows считает от загрузки
@@ -274,8 +279,10 @@ def _badge_refresh() -> None:
         else:
             remote = _project_remote()
             if remote and not _git_out("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"):
-                _git("fetch", "--quiet", remote, "main", "--tags", timeout=60)
+                _git("fetch", "--quiet", remote, "main", "--tags", timeout=BADGE_FETCH_TIMEOUT_S)
             result = _compare(tag)
+    except subprocess.TimeoutExpired:
+        result = _unknown("GitHub did not answer in time", _release_name(tag))
     except Exception as exc:  # noqa: BLE001 — сеть и git не должны ронять шапку
         result = _unknown(type(exc).__name__)
     with _badge_lock:
@@ -363,7 +370,7 @@ def _check_uncached(*, fetch: bool) -> dict[str, Any]:
 
     if fetch:
         try:
-            fetched = _git("fetch", "--quiet", "origin", "main", "--tags", timeout=120)
+            fetched = _git("fetch", "--quiet", "origin", "main", "--tags", timeout=CHECK_FETCH_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError):
             return _no_update(current, "Could not reach GitHub — staying on the installed version.")
         if fetched.returncode != 0:

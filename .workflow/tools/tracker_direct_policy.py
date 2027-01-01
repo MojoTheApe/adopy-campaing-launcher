@@ -8,6 +8,7 @@ import datetime
 import hashlib
 import json
 import re
+from urllib.parse import quote
 
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 GIT = re.compile(r'[0-9a-f]{40}\Z')
@@ -53,6 +54,24 @@ def timestamp(value):
 
 def repository(value):
     return isinstance(value, str) and bool(REPO.fullmatch(value))
+
+
+def identity_module():
+    try:
+        from . import repository_identity
+    except ImportError:
+        try:
+            import tracker_repository_identity as repository_identity
+        except ImportError:
+            # Engine sources run as plain scripts (the tracker-link workflow runs
+            # tracker/pr_checks.py) import their sibling module by file name.
+            import repository_identity
+    return repository_identity
+
+
+def names(repo):
+    """A record validator's accepted names: one exact name or a tuple (current first)."""
+    return (repo,) if isinstance(repo, str) else tuple(repo)
 
 
 def branch(value):
@@ -209,7 +228,7 @@ def handoff(value, repo, selected_subject):
     fields = {'schema_version', 'repository', 'subject', 'kind', 'actor', 'session', 'coordinator',
               'claim_sha256', 'worktree_sha256', 'source', 'scope_sha256', 'report_sha256', 'at'}
     if (not isinstance(value, dict) or set(value) != fields or type(value.get('schema_version')) is not int
-            or value['schema_version'] != 1 or value.get('repository') != repo
+            or value['schema_version'] != 1 or value.get('repository') not in names(repo)
             or subject(value.get('subject')) != subject(selected_subject)
             or value.get('kind') not in ('handoff', 'stop')
             or not isinstance(value.get('actor'), str) or not re.fullmatch(r'Worker-[A-Za-z0-9]{4,32}', value['actor'])
@@ -229,7 +248,7 @@ def scope(value, repo, selected_subject):
               'head_sha', 'head_tree_sha', 'capture_policy_sha256', 'files_sha256'}
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
-            or value.get('repository') != repo or subject(value.get('subject')) != selected_subject
+            or value.get('repository') not in names(repo) or subject(value.get('subject')) != selected_subject
             or any(not git_sha(value.get(k)) for k in ('base_sha', 'base_tree_sha', 'head_sha', 'head_tree_sha'))
             or any(not hashed(value.get(k)) for k in ('capture_policy_sha256', 'files_sha256'))):
         raise ValueError('Invalid complete capture scope')
@@ -241,7 +260,7 @@ def assessment(value, repo, selected_subject):
               'capture_policy_sha256', 'verdict', 'actor', 'session', 'report_sha256', 'at'}
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
-            or value.get('kind') != 'capture-scope-assessment' or value.get('repository') != repo
+            or value.get('kind') != 'capture-scope-assessment' or value.get('repository') not in names(repo)
             or subject(value.get('subject')) != selected_subject
             or value.get('verdict') not in ('within-mandate', 'needs-engineering', 'unknown')
             or not isinstance(value.get('actor'), str) or not re.fullmatch(r'Worker-[A-Za-z0-9]{4,32}', value['actor'])
@@ -274,7 +293,7 @@ def capture_receipt(value, repo, selected_subject):
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
             or value.get('kind') != 'capture-main-acceptance' or value.get('result') != 'accepted'
-            or value.get('repository') != repo or subject(value.get('subject')) != selected_subject
+            or value.get('repository') not in names(repo) or subject(value.get('subject')) != selected_subject
             or not integer(value.get('source_pr')) or not integer(value.get('main_pr'))
             or any(not git_sha(value.get(k)) for k in ('source_head_sha', 'source_tree_sha', 'merge_sha', 'tree_sha'))
             or any(not hashed(value.get(k)) for k in ('scope_sha256', 'capture_policy_sha256', 'route_policy_sha256', 'review_sha256'))
@@ -290,7 +309,7 @@ def capture_record(value, repo, operation_id):
     selected = subject({'kind': 'capture', 'id': operation_id})
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get('schema_version')) is not int or value['schema_version'] != 1
-            or value.get('id') != operation_id or value.get('repository') != repo
+            or value.get('id') != operation_id or value.get('repository') not in names(repo)
             or value.get('state') not in STATES or not timestamp(value.get('created_at'))
             or not isinstance(value.get('policy'), dict) or set(value['policy']) != {'main_sha', 'capture_sha256', 'route_sha256'}
             or not git_sha(value['policy'].get('main_sha'))
@@ -349,8 +368,11 @@ def capture_record(value, repo, operation_id):
     return value
 
 
-def validate_execution(section, repo):
+def validate_execution(section, repo, accepted=None):
+    """``repo`` is the section anchor; records may carry an accepted previous name."""
     value = execution_policy({'execution_policy': section.get('policy')})
+    anchor = repo
+    repo = identity_module().state_names({'execution': section}, anchor, accepted)
     for key in ('claims', 'tasks', 'actors', 'completed', 'source_reviews', 'approvals', 'batches'):
         if not isinstance(section.get(key), dict):
             raise ValueError('Invalid modern execution collection: ' + key)
@@ -382,7 +404,7 @@ def validate_execution(section, repo):
         if row.get('state')!='implementing':raise ValueError('Actual current Worker must bind its implementing source record')
         if owner['state'] in ('handoff','stopping'):
             retained=row.get('handoff');handoff(retained,repo,selected)
-            if (retained['claim_sha256']!=claim_digest(repo,selected,owner,owner['id'])
+            if (all(retained['claim_sha256']!=claim_digest(name,selected,owner,owner['id']) for name in repo)
                     or retained['report_sha256']!=owner['report_sha256']
                     or retained['kind']!=('handoff' if owner['state']=='handoff' else 'stop')):
                 raise ValueError('Pending Worker needs the exact installed non-authorizing handoff binding')
@@ -602,7 +624,7 @@ def protocol(shared):
         capture_policy({'execution_policy': section['policy'], 'task_context_policy': context_selection,
                         'completion_policy': {'schema_version': 1}, 'knowledge_capture_policy': capture['policy'],
                         'delivery_policy': {'completion': 'reviewed-merge'}})
-    validate_execution(section, contract['repository'])
+    validate_execution(section, contract['repository'], identity_module().state_names(shared, contract['repository']))
     return contract['base_schema_version']
 
 
@@ -615,7 +637,7 @@ def state(shared, config):
         if contract:
             raise ValueError('Restore the explicitly adopted modern policy; no implicit downgrade')
         return None
-    if (not contract or contract['repository'] != config['project']['repository']
+    if (not contract or not identity_module().is_stored(config, contract['repository'])
             or contract['history'][-1]['policy_sha256'] != digest(selected)
             or shared['execution']['policy'] != selected['execution_policy']
             or shared['execution']['captures']['policy'] != selected['knowledge_capture_policy']):
@@ -734,8 +756,8 @@ def check_capture(request, config, pr, selected, shared):
     root = 'repos/' + repo
     stage = config['delivery_policy']['staging']
     promotion = stage['enabled'] and pr['base']['ref'] == config['project']['base_branch'] and pr['head']['ref'] == stage['branch']
-    if (pr['head'].get('repo',{}).get('full_name','').lower() != repo.lower()
-            or pr['base'].get('repo',{}).get('full_name','').lower() != repo.lower()
+    if (not identity_module().is_live(config, pr['head'].get('repo') or {}, casefold=True)
+            or not identity_module().is_live(config, pr['base'].get('repo') or {}, casefold=True)
             or pr.get('draft') or pr.get('state') not in ('open','closed') or pr.get('state') == 'closed' and not pr.get('merged')):
         raise ValueError('Capture needs its actual same-repository ready source/promotion PR')
     if promotion:
@@ -785,7 +807,7 @@ def current_scope(request, config, selected, operation=None):
 
 def review_matches(receipt, config, pr, content, selected):
     if (not isinstance(receipt, dict) or receipt.get('subject') != selected
-            or receipt.get('kind')!='independent-review' or receipt.get('repository')!=config['project']['repository']
+            or receipt.get('kind')!='independent-review' or not identity_module().is_stored(config, receipt.get('repository'))
             or not integer(receipt.get('pr')) or not integer(pr.get('number')) or receipt['pr']!=pr['number']
             or any(not git_sha(receipt.get(k)) for k in ('head_sha','base_sha','tree_sha','main_sha'))
             or not hashed(receipt.get('assessment_sha256')) or not timestamp(receipt.get('recorded_at'))
@@ -807,12 +829,13 @@ def compatible(request, config, receipt, current):
     root = 'repos/' + config['project']['repository']
     base_digest = digest({k:v for k,v in receipt.items() if k != 'compatibility'})
     for row in receipt.get('compatibility', []):
-        expected = dict(kind='direct-source-compatibility',repository=config['project']['repository'],subject=receipt['subject'],
+        expected = dict(kind='direct-source-compatibility',subject=receipt['subject'],
             source_pr=receipt['pr'],source_head_sha=receipt['head_sha'],source_tree_sha=receipt['tree_sha'],
             scope_sha256=digest(receipt['scope']),original_review_sha256=base_digest,
             previous_main_sha=previous,previous_receipt_sha256=predecessor,policy=receipt['policy'],
             route_policy_sha256=receipt['route_policy_sha256'])
         if (not isinstance(row,dict) or any(row.get(k)!=v for k,v in expected.items())
+                or not identity_module().is_stored(config, row.get('repository'))
                 or row.get('verdict')!='compatible' or not git_sha(row.get('main_sha')) or row['main_sha']==previous
                 or not git_sha(row.get('combined_head_sha')) or not git_sha(row.get('combined_tree_sha'))
                 or not hashed(row.get('report_sha256')) or row.get('reviewer')!=receipt['reviewer']
@@ -821,7 +844,8 @@ def compatible(request, config, receipt, current):
                 or request(root+'/compare/'+previous+'...'+row['main_sha']).get('status')!='ahead'):
             raise ValueError('Invalid genuine independent forward-main compatibility chain')
         commit = request(root+'/git/commits/'+row['combined_head_sha'])
-        if ([p.get('sha') for p in commit.get('parents',[])] != [row['main_sha'],receipt['head_sha']]
+        if (not isinstance(commit, dict) or commit.get('sha') != row['combined_head_sha']
+                or [p.get('sha') for p in commit.get('parents',[])] != [row['main_sha'],receipt['head_sha']]
                 or commit.get('tree',{}).get('sha')!=row['combined_tree_sha']):
             raise ValueError('Compatibility needs the exact native current-main/source combined candidate')
         previous,predecessor = row['main_sha'],digest(row)
@@ -839,7 +863,8 @@ def reviewed_source(request, config, shared, selected, *, completed=False):
     receipt = shared.get('delivery_workflow',{}).get('reviews',{}).get(str(source_pr),{})
     pr = request('repos/'+config['project']['repository']+f'/pulls/{source_pr}')
     if (not review_matches(receipt,config,pr,binding['source']['tree_sha'],selected)
-            or receipt.get('scope') != current_scope(request,config,selected,row if selected['kind']=='capture' else None)
+            or not identity_module().same_record(config, receipt.get('scope'),
+                                                 current_scope(request,config,selected,row if selected['kind']=='capture' else None))
             or receipt['head_sha'] != binding['source']['head_sha']):
         raise ValueError('Independent source review is missing/stale for the actual scope/source/policy')
     lane = lane_for(section,selected)
@@ -851,6 +876,52 @@ def reviewed_source(request, config, shared, selected, *, completed=False):
         if any(w['actor']==lane['actor'] or w['session']==lane['session'] for w in row['implementers']):
             raise ValueError('Source Reviewer must remain independent of every implementer')
     return pr,receipt,lane
+
+
+def live_combination(request, config, shared, pr, receipt, current):
+    """Verify the checked test merge still belongs to the held source and main."""
+    rules = rules_module()
+    root = 'repos/' + config['project']['repository']
+    selected = receipt['subject']
+    row = record(state(shared, config), selected)
+    binding = row['handoff']['source']
+    latest = receipt['compatibility'][-1]
+    if (latest['main_sha'] != current or pr.get('number') != receipt['pr']
+            or rules.route(config, pr, request) not in ('main', 'stage', 'process')
+            or pr['head']['ref'] != binding['branch'] or linkage(pr.get('body'), config) != selected
+            or rules.tree(request, root, receipt['head_sha']) != receipt['tree_sha']):
+        raise ValueError('Compatibility requires the actual unchanged source, linkage and current main')
+    rules.checked(request, root, receipt['head_sha'], config['delivery_policy']['required_checks'])
+    rules.context_module().combined_candidate(request, config, pr, current, receipt['head_sha'], expected=latest)
+    if not identity_module().same_record(config, receipt['scope'], current_scope(request, config, selected, row)):
+        raise ValueError('Compatibility scope changed during admission')
+
+
+def check_compatible_promotion(request, config, pr, source, review, reservation, candidate, main_before):
+    """Recheck a held source until release, even after Stage has entered main."""
+    rules = rules_module()
+    root = 'repos/' + config['project']['repository']
+    staging = config['delivery_policy']['staging']
+    stage = candidate.get('source_sha')
+    verification = candidate.get('verification') or {}
+    latest = review['compatibility'][-1]
+    if (not compatible(request, config, review, main_before) or reservation['main_sha'] != main_before
+            or not reservation.get('entered_stage') or candidate.get('state') != 'passed'
+            or candidate.get('pr') != source['number'] or not source.get('merged')
+            or not git_sha(stage) or source.get('merge_commit_sha') != stage or pr['head']['sha'] != stage
+            or latest['combined_tree_sha'] != candidate['tree_sha']
+            or verification.get('result') != 'passed' or verification.get('target') != staging['target']
+            or verification.get('source_sha') != stage or verification.get('tree_sha') != candidate['tree_sha']):
+        raise ValueError('Promotion has stale compatibility evidence for main or Stage')
+    context = rules.context_module()
+    context.verify_merge(request, root, stage, main_before, review['head_sha'], latest['combined_tree_sha'])
+    if pr.get('merged'):
+        context.verify_merge(request, root, pr['merge_commit_sha'], main_before, stage, candidate['tree_sha'])
+    elif (pr['base']['sha'] != main_before
+          or request(root + '/git/ref/heads/' + quote(staging['branch'], safe=''))['object']['sha'] != stage):
+        raise ValueError('Promotion branches changed after approval')
+    for revision in (review['head_sha'], latest['combined_head_sha']):
+        rules.checked(request, root, revision, config['delivery_policy']['required_checks'])
 
 
 def admit(request, config, pr, selected, shared):
@@ -872,6 +943,11 @@ def admit(request, config, pr, selected, shared):
         raise ValueError('This exact source must own the one current direct integration reservation')
     source_pr,review,lane = reviewed_source(request,config,shared,selected,completed=archived)
     if selected['kind']=='capture':check_capture(request,config,pr,selected,shared)
+    journal = reservation.get('finalization')
+    if (review.get('compatibility') and not archived and journal and direction != 'stage'
+            and (not pr.get('merged') or journal['main_pr'] != pr['number']
+                 or journal['merge_sha'] != pr.get('merge_commit_sha'))):
+        raise ValueError('Compatible merge changed after the finalization journal was recorded')
     if direction=='process':
         process=process_module();actual=process.classify(request,config,pr)
         if (not actual or review.get('process_policy')!=process.fingerprint(config) or review.get('process_proof')!=actual
@@ -886,6 +962,12 @@ def admit(request, config, pr, selected, shared):
         raise ValueError('Direct reservation and actual held source Reviewer must agree')
     actual_main = request(root+'/git/ref/heads/'+config['project']['base_branch'])['object']['sha']
     main_before = rules.merge_base(request,root,pr) if pr.get('merged') and direction in ('main','process','promotion') else actual_main
+    if review.get('compatibility') and not archived:
+        if any(not identity_module().is_live(config, source_pr[key].get('repo'), casefold=True)
+               for key in ('head', 'base')):
+            raise ValueError('Compatibility requires the actual source repository')
+        if pr.get('merged') and direction != 'stage':
+            rules.context_module().verify_inclusion(request, root, main_before, pr['merge_commit_sha'], actual_main)
     if direction=='promotion':
         candidate = shared.get('delivery_workflow',{}).get('promotions',{}).get(str(pr['number'])) or shared.get('delivery_workflow',{}).get('stage',{})
         if (candidate.get('state') not in ('passed','promoted') or candidate.get('subject')!=selected
@@ -895,6 +977,8 @@ def admit(request, config, pr, selected, shared):
                 or rules.tree(request,root,main_before)!=candidate.get('main_tree')
                 or reservation.get('promotion_pr') not in (None,pr['number'])):
             raise ValueError('Promotion needs exact passed Stage/source/reservation/current-main proof')
+        if review.get('compatibility') and not archived:
+            check_compatible_promotion(request, config, pr, source_pr, review, reservation, candidate, main_before)
     else:
         if pr['number']!=reservation['source_pr'] or pr['head']['sha']!=reservation['source_head_sha']:
             raise ValueError('Another source cannot use this direct reservation')
@@ -912,11 +996,12 @@ def admit(request, config, pr, selected, shared):
                     raise ValueError('Stage must start from current main or its exact retained same-operation Stage before an owned fix')
         elif actual_base != expected_base:
             raise ValueError('Actual merged/base source differs from reviewed current main')
-        if review.get('compatibility'):
+        if review.get('compatibility') and pr.get('merged'):
             latest=review['compatibility'][-1]
             rules.checked(request,root,latest['combined_head_sha'],config['delivery_policy']['required_checks'])
-            if pr.get('merged') and rules.pr_tree(request,root,pr)!=latest['combined_tree_sha']:
-                raise ValueError('Actual merge content differs from independently checked combined candidate')
+            branch = config['delivery_policy']['staging']['branch'] if direction == 'stage' and not archived else None
+            rules.context_module().verify_merge(request, root, pr['merge_commit_sha'], main_before,
+                                                review['head_sha'], latest['combined_tree_sha'], stage_branch=branch)
     if selected['kind']=='task':
         rules.dependencies_ready(request,config,[task_number(selected)],shared)
     else:
@@ -936,5 +1021,6 @@ def admit(request, config, pr, selected, shared):
                 reservation_sha256=digest(reservation['id']))
     if direction=='process':result['process_policy']=process_module().fingerprint(config)
     if not pr.get('merged') and direction!='promotion' and review.get('compatibility'):
+        live_combination(request,config,shared,pr,review,main_before)
         result['tree_sha']=review['compatibility'][-1]['combined_tree_sha']
     return result

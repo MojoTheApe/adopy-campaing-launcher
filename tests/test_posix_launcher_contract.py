@@ -67,7 +67,8 @@ def test_update_uses_only_the_promoted_channel_and_gate() -> None:
     # ACL-3211: the no-prompt fetch lives in its own file (the call line keeps the
     # old fetch line's byte length, see test_acl3211_launcher_offsets.py).
     assert "if ! sh scripts/acl_launcher_git_fetch.sh; then" in launcher
-    assert "exec git -c core.askPass= fetch --quiet origin main --tags" in _text(
+    # ACL-3222: that file runs the fetch under a time limit.
+    assert 'acl_git_fetch.py" -c core.askPass= fetch --quiet origin main --tags' in _text(
         "scripts/acl_launcher_git_fetch.sh")
     assert "scripts/acl_update_gate.py --candidate origin/main" in launcher
     assert "git merge --ff-only origin/main" in launcher
@@ -126,7 +127,7 @@ def test_one_file_installer_only_installs_a_tagged_release() -> None:
     assert "acl-release-*" in installer
     assert "actions/runs/" in installer
     assert "checkout --quiet --detach" in installer
-    assert "MojoTheApe/adopy-campaing-launcher" in installer
+    assert "maragents/adopy-campaing-launcher" in installer
     assert "sudo" not in installer
 
 
@@ -200,7 +201,7 @@ def test_one_file_installer_checks_mac_scripts_exist() -> None:
 
 _GIT = shutil.which("git")
 _BASH = shutil.which("bash")
-_REPO = "MojoTheApe/adopy-campaing-launcher"
+_REPO = "maragents/adopy-campaing-launcher"
 _RUN = f"https://github.com/{_REPO}/actions/runs/123"
 
 

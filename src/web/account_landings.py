@@ -29,9 +29,9 @@ def even_split(n: int) -> list[int]:
 
 
 def _path() -> Path:
-    from config.paths import get_local_config_dir
+    from config.paths import get_local_config_dir, person_dir
 
-    return Path(get_local_config_dir()) / "account_landings.json"
+    return Path(person_dir(get_local_config_dir())) / "account_landings.json"
 
 
 def _load_all() -> dict:
@@ -132,9 +132,9 @@ def set_percent(account: str, landing_id: Any, percent: Any) -> dict:
 # ── Корневой домен аккаунта (для Generate) ────────────────────────────────────
 
 def _domain_path() -> Path:
-    from config.paths import get_local_config_dir
+    from config.paths import get_local_config_dir, person_dir
 
-    return Path(get_local_config_dir()) / "account_domains.json"
+    return Path(person_dir(get_local_config_dir())) / "account_domains.json"
 
 
 def _load_domains() -> dict:

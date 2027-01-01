@@ -95,6 +95,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TRACKER_NATIVE_WORKFLOW: ${{ vars.TRACKER_NATIVE_WORKFLOW }}
         run: |
           python scripts/acl_publish_release.py --tag "$env:RELEASE_TAG" --source-repo "${{ github.repository }}"
           if ($LASTEXITCODE -ne 0) { throw "Release promotion was not verified." }
@@ -234,6 +235,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TRACKER_NATIVE_WORKFLOW: ${{ vars.TRACKER_NATIVE_WORKFLOW }}
         run: |
           git fetch origin main
           if ($LASTEXITCODE -ne 0) { throw "Cannot refresh main." }

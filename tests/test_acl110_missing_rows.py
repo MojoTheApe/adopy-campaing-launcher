@@ -124,8 +124,9 @@ def test_full_page_renders_actual_home_comparison_and_safe_workbench_payload():
 
     report, amap, compare, _ = workbench_fixture()
     html = render(report, amap, compare)
-    home = html.split('id="home-kpis"', 1)[1].split('</section>', 1)[0]
-    assert 'cmp-prev' in home and '$650' in home
+    home = html.split('id="view-home"', 1)[1].split('id="amap-slot"', 1)[0]
+    # ACL-3554: the My Goals tiles (with their earlier-period numbers) left Home for Company traffic
+    assert 'id="home-kpis"' not in home and 'id="ct-root"' in home
     payload = json.loads(re.search(r'id="cw-data-costa-rica">(.*?)</script>', html, re.S)[1])
     assert payload['slices']['Alpha']['campaigns'][0]['_period'][0]['delta'] == '+100%'
     assert payload['_period_assets_gone'][0]['name'] == 'Beta'
@@ -300,7 +301,7 @@ def test_workbench_asset_ftds_and_sidebar_summaries_compare_without_mutation():
     assert counts.get('all', {}).get('prev') == '19'
     assert counts['all']['delta'] == '+100%'
     html = render(report, amap, compare).split('</aside>', 1)[0]
-    assert html.count('aria-label="Earlier FTDs and change"') >= 3
+    assert html.count('aria-label="Earlier FTDs and change"') == 1      # ACL-3535: only the country; assets are Workbench chips
     assert report == original
 
 

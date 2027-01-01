@@ -11,9 +11,10 @@ const email = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
 // now_at — имя (или почта) того, у кого аккаунт сейчас, только если actor может им управлять. Иначе null —
 // и когда аккаунт ни у кого, и когда он у чужого байера: тимлид не узнаёт даже, занят ли он.
 async function movedReply(env, actor, name) {
-  const holder = await env.DB.prepare(
-    "SELECT a.user_email, u.name FROM account_assignments a LEFT JOIN users u ON u.email = a.user_email "
-    + "WHERE a.account_name = ? AND a.removed_at IS NULL ORDER BY a.assigned_at DESC LIMIT 1").bind(name).first();
+  const { results } = await env.DB.prepare(
+    "SELECT a.account_name, a.user_email, u.name FROM account_assignments a LEFT JOIN users u ON u.email = a.user_email "
+    + "WHERE a.removed_at IS NULL ORDER BY a.assigned_at DESC").all();
+  const holder = results.find(r => r.account_name.toLowerCase() === name.toLowerCase());
   const shown = holder && (await canManage(env, actor, holder.user_email));
   return json({ error: "moved", now_at: shown ? holder.name || holder.user_email : null }, 409);
 }
@@ -24,7 +25,7 @@ export async function handleTransfer(request, env) {
   if (actor.role !== "admin" && actor.role !== "team_lead") return json({ error: "forbidden" }, 403);
   let body;
   try { body = await request.json(); } catch (_) { return json({ error: "bad json" }, 400); }
-  const name = typeof body?.account_name === "string" ? body.account_name.trim() : "";
+  let name = typeof body?.account_name === "string" ? body.account_name.trim() : "";
   const from = email(body?.from_email);
   const to = email(body?.to_email);
   if (!name || !from.includes("@") || !to.includes("@") || from === to) {
@@ -38,6 +39,12 @@ export async function handleTransfer(request, env) {
     const user = await env.DB.prepare("SELECT disabled FROM users WHERE email = ?").bind(to).first();
     if (!user) return json({ error: "unknown user" }, 404);
     if (user.disabled) return json({ error: "user disabled" }, 400);
+    // Resolve the stored Unicode spelling before the conditional transaction; keep all batch race checks.
+    const { results } = await env.DB.prepare(
+      "SELECT account_name FROM account_assignments WHERE user_email = ? AND removed_at IS NULL").bind(from).all();
+    const source = results.find(r => r.account_name.toLowerCase() === name.toLowerCase());
+    if (!source) return await movedReply(env, actor, name);
+    name = source.account_name;
     const nowIso = new Date().toISOString();
     const res = await env.DB.batch([
       // 0) ACL-3249: строка журнала transfer — только пока аккаунт активен у from (откат batch убирает и её);

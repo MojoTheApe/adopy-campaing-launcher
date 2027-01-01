@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from config.paths import _atomic_write, get_local_config_dir, machine_file_lock, person_dir
 
 NAMES = ("keep", "jobs", "ui")
 #: Потолок одного документа (байт): черновики — десятки КБ, мегабайты — это мусор.
@@ -75,7 +75,7 @@ def for_buyer(buyer: str | None):
 
 
 def path() -> Path:
-    return Path(get_local_config_dir()) / f"builder_drafts{_suffix(_buyer_now())}.json"
+    return Path(person_dir(get_local_config_dir())) / f"builder_drafts{_suffix(_buyer_now())}.json"
 
 
 def _older_path(name: str) -> Path:
@@ -105,9 +105,13 @@ def load(buyer: str | None = None) -> dict[str, dict]:
     """Все документы. Нет файла или он испорчен — пусто (страница не падает)."""
     with for_buyer(buyer):
         try:
-            return _clean(json.loads(path().read_text(encoding="utf-8")))
+            result = _clean(json.loads(path().read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return {}
+        if "keep" in result:
+            from src.web.builder_lifecycle import decorate
+            result["keep"] = decorate(result["keep"], _buyer_now())
+        return result
 
 
 def _load_strict() -> dict[str, dict]:
@@ -428,6 +432,13 @@ def merge_keep(current: dict, incoming: dict, untrusted: str = "incoming") -> di
 def save(name: str, saved_at: float, data: dict, base=None,
          buyer: str | None = None) -> tuple[bool, dict]:
     with for_buyer(buyer):
+        if name == "keep" and isinstance(data, dict):
+            from src.web.builder_lifecycle import admission, decorate, without_lifecycle
+            with admission():
+                decorate({"saved_at": 0, "data": {}}, _buyer_now())
+                accepted, doc = _save(name, saved_at, without_lifecycle(data), base)
+                result = decorate(doc, _buyer_now())
+            return accepted and result["data"] == data, result
         return _save(name, saved_at, data, base)
 
 

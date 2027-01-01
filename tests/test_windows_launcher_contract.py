@@ -34,7 +34,7 @@ def test_launcher_never_kills_an_unknown_port_owner() -> None:
 def test_auto_update_uses_only_the_promoted_channel_and_gate() -> None:
     launcher = _text("start_dashboard.bat")
 
-    assert "git -c core.askPass= fetch --quiet origin main --tags" in launcher
+    assert "scripts\\acl_git_fetch.py -c core.askPass= fetch --quiet origin main --tags" in launcher
     assert "scripts\\acl_update_gate.py --candidate origin/main" in launcher
     assert "@{u}" not in launcher
     assert "git pull" not in launcher
@@ -90,7 +90,8 @@ def test_dashboard_restart_waits_for_the_old_server_to_stop() -> None:
     launcher = _text("start_dashboard.bat")
 
     waitdown = launcher.index(":waitdown")
-    assert launcher.index('start "" "%~f0"', waitdown) > waitdown
+    # ACL-3262: the launcher runs from a copy, so it restarts the checkout's file.
+    assert launcher.index('start "" "%CD%\\start_dashboard.bat"', waitdown) > waitdown  # linux-ok: .bat text
     assert "the dashboard did not stop, so it was not updated" in launcher
 
 
@@ -162,7 +163,8 @@ def test_bootstrap_scenarios_on_windows() -> None:
     result = subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                              str(root / "tests/bootstrap_windows_harness.ps1"),
                              "-Bootstrap", str(root / "Install ACL.bat")],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            timeout=180)  # ACL-3548: about 63 s on a developer PC since ACL-3191
     assert result.returncode == 0, result.stdout + result.stderr
 
 

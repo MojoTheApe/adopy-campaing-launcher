@@ -251,17 +251,21 @@ def test_failed_newer_lqa_record_keeps_older_ready_urls():
         browser.close()
 
 
-def test_keitaro_failure_leaves_generate_usable():
+@pytest.mark.parametrize("response, message", [
+    ({"error": "Keitaro is unreachable (ConnectTimeout)."}, "Keitaro is unreachable (ConnectTimeout)."),
+    ({}, "No confirmation received. Check Keitaro before trying again."),
+])
+def test_keitaro_failure_leaves_generate_usable(response, message):
     sync_api = pytest.importorskip("playwright.sync_api")
     fake = Fake([])
-    fake.link_answers = [(502, {"error": "Keitaro is unreachable (ConnectTimeout)."})]
+    fake.link_answers = [(502, response)]
     fake.posted = _run(rid=str(uuid.uuid4()))
     with sync_api.sync_playwright() as pw:
         browser, page, errors = _panel_page(sync_api, pw, fake.route, scripts=PROD, body=_body())
         _open_kt(page)
         page.fill("[data-keitaro-urls]", "https://lp.typed.example/a")
         _create(page)
-        _settle(page, f"{KT_MSG} === 'Keitaro is unreachable (ConnectTimeout).'")
+        _settle(page, f"{KT_MSG} === '{message}'")
         assert page.locator("[data-keitaro-go]").is_enabled()  # pressing again is allowed
         page.get_by_role("button", name="Generate").click()
         _settle(page, "document.querySelector('[data-lqa-urls]').value !== ''")

@@ -43,7 +43,7 @@ function makeElement(id) {
 }
 
 function makePage(store, vw) {
-  const ids = ['cbd-root', 'cbd-panel', 'cbd-handle', 'cbd-count', 'cbd-sub', 'cbd-close', 'cbd-preset-closed', 'cbd-preset-normal', 'cbd-preset-wide', 'cbd-body', 'cbd-foot'];
+  const ids = ['cbd-root', 'cbd-panel', 'cbd-handle', 'cbd-count', 'cbd-sub', 'cbd-close', 'cbd-preset-normal', 'cbd-preset-wide', 'cbd-body', 'cbd-foot'];
   const els = {};
   ids.forEach(function (id) {
     els[id] = makeElement(id);
@@ -63,7 +63,8 @@ function makePage(store, vw) {
     querySelector() { return null; },
     addEventListener(name, fn) { documentHandlers.push(name); },
     dispatchEvent(e) { events.push(e); return true; },
-    documentElement: { style: { props: {}, setProperty(k, v) { this.props[k] = v; } } },
+    documentElement: makeElement('html'),
+    querySelectorAll() { return [document.documentElement, body, els['cbd-root'], els['cbd-panel']]; },
   };
 
   const sandbox = {
@@ -160,15 +161,18 @@ page.api.open();
 assert.equal(page.events.length, 1, 'повторное открытие объявлено зря');
 
 // ── ACL-1871: размер с язычка ─────────────────────────────────────────
-// Три кнопки (закрыть / обычная / широкая) и перетаскивание подписи.
-const cssW = (pg) => pg.doc.documentElement.style.props['--cbd-w'];
+// Две кнопки (обычная / широкая) и перетаскивание подписи.
+const cssW = (pg) => {
+  const all = pg.doc.querySelectorAll().map((el) => el.style.props['--cbd-w']);
+  assert(all.every((v) => v === all[0]), 'the page and the drawer must get the same width');
+  return all[0];
+};
 const ptr = (id, x) => ({ pointerId: id, clientX: x, button: 0 });
 const wide = memoryStore();
 page = makePage(wide);
 const h = page.els['cbd-handle'];
 assert.equal(page.api.isExpanded(), false, 'без записи панель обычная');
 assert.equal(cssW(page), '480px');
-assert.equal(page.els['cbd-preset-closed'].getAttribute('aria-pressed'), 'true');
 page.els['cbd-preset-wide'].click();
 assert.equal(page.api.isOpen(), true, 'Wide не открыл ящик');
 assert.equal(page.api.isExpanded(), true);
@@ -177,9 +181,8 @@ assert.equal(page.els['cbd-root'].getAttribute('data-expanded'), '1');
 assert.equal(page.els['cbd-preset-wide'].getAttribute('aria-pressed'), 'true');
 assert.equal(page.els['cbd-preset-normal'].getAttribute('aria-pressed'), 'false');
 assert.equal(wide.data['acl.builder.width'], 'wide');
-page.els['cbd-preset-closed'].click();
+h.click();                                           // закрывает щелчок по подписи
 assert.equal(page.api.isOpen(), false);
-assert.equal(page.els['cbd-preset-closed'].getAttribute('aria-pressed'), 'true');
 assert.equal(wide.data['acl.builder.width'], 'wide', 'закрытие сбросило размер');
 h.click();                                           // клик по подписи — вернуть как было
 assert.equal(page.api.isOpen(), true);

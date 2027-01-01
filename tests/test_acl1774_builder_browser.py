@@ -91,9 +91,9 @@ def test_the_type_switch_clears_both_files_and_duplicate_copies_everything(page)
     copy = _slot(page).locator(".cb-ad-row").nth(1)
     assert copy.locator("input[name$='_creative_file_vertical']").input_value() == "v.png"
     assert copy.locator("input[name$='_copy3']").input_value() == "T3"
-    row.evaluate("r => { const v = r.querySelector('input[type=radio][value=Video]'); v.checked = true; cbAdTypeChange(v); }")
-    assert row.locator("input[name$='_creative_file_vertical']").input_value() == ""
-    assert row.locator(".cb-vertical-search").input_value() == ""
+    # ACL-3527: сменился тип объявления - файл Stories / Reels молча не снимается (поле просит выбрать заново).
+    row.evaluate("r => cbSetAdType(r, 'Video')")
+    assert row.locator("input[name$='_creative_file_vertical']").input_value() == "v.png"
 
 
 # ── «Reuse creative_pairing»: пара Square + Vertical подставляется в пустое поле Stories / Reels ──

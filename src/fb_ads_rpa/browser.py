@@ -318,6 +318,13 @@ class BrowserConnection:
         _reset_asyncio_running_loop()
 
 
+def _check_buyer_hold(profile_id: str, what: str, *, provider: str = "multilogin") -> None:
+    """ACL-3173 layer 2: start paths that do not go through `MultiloginLauncher.start_profile`."""
+    from src.web import buyer_holds
+
+    buyer_holds.check_profile_id(profile_id, what, provider=provider)
+
+
 class BrowserProvider(Protocol):
     def open(self, entry: AccountMapEntry, account_label: str) -> BrowserConnection: ...
 
@@ -1690,6 +1697,7 @@ class DolphinBrowserProvider:
         profile_id = entry.profile_id
         if not profile_id:
             raise RuntimeError(f"{account_label}: profile_id required for Dolphin")
+        _check_buyer_hold(profile_id, "dolphin start", provider="dolphin")
 
         url = f"{self.api_base}/v1.0/browser_profiles/{profile_id}/start?automation=1"
         r = requests.get(url, headers=self._headers(), timeout=120)
@@ -2070,6 +2078,7 @@ class MultiloginDirectCDPProvider:
         profile_id = entry.profile_id
         if not profile_id:
             raise RuntimeError(f"{account_label}: profile_id required for DirectCDP provider")
+        _check_buyer_hold(profile_id, "direct start")
         self._profile_id_cache = profile_id
         # ACL-1138: профиль без прокси в Multilogin не открываем и не цепляемся.
         profile_proxy_gate.ensure_profile_has_proxy(entry, account_label)
@@ -3127,6 +3136,7 @@ class PlaywrightProfileProvider:
         profile_id = entry.profile_id
         if not profile_id:
             raise RuntimeError(f"{account_label}: profile_id required for PlaywrightProfile provider")
+        _check_buyer_hold(profile_id, "playwright profile start")
 
         user_data_dir = self._find_profile_user_data_dir(profile_id)
         if user_data_dir is None:

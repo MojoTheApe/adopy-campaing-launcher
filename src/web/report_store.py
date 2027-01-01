@@ -16,7 +16,7 @@ page carries the key it was built under:
 
   code      the running version (release tag / git sha) and the template files
   source    BI revision, or the local stats archive's version without BI
-  settings  currencies / timezones, hidden accounts, the account map
+  settings  currencies / timezones, removed accounts, the account map
 
 ``compare`` lists the parts that differ from now. Nothing differs -> "cached"
 (badge "from cache, refreshing"); anything differs -> "outdated" with a red
@@ -55,7 +55,7 @@ _LOCK = threading.Lock()  # one writer/pruner at a time inside this process
 REASON_TEXT = {
     "code": "the dashboard has been updated since",
     "source": "newer statistics may be available",
-    "settings": "currency, timezone, hidden accounts or the account map changed",
+    "settings": "currency, timezone, removed accounts or the account map changed",
 }
 
 
@@ -163,7 +163,22 @@ def load(inputs: Dict[str, str], current_key: Dict[str, Any]) -> Optional[Stored
     if time.time() - float(doc["saved_at"]) > max_age_seconds():
         _discard(path)
         return None
-    return StoredPage(doc["html"], float(doc["saved_at"]), compare(doc["key"], current_key))
+    from src.analysis_agent import web_bi_mapping
+    with web_bi_mapping.pinned():
+        mapping_key = web_bi_mapping.cache_key()
+        if mapping_key is not None:
+            try:
+                web_bi_mapping.load()
+            except (OSError, ValueError):
+                return None
+            source = doc["key"].get("source")
+            if not isinstance(source, list) or len(source) != 3 or source[-1] != mapping_key:
+                return None
+            current_source = current_key.get("source")
+            if (not isinstance(current_source, (list, tuple)) or len(current_source) != 3
+                    or current_source[-1] != mapping_key):
+                return None
+        return StoredPage(doc["html"], float(doc["saved_at"]), compare(doc["key"], current_key))
 
 
 def save(inputs: Dict[str, str], key: Dict[str, Any], page: str) -> bool:
@@ -402,7 +417,10 @@ def decorate(stored: StoredPage, *, error: Optional[str] = None, deferred: bool 
         slots = _load_slots()
     state = "error" if error else "outdated" if stored.outdated else "cached"
     text = status_text(stored, error=error, deferred=deferred, slots=slots)
-    page = stored.html
+    # ACL-3217: a page saved before the per-employee localStorage namespace gets it now.
+    from src.web.web_child import with_web_storage
+
+    page = with_web_storage(stored.html)
     lower = page.lower()
     meta = lower.find('class="brand-meta"')
     dl_end = lower.find("</dl>", meta) if meta != -1 else -1

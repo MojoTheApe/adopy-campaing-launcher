@@ -91,12 +91,17 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(hidden_accounts, "get_hidden_accounts_path", lambda: str(local / "hidden.json"))
     monkeypatch.setattr(account_links, "get_local_config_dir", lambda: str(local))
     monkeypatch.setattr(account_links, "get_ad_account_map_path", lambda: str(map_path))
+    (local / "token.json").write_text('{"refresh_token":"test-google-grant"}', encoding="utf-8")
+    monkeypatch.setattr(paths, "get_google_oauth_token_path", lambda: str(local / "token.json"))
     monkeypatch.setattr(uacc, "token_status", lambda: "ok")
     monkeypatch.setattr(token_vault, "write_secret_text", lambda p, t: open(p, "w", encoding="utf-8").write(t))
     monkeypatch.setattr(token_vault, "read_secret_text", lambda p: open(p, encoding="utf-8").read())
     hub = FakeHub()
     monkeypatch.setattr(uacc, "_urllib_http", hub)
     uacc._save_key(KEY)
+    from config import signed_in
+
+    signed_in.write_label(local, signed_in.person_id(EMAIL), [signed_in.person_id(EMAIL)])   # ACL-3603: already changed
     with patch.object(app_mod, "get_ad_account_map_path", return_value=str(map_path)), \
             patch("src.analysis_agent.gsheet_accounts.fetch_account_rows", return_value=[]):
         yield hub, local
@@ -276,25 +281,31 @@ def test_local_write_failure_does_not_queue_the_row(env, monkeypatch):
 
 def test_no_user_key_adds_locally_as_today_and_queues_until_sign_in(env):
     hub, local = env
-    uacc._forget_key()
+    uacc._forget_key(blocked=True)
     status, data = _add("Gamma 9, PE")
     assert status == 200 and data["added"] == ["Gamma 9"]
     assert _rows(local)["Gamma 9"]["country"] == "Peru"               # запись в карту — как раньше
     assert hub.calls == []                                            # без ключа хаб не вызывается
     assert data["hub"] == "pending" and data["results"][0]["hub"] == "pending"
-    assert "not signed in to the hub" in data["hub_message"] and "after you sign in" in data["hub_message"]
+    assert "not signed in to the hub" in data["hub_message"] and "Add it again after you sign in" in data["hub_message"]
     assert _pending(local, owner="") == ["Gamma 9"]
     assert _pending(local) == []
 
 
-def test_rows_queued_before_sign_in_are_sent_by_the_first_signed_in_sync(env):
+def test_rows_added_before_the_sign_in_are_not_sent_for_the_person_who_signs_in(env):
+    """ACL-3603: they are nobody's; the person is offered to add them and may also add them by name."""
     hub, local = env
-    uacc._forget_key()
+    uacc._forget_key(blocked=True)
     _add("Gamma 9, PE")
     uacc._save_key(KEY)
     _sync(hub)
-    assert hub.adds() == [[{"account_name": "Gamma 9", "country": "Peru"}]]
+    assert hub.adds() == [] and "Gamma 9" not in _rows(local)
     assert _pending(local, owner="") == [] and _pending(local) == []
+    assert _notes() == [] and uacc.offered(EMAIL) == ["Gamma 9"]
+    _add("Gamma 9, PE")
+    _sync(hub)
+    assert hub.adds() == [[{"account_name": "Gamma 9", "country": "Peru"}]] and "Gamma 9" in _rows(local)
+    assert uacc.offered(EMAIL) == []
 
 
 def test_no_key_and_nothing_new_answers_exactly_as_today(env):
@@ -450,7 +461,7 @@ def test_queue_that_cannot_be_saved_is_said_plainly(env, monkeypatch):
     hub, local = env
     hub.mode = "down"
 
-    def disk_full(*_a):
+    def disk_full(*_a, **_k):
         raise uacc.PendingSaveError("disk full")
 
     monkeypatch.setattr(uacc, "queue_pending", disk_full)
@@ -483,14 +494,32 @@ def test_single_connect_of_a_new_account_sends_the_same_hub_call(env):
     status, data = _patch({"account_name": "Omega 5", "ad_account_id": "act_555555", "country": "PE",
                            "profile_id": "p-5"})
     assert status == 200 and data["ok"] and data["hub"] == "sent"
-    assert hub.adds() == [[{"account_name": "Omega 5", "ad_account_id": "act_555555", "country": "PE"}]]
+    assert hub.adds() == [[{"account_name": "Omega 5", "ad_account_id": "act_555555", "country": "PE", "profile_id": "p-5"}]]
 
 
-def test_editing_an_existing_row_sends_nothing_to_the_hub(env):
+def test_editing_an_account_the_hub_does_not_have_sends_the_whole_connection(env):
     hub, local = env
     status, data = _patch({"account_name": "Alpha 1", "profile_id": "p-new"})
-    assert status == 200 and data["ok"]
-    assert hub.calls == [] and "hub" not in data
+    assert status == 200 and data["ok"] and data["hub"] == "sent"
+    assert hub.adds() == [[{"account_name": "Alpha 1", "ad_account_id": "act_111111", "page_id": "77", "country": "Peru",
+                            "multilogin_instance": "A", "folder_id": "f-1", "profile_id": "p-new"}]]
+
+
+def test_connecting_a_profile_right_after_add_changes_the_hub_row(env):
+    """ACL-3603: the list was not synced since Add, so the Hub answers already_mine and keeps its empty profile."""
+    hub, local = env
+    _add("Gamma 9, PE")
+    seen = []
+
+    def http(method, url, headers, body):
+        if url.endswith("/v1/my-accounts/binding"):
+            seen.append(json.loads(body))
+            return 200, {}, {"ok": True}
+        return hub(method, url, headers, body)
+
+    with patch.object(uacc, "_urllib_http", http):
+        _status, data = _patch({"account_name": "Gamma 9", "profile_id": "p-9"})
+    assert data["hub"] == "sent" and seen == [{"account_name": "Gamma 9", "fields": {"profile_id": "p-9"}}]
 
 
 def test_bulk_add_sends_one_hub_call_not_one_per_row_from_the_map_write(env):
@@ -517,7 +546,7 @@ def test_single_connect_of_a_taken_account_saves_and_says_who_holds_it(env):
 
 def test_single_connect_without_a_key_queues_until_sign_in(env):
     hub, local = env
-    uacc._forget_key()
+    uacc._forget_key(blocked=True)
     _status, data = _patch({"account_name": "Omega 5", "country": "PE"})
     assert data["ok"] and data["hub"] == "pending" and "after you sign in" in data["hub_message"]
     assert hub.calls == [] and _pending(local, owner="") == ["Omega 5"]
@@ -557,9 +586,9 @@ def test_queue_and_hub_body_never_carry_local_only_fields(env):
            "profile_id": "p"}
     uacc.queue_pending(EMAIL, [row])
     raw = (local / "hub_pending_adds.json").read_text(encoding="utf-8")
-    assert "proxy" not in raw and "tracking" not in raw and "profile" not in raw and KEY not in raw
+    assert "proxy" not in raw and "tracking" not in raw and KEY not in raw
     uacc.add_to_hub([row])
-    assert hub.adds() == [[{"account_name": "X 1", "country": "Peru"}]]
+    assert hub.adds() == [[{"account_name": "X 1", "country": "Peru", "profile_id": "p"}]]
 
 
 def test_broken_pending_file_is_treated_as_empty_and_kept_aside(env):
@@ -655,5 +684,5 @@ def test_a_key_without_an_email_queues_as_unsigned_instead_of_promising_a_send(e
     uacc._save_key("not-a-user-key")
     _status, data = _add("Gamma 9, PE")
     assert hub.adds() == []
-    assert data["hub"] == "pending" and "after you sign in" in data["hub_message"]
+    assert data["hub"] == "pending" and "Add it again after you sign in" in data["hub_message"]
     assert _pending(local, owner="") == ["Gamma 9"]

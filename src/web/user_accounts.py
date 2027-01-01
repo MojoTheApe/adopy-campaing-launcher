@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import logging
 import os
@@ -23,14 +24,17 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Iterable
 
+from config import signed_in
+
 log = logging.getLogger(__name__)
 
 #: Поля строки, которые назначает сервер. Остальные колонки карты (proxy_*, tracking_link, buyer…) локальные.
 SERVER_FIELDS = ("ad_account_id", "page_id", "page_name", "country", "multilogin_instance", "folder_id", "profile_id")
 
-_KEY_FILE = "user_session.json"
+_KEY_FILE = signed_in.KEY_FILE
 _STATE_FILE = "server_accounts.json"
 _lock = threading.Lock()
+_changing_google = threading.Event()
 
 #: http(method, url, headers, body_bytes|None) -> (status, headers_lowercase, parsed_json|None)
 Http = Callable[[str, str, dict, "bytes | None"], tuple]
@@ -74,6 +78,13 @@ def _local(name: str) -> Path:
     return Path(paths.get_local_config_dir()) / name
 
 
+def _own(name: str) -> Path:
+    """ACL-3603: the same for a file of the signed-in person."""
+    from config import paths
+
+    return Path(paths.person_dir()) / name
+
+
 def _load_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -88,25 +99,60 @@ def _write_json(path: Path, data: dict) -> None:
     _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
-def load_key() -> str:
-    """Ключ юзера из хранилища секретов; пусто, если не входили."""
+def _read_key_record() -> dict:
     try:
         from config import token_vault
-
-        path = _local(_KEY_FILE)
-        if not path.is_file():
-            return ""
-        return str(json.loads(token_vault.read_secret_text(path)).get("key") or "")
-    except Exception:  # noqa: BLE001 - битый файл = нет ключа
-        return ""
+        value = json.loads(token_vault.read_secret_text(_local(_KEY_FILE)))
+        return value if isinstance(value, dict) else {}
+    except Exception:  # noqa: BLE001 - credential vault failures never authorize a request
+        return {}
 
 
-def _save_key(key: str) -> None:
+def _settle_computer(email: str = "", *, google: str = "") -> None:
+    from config import paths
+    from src.analysis_agent import connection_settings as cs
+
+    if _web_child():
+        return
+    try:                                         # the email saved with the grant; Google is not asked
+        google = google or email or cs.account_email(lambda: "")
+        signed_in.settle(paths.get_local_config_dir(), email, google=google)
+    except Exception:  # noqa: BLE001 - never a reason to refuse a sign-in or a sign-out; the next sync repeats it
+        log.warning("The state of this computer before the update could not be kept.", exc_info=True)
+
+
+def _write_key_record(record: dict) -> None:
     from config import token_vault
 
     path = _local(_KEY_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    token_vault.write_secret_text(path, json.dumps({"key": key}))
+    _settle_computer()                           # the old record still says who worked here before this version
+    signed_in.forget()
+    try:
+        token_vault.write_secret_text(path, json.dumps(record))
+    finally:
+        signed_in.forget()
+
+
+def load_key() -> str:
+    """The Hub key of the signed-in person (or the trusted Web child's). A request or a job pinned to somebody
+    else (ACL-3603) gets none: work of one person is never sent as another."""
+    record = _read_key_record()
+    key = str(record.get("key") or "")
+    if not key or _web_child():
+        return key
+    binding = record.get("google_binding")
+    if _changing_google.is_set() or not binding or binding != _google_binding():
+        return ""
+    pinned = signed_in._SCOPE.get()
+    return key if pinned is None or pinned == _email_of(key) else ""
+
+
+def _save_key(key: str, *, binding: str = "") -> None:
+    email = _email_of(key)
+    _settle_computer(google=email)
+    _write_key_record({"key": key, "google_binding": binding or _google_binding(), "email": email})
+    _settle_computer(email)
 
 
 def save_key_for(config_dir: "str | os.PathLike", key: str) -> Path:
@@ -127,54 +173,72 @@ def _web_child() -> bool:
     return bool((os.environ.get("ACL_WEB_USER") or "").strip())
 
 
-def _forget_key() -> None:
-    try:
-        _local(_KEY_FILE).unlink()
-    except OSError:
-        pass
+def local_map_available() -> bool:
+    return not _changing_google.is_set()
+
+
+def _forget_key(*, blocked: bool = False) -> None:
+    """Drop the key. A refused key leaves the person signed in (their own cache stays on screen, no request is
+    allowed); ``blocked`` - the Google sign-in itself is changing - leaves nobody."""
+    record = _read_key_record()
+    email = str(record.get("email") or _email_of(str(record.get("key") or "")))
+    if blocked or not email:
+        _write_key_record({"blocked": blocked})
+        return
+    _write_key_record({"email": email, "google_binding": record.get("google_binding") or ""})
 
 
 def load_state() -> dict:
     """{'names': [...], 'etag': '...'}: какие аккаунты пришли с сервера и последний ETag."""
-    state = _load_json(_local(_STATE_FILE))
+    state = _load_json(_own(_STATE_FILE))
     names = state.get("names")
-    hidden = state.get("sync_hidden")
-    seeded = state.get("seeded_for")
+    removed = state.get("removed", state.get("sync_hidden"))
     placed = state.get("placed")
     return {"names": [n for n in names if isinstance(n, str)] if isinstance(names, list) else [],
             "etag": str(state.get("etag") or ""),
-            # Скрытые самой синхронизацией: вернуть можно только их, ручные скрытия юзера не трогаем
-            "sync_hidden": [n for n in hidden if isinstance(n, str)] if isinstance(hidden, list) else [],
+            # ACL-3601: accounts the Hub says this person removed (or had removed), and removals on the way there
+            "removed": [n for n in removed if isinstance(n, str)] if isinstance(removed, list) else [],
             # Предложение войти заново уже показано на этой машине (один раз, не на каждую вкладку)
             "signin_prompted": bool(state.get("signin_prompted")),
-            # ACL-2901: для каких юзеров карта машины уже перенесена на хаб (один раз на юзера)
-            "seeded_for": [n for n in seeded if isinstance(n, str)] if isinstance(seeded, list) else [],
             # ACL-2950: аккаунты, которым синхронизация уже определила страну на карте Home (ключи имён)
             "placed": [n for n in placed if isinstance(n, str)] if isinstance(placed, list) else []}
 
 
-def _save_state(names: list[str], etag: str, sync_hidden: list[str] | None = None,
-                signin_prompted: bool | None = None, seeded_for: list[str] | None = None,
+def _save_state(names: list[str], etag: str, removed: list[str] | None = None,
+                signin_prompted: bool | None = None,
                 placed: list[str] | None = None) -> None:
     old = load_state()
-    _write_json(_local(_STATE_FILE), {
+    _write_json(_own(_STATE_FILE), {
         "names": sorted(set(names), key=str.casefold), "etag": etag,
-        "sync_hidden": sorted(set(old["sync_hidden"] if sync_hidden is None else sync_hidden), key=str.casefold),
+        "removed": sorted(set(old["removed"] if removed is None else removed), key=str.casefold),
         "signin_prompted": old["signin_prompted"] if signin_prompted is None else signin_prompted,
-        "seeded_for": sorted(set(old["seeded_for"] if seeded_for is None else seeded_for)),
         "placed": sorted(set(old["placed"] if placed is None else placed)),
     })
 
 
 # -- токен Google ------------------------------------------------------------
 
+
+def _google_token_info() -> dict:
+    from config import paths, token_vault
+
+    info = json.loads(token_vault.read_secret_text(paths.get_google_oauth_token_path()))
+    return info if isinstance(info, dict) else {}
+
+
+def _google_binding() -> str:
+    # The refresh grant survives access-token renewal. Store only its fingerprint alongside the key.
+    try:
+        return signed_in.grant_id(_google_token_info().get("refresh_token"))
+    except Exception:  # noqa: BLE001 - an incomplete Google grant cannot authorize a Hub key
+        return ""
+
 def token_status() -> str:
     """'ok' | 'old_scopes' | 'none': есть ли у сохранённого токена права на email."""
     try:
-        from config import paths, token_vault
         from src.analysis_agent import gsheet_accounts as ga
 
-        info = json.loads(token_vault.read_secret_text(paths.get_google_oauth_token_path()))
+        info = _google_token_info()
     except Exception:  # noqa: BLE001
         return "none"
     if not info.get("refresh_token"):
@@ -188,10 +252,9 @@ def _google_access_token() -> str:
         import google.auth.transport.requests
         from google.oauth2.credentials import Credentials
 
-        from config import paths, token_vault
         from src.analysis_agent import gsheet_accounts as ga
 
-        info = json.loads(token_vault.read_secret_text(paths.get_google_oauth_token_path()))
+        info = _google_token_info()
         creds = Credentials.from_authorized_user_info(info, ga.saved_token_scopes(info))
         if not creds.valid:
             creds.refresh(google.auth.transport.requests.Request())
@@ -202,9 +265,10 @@ def _google_access_token() -> str:
 
 # -- сессия ------------------------------------------------------------------
 
-def open_session(http: Http, token_provider: Callable[[], str]) -> str:
-    """POST /v1/session: токен Google -> ключ юзера (сохраняется). Пусто при любой неудаче."""
-    google_token = token_provider()
+def open_session(http: Http, token_provider: Callable[[], str], *, expected_email: str = "") -> str:
+    """Bind the Hub key to this Google grant, without publishing an old key on failure."""
+    binding = _google_binding()
+    google_token = token_provider() if binding else ""
     if not google_token:
         return ""
     body = json.dumps({"google_access_token": google_token}).encode("utf-8")
@@ -218,8 +282,11 @@ def open_session(http: Http, token_provider: Callable[[], str]) -> str:
         log.info("User session was not opened (hub status %s).", status)
         return ""
     key = str(data["key"])
+    email = _email_of(key)
+    if not email or (expected_email and email != expected_email) or binding != _google_binding():
+        return ""
     try:
-        _save_key(key)
+        _save_key(key, binding=binding)
     except Exception:  # noqa: BLE001
         log.info("User session key could not be saved.")
         return ""
@@ -227,6 +294,44 @@ def open_session(http: Http, token_provider: Callable[[], str]) -> str:
 
 
 # -- слияние -----------------------------------------------------------------
+
+NO_HUB = "Could not reach the ACL Hub. Try again."
+
+
+def hub_did_not_answer() -> bool:
+    """Nobody is signed in although the Google sign-in worked: only the Hub is missing."""
+    return token_status() == "ok" and not signed_in.signed_in()
+
+
+def change_desktop_google_session(*, sign_in: bool) -> dict:
+    """Serialize the Google transition with sync and deny Hub requests until a new binding exists."""
+    from src.analysis_agent import connection_settings as cs
+    from src.web import my_buyers
+
+    if _web_child():
+        raise cs.SettingsError("Use your browser's work sign-in for this web workspace.")
+    with _lock:
+        _changing_google.set()
+        try:
+            _forget_key(blocked=True)
+            my_buyers.forget_role()
+            if not sign_in:
+                return {"account": cs.sign_out()}
+            cs.clear_account_email()
+            applied = cs.sign_in()
+            access = _google_access_token()
+            email = cs._fetch_email(access).strip().lower() if access else ""
+            if not email:
+                raise cs.SettingsError("Google did not confirm the email of this account. Sign in again to retry.")
+            _settle_computer(google=email)
+            if not open_session(_urllib_http, lambda: access, expected_email=email):
+                _write_key_record({"blocked": True, "waiting": email})
+                raise cs.SettingsError(NO_HUB)
+            cs.remember_account_email(email)
+            return {**applied, "account": {"signed_in": True, "email": email}}
+        finally:
+            _changing_google.clear()
+
 
 def _name_key(name: str) -> str:
     return " ".join(str(name or "").split()).casefold()
@@ -244,16 +349,17 @@ def _ident(field: str, value) -> str:
 
 
 def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Path | None = None,
-                   sync_hidden: list[str] | None = None, keep: Iterable[str] = ()) -> dict:
-    """Слить строки сервера в локальную карту и скрыть/вернуть снятые.
+                   keep: Iterable[str] = ()) -> dict:
+    """Слить строки сервера в локальную карту и назвать снятые.
 
     Сервер выигрывает по непустым полям; локальные (proxy_*, tracking_link…) не трогаем.
     Аккаунт, которого нет в списке серверных, а на машине добавлен вручную, не меняется,
-    кроме случая, когда сервер сам назначил такое же имя. Возвращает {changed, names, hidden, shown}.
-    ACL-3245: `keep` — имена из очереди на хаб (добавлены здесь, хаб их ещё не принял): снятие на хабе их не прячет.
+    кроме случая, когда сервер сам назначил такое же имя. Возвращает {changed, names, removed}.
+    ACL-3245: `keep` — имена из очереди на хаб (добавлены здесь, хаб их ещё не принял): снятие на хабе их не убирает.
+    ACL-3601: a removed row stays in the map with what only this computer knows (proxy, tracking link); `removed`
+    keeps it out of every list until the person adds it again.
     """
     from config.paths import get_ad_account_map_path, write_csv_atomic
-    from src.web import hidden_accounts
 
     path = map_path or Path(get_ad_account_map_path())
     rows: list[dict] = []
@@ -281,6 +387,8 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
         own = by_name.get(_name_key(name))
         if own is not None:
             return own, False
+        if _web_child() and not _rule_split(name):
+            return None, False      # ACL-3498: in Web "Elf191 PE" may be another account than "Elf191": a row of its own
         alias = map_name_for(row_names, name)
         return (by_name.get(_name_key(alias)), True) if alias else (None, False)
 
@@ -291,8 +399,8 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
     kept = {_name_key(n) for n in keep}
     kept |= {_name_key(r.get("account_name")) for n in keep for r in [_resolve(n)[0]] if r is not None}
     changed = False
-    to_hide: list[str] = []
-    to_show: list[str] = []
+    gone: list[str] = []
+    there: list[str] = []
 
     for acc in accounts:
         name = str(acc.get("account_name") or "").strip()
@@ -302,10 +410,9 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
         removed = bool(acc.get("removed_at"))
         row, via_rule = _resolve(name)
         if removed:
-            # Скрываем только то, что пришло с сервера: ручной аккаунт с тем же именем не наш
-            names_of_row = {key, _name_key(row.get("account_name"))} if row is not None else set()
-            if row is not None and names_of_row & known and not names_of_row & kept:
-                to_hide.append(row.get("account_name") or name)
+            names_of_row = {key} | ({_name_key(row.get("account_name"))} if row is not None else set())
+            if not names_of_row & kept:
+                gone.extend([name] + ([row.get("account_name")] if row is not None else []))
             continue
         if row is None and _rule_split(name) and any(_rule_split(n) == _rule_split(name) for n in row_names):
             log.warning("ACL-3062: hub account %s matches more than one map row; it was not added", name)
@@ -329,31 +436,16 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
                 row[field] = val
                 changed = True
         names[key] = row.get("account_name") or name
-        to_show.append(names[key])
+        there.extend([name, names[key]])
 
     if changed:
         write_csv_atomic(path, columns, rows)
-    hidden_now = hidden_accounts.load()
-    # Ревью ACL-2899: возвращаем только то, что скрыла сама синхронизация. Аккаунт, который
-    # юзер скрыл руками, остаётся скрытым, даже если он назначен на сервере.
-    ours = {_name_key(n): n for n in (sync_hidden or [])}
-    hidden_done = []
-    for label in to_hide:
-        if hidden_accounts._key(label) not in hidden_now:
-            hidden_accounts.set_hidden(label, True)
-            hidden_done.append(label)
-            ours[_name_key(label)] = label
-    shown_done = []
-    for label in to_show:
-        if _name_key(label) in ours:
-            if hidden_accounts._key(label) in hidden_now:
-                hidden_accounts.set_hidden(label, False)
-                shown_done.append(label)
-            ours.pop(_name_key(label), None)
-    for label in to_hide:
-        names.setdefault(_name_key(label), label)
-    return {"changed": changed or bool(hidden_done) or bool(shown_done), "names": list(names.values()),
-            "hidden": hidden_done, "shown": shown_done, "sync_hidden": list(ours.values())}
+    active = {_name_key(n) for n in there}          # the other name of an account that is still assigned wins
+    removed = list({_name_key(n): n for n in gone if n and _name_key(n) not in active}.values())
+    for label in removed:
+        if _name_key(label) in known:
+            names.setdefault(_name_key(label), label)
+    return {"changed": changed, "names": list(names.values()), "removed": removed}
 
 
 # -- ACL-2950: страна синхронизированного аккаунта на карте Home -----------------
@@ -374,7 +466,7 @@ def _clean_country(value: object) -> str:
     return text
 
 
-def place_countries(names: list[str], sync_hidden: list[str] | None = None, done: "Iterable[str]" = (), *,
+def place_countries(names: list[str], done: "Iterable[str]" = (), *,
                     map_path: Path | None = None) -> dict:
     """Поставить синхронизированные аккаунты в их страну на карте Home (хранилище связей).
 
@@ -385,22 +477,21 @@ def place_countries(names: list[str], sync_hidden: list[str] | None = None, done
     подтягиваются и аккаунты, синхронизированные раньше. Правила:
     аккаунт, уже стоящий в любой стране, не трогаем (ручная расстановка главнее), связи не удаляем;
     написание страны берём из уже существующей группы (KW и Kuwait — одна группа), иначе как в карте;
-    снятые с хаба и убранные из Available accounts не ставим. Все новые связи пишутся одним разом.
+    убранные не ставим. Все новые связи пишутся одним разом.
     Не бросает: сбой записи — заметка по аккаунтам, синхронизация идёт дальше (повтор в следующий раз).
     Возвращает {placed: [...], failed: {имя: заметка}, handled: [ключи]}.
     """
     out: dict = {"placed": [], "failed": {}, "handled": []}
     try:
         from config.paths import get_ad_account_map_path
-        from src.web import account_links, hidden_accounts
+        from src.web import account_links
         from src.web.buyer import get_selected_cm
         from src.web.user_assign import name_key
 
         path = map_path or Path(get_ad_account_map_path())
         if not names or not path.is_file():
             return out
-        skip = ({_name_key(n) for n in (sync_hidden or [])} | hidden_accounts.load()
-                | account_links.hidden_keys() | set(done))
+        skip = removed_keys() | set(done)
         wanted = {name_key(n) for n in names if name_key(n) not in skip and _name_key(n) not in skip}
         if not wanted:
             return out
@@ -455,23 +546,37 @@ def place_countries(names: list[str], sync_hidden: list[str] | None = None, done
     return out
 
 
-def _settings_step(http: Http, key: str, sync_hidden: list[str]) -> dict:
-    """ACL-3040: сверка скрытий и привязок юзера с хабом. Не бросает; нет ответа — ничего не меняется."""
+#: The one-time change of ACL-3603 is not finished.
+STILL_WAITING = ("Some accounts of this computer are still waiting: the ACL Hub did not answer. "
+                 "ACL tries again when you come back to this page.")
+
+
+def _settings_step(http: Http, key: str, waits: bool = False) -> dict:
+    """ACL-3040: сверка привязок юзера с хабом. Не бросает; нет ответа — ничего не меняется.
+
+    `waits` - the one-time change is not finished. A first comparison now would send the countries of the older
+    version as new ones, also those the person removed on another computer."""
     try:
         from src.web import user_settings
 
-        return user_settings.sync(http, key, _email_of(key), sync_hidden)
+        if waits and not user_settings.has_snapshot(_email_of(key)):
+            return {"changed": False, "touched": [], "status": "skipped"}
+        return user_settings.sync(http, key, _email_of(key))
     except Exception:  # noqa: BLE001
         log.info("User settings step failed.")
         return {"changed": False, "touched": [], "status": "error"}
 
 
-def _place_and_remember(out: dict, names: list[str], sync_hidden: list[str], state: dict, etag: str,
-                        settings: "dict | None" = None) -> None:
+def _place_and_remember(out: dict, names: list[str], state: dict, etag: str,
+                        settings: "dict | None" = None, tell: "Callable[[], object] | None" = None) -> None:
     """Расстановка стран после синхронизации: результат в ответ, обработанные ключи в файл состояния.
+
+    ACL-3651: `tell` - one more settings sync, so the Hub has the countries placed here before the person can take
+    one off. A removal of a country the Hub never had is not sent, and the assignment would keep showing it to others.
 
     ACL-3040: аккаунты, про которые хаб уже хранит привязки (в том числе снятые), по назначению
     не ставятся: иначе страна, убранная юзером на другой машине, вернулась бы здесь."""
+    before = set(state["placed"])
     if settings:
         if settings.get("changed"):
             out["changed"] = True
@@ -479,29 +584,40 @@ def _place_and_remember(out: dict, names: list[str], sync_hidden: list[str], sta
 
         known = [name_key(n) for n in settings.get("touched") or []]
         state = {**state, "placed": [*state["placed"], *known]}
-    placement = place_countries(names, sync_hidden, state["placed"])
+    placement = place_countries(names, state["placed"])
     if placement["placed"]:
         out["placed"] = len(placement["placed"])
         out["changed"] = True
     if placement["failed"]:
         out["place_notes"] = placement["failed"]
-    if placement["handled"]:
-        _save_state(names, etag, placed=[*state["placed"], *placement["handled"]])
+    # ACL-3651: also what the Hub named and nothing was placed for. The next sync gets "not modified" without the names,
+    # and a country the person took off on another computer would be placed here again.
+    placed = [*state["placed"], *placement["handled"]]
+    if set(placed) - before:
+        _save_state(names, etag, placed=placed)
+    if placement["placed"] and tell and settings and settings.get("status") in ("updated", "not_modified"):
+        tell()
 
 
 # -- главный вход ------------------------------------------------------------
 
-def sync(http: Http | None = None, token_provider: Callable[[], str] | None = None) -> dict:
+def sync(http: Http | None = None, token_provider: Callable[[], str] | None = None, *, retry: bool = False) -> dict:
     """Одна синхронизация. Не бросает: всегда словарь со status.
+    `retry` - the person asked to finish the sign-in the Hub did not answer.
 
-    status: 'updated' | 'not_modified' | 'signin_required' | 'not_signed_in' | 'offline' | 'no_session'
+    status: 'updated' | 'not_modified' | 'signin_required' | 'not_signed_in' | 'offline' | 'no_session' | 'not_kept'
     """
     http = http or _urllib_http
     token_provider = token_provider or _google_access_token
     if not _lock.acquire(blocking=False):
         return {"ok": True, "status": "busy", "changed": False}
     try:
-        return _sync_locked(http, token_provider)
+        with signed_in.person_scope(None):       # ACL-3603: a sync is always about whoever is signed in now
+            return {**_sync_locked(http, token_provider, retry), **page_person()}
+    except signed_in.NotKept as exc:             # ACL-3603: nothing is changed before the copy is made
+        log.warning("The state of this computer before the update could not be kept: %s", exc)
+        return {"ok": True, "status": "not_kept", "changed": False,
+                "message": f"Your accounts were not updated: {exc} ACL tries again when you come back to this page."}
     except Exception:  # noqa: BLE001 - в страницу ничего не пробрасываем
         log.info("User accounts sync failed.")
         return {"ok": True, "status": "offline", "changed": False}
@@ -509,7 +625,25 @@ def sync(http: Http | None = None, token_provider: Callable[[], str] | None = No
         _lock.release()
 
 
-def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
+def page_person() -> dict:
+    """ACL-3603: whose files the answer is about; a page built for somebody else reloads. Nothing in Web."""
+    return {} if _web_child() else {"person": signed_in.tag()}
+
+
+def sync_soon() -> None:
+    """ACL-3603: a change made by a person goes to the Hub right away, not when the page is opened again."""
+    if not signed_in.signed_in():
+        return
+
+    def work() -> None:
+        with _lock:                              # wait for a running sync: it may have read the files before the change
+            pass
+        sync()
+
+    threading.Thread(target=work, name="acl-hub-save", daemon=True).start()
+
+
+def _sync_locked(http: Http, token_provider: Callable[[], str], retry: bool = False) -> dict:
     if _web_child():
         # ACL-3098 B2: в веб-режиме Google на этом ПК нет — ключ кладёт шлюз после проверки Access.
         return _sync_with_key(http, load_key(), web=True, token_provider=token_provider)
@@ -525,7 +659,11 @@ def _sync_locked(http: Http, token_provider: Callable[[], str]) -> dict:
     if scope == "none":
         return {"ok": True, "status": "not_signed_in", "changed": False}
 
-    key = load_key() or open_session(http, token_provider)
+    record = _read_key_record()
+    waiting = str(record.get("waiting") or "") if retry else ""
+    if record.get("blocked") and not waiting:
+        return {"ok": True, "status": "signin_required", "changed": False}
+    key = load_key() or open_session(http, token_provider, expected_email=waiting)
     return _sync_with_key(http, key, web=False, token_provider=token_provider)
 
 
@@ -533,10 +671,14 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
     if not key:
         return {"ok": True, "status": "web_key_expired" if web else "no_session", "changed": False}
 
+    from src.web import hub_fill
+
+    mark = next(_order)                          # removals made from here on are newer than anything read below
     state = load_state()
+    etag = "" if not web and hub_fill.map_changed() else state["etag"]
     for attempt in (0, 1):
         try:
-            status, hdrs, data = _get_my_accounts(http, key, state["etag"])
+            status, hdrs, data = _get_my_accounts(http, key, etag)
         except Exception:  # noqa: BLE001
             log.info("User accounts: hub is unreachable.")
             return {"ok": True, "status": "offline", "changed": False}
@@ -550,48 +692,82 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
                 return {"ok": True, "status": "no_session", "changed": False}
             continue
         break
+    if status in (200, 304) and not web:
+        from src.web import account_move
+
+        told = account_move.leave_signed_out(_email_of(key), data)
+        moved = account_move.run(http, key, told)      # ACL-3603: one time per computer, for the accounts it already had
+        if moved:
+            state = load_state()
+            status, hdrs, data = _get_my_accounts(http, key, "")
+    waits = not web and account_move.waits(_email_of(key))
     if status in (200, 304):
         _ensure_library(http, key)  # ACL-2915: вход в Google подключает и общую библиотеку
-        flushed = _flush_step(http, key)
+        # A Web workspace may have retained Desktop self-add proposals. Keep them
+        # on disk; only the reviewed named Hub assignment workflow may import them.
+        # ACL-3601: removals first, so the list read below already has them.
+        if flush_removals(http, key)["sent"] and status == 200:
+            again = _get_my_accounts(http, key, "")
+            status, hdrs, data = again if again[0] == 200 else (status, {}, data)
+        if web:
+            pending = [r["account_name"] for r in load_pending(_email_of(key))]
+            flushed = {"queued": pending, "sent": 0, "left": pending, "taken": [], "refused": 0}
+        else:
+            flushed = _flush_step(http, key)
+            if status == 200 and flushed["sent"]:
+                # The list was read before these rows were sent: read it again, or it would undo them here.
+                again = _get_my_accounts(http, key, "")
+                status, hdrs, data = again if again[0] == 200 else (status, {}, data)
     if status == 304:
         # ACL-2950: страны ставим и когда список не менялся: так подтягиваются аккаунты, синхронизированные раньше
         out = {"ok": True, "status": "not_modified", "changed": False, **_flush_out(flushed)}
-        settings = _settings_step(http, key, state["sync_hidden"])
-        _place_and_remember(out, state["names"], state["sync_hidden"], state, state["etag"], settings)
+        if waits:
+            out["message"] = STILL_WAITING
+        settings = _settings_step(http, key, waits)
+        _place_and_remember(out, state["names"], state, state["etag"], settings,
+                            lambda: _settings_step(http, key, waits))
         return out
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
         log.info("User accounts: hub answered %s.", status)
         return {"ok": True, "status": "offline" if status >= 500 or status == 0 else "no_session", "changed": False}
 
-    seeded = 0
-    email = _email_of(key)
-    if not web and not data["accounts"] and email and email not in state["seeded_for"]:
-        # ACL-2901: у юзера на хабе пусто — один раз переносим текущую карту машины.
-        outcome = _seed(http, key)
-        if outcome is None:
-            hdrs = {}  # перенос не удался: без ETag следующая синхронизация не упрётся в 304 и повторит его
-        else:
-            seeded = outcome
-            _save_state(state["names"], state["etag"], seeded_for=[*state["seeded_for"], email])
-            try:
-                status, hdrs, fresh = _get_my_accounts(http, key, "")
-            except Exception:  # noqa: BLE001
-                status = 0
-            if status == 200 and isinstance(fresh, dict) and isinstance(fresh.get("accounts"), list):
-                data = fresh
-            else:
-                hdrs = {}  # без ETag: следующая синхронизация заберёт свежий список
-
-    result = merge_into_map([a for a in data["accounts"] if isinstance(a, dict)], state["names"],
-                            sync_hidden=state["sync_hidden"], keep=flushed["queued"])
-    _save_state(result["names"], str(hdrs.get("etag") or ""), sync_hidden=result["sync_hidden"])
-    out = {"ok": True, "status": "updated", "changed": result["changed"],
-           "hidden": len(result["hidden"]), "shown": len(result["shown"]), **_flush_out(flushed)}
-    settings = _settings_step(http, key, result["sync_hidden"])
-    _place_and_remember(out, result["names"], result["sync_hidden"], state, str(hdrs.get("etag") or ""), settings)
-    if seeded:
-        out["seeded"] = seeded
+    completed = web or account_move.complete_offered(http, key, data["accounts"])
+    filled = True if web else hub_fill.run(http, key, data["accounts"], report=moved)
+    if not filled or not completed:
+        hdrs = {}                                # read the whole list next time: some fields still have to be sent
+    result = merge_into_map(_with_unsent(data["accounts"], key, web, mark), state["names"], keep=flushed["queued"])
+    if not web:
+        hub_fill.remember_map()
+    # A removal stays until the person adds the account again: also one the Hub never had a row for (statistics
+    # only, another spelling). What is assigned on the Hub now (re-added on another computer) is listed again.
+    active = {_name_key(a.get("account_name")) for a in data["accounts"] if isinstance(a, dict) and not a.get("removed_at")}
+    now = load_state()["removed"]                # the person may have removed or added while the list was read
+    removed_now = _since(me(), mark, "remove")
+    waiting = pending_removals(_email_of(key)) + [n for n in now if _name_key(n) in removed_now]
+    leaving = {_name_key(n) for n in waiting}
+    kept = [n for n in now if _name_key(n) not in active]
+    removed = list({_name_key(n): n for n in kept + result["removed"] + waiting
+                    if _name_key(n) not in active or _name_key(n) in leaving}.values())
+    changed = result["changed"] or {_name_key(n) for n in removed} != {_name_key(n) for n in state["removed"]}
+    _save_state(result["names"], str(hdrs.get("etag") or ""), removed=removed)
+    out = {"ok": True, "status": "updated", "changed": changed, "removed": len(removed), **_flush_out(flushed)}
+    if waits or not completed:
+        out["message"] = STILL_WAITING
+    settings = _settings_step(http, key, waits)
+    _place_and_remember(out, result["names"], state, str(hdrs.get("etag") or ""), settings,
+                        lambda: _settings_step(http, key, waits))
     return out
+
+
+def _with_unsent(accounts: list, key: str, web: bool, mark: int) -> list[dict]:
+    """The Hub list with this person's changes that are still waiting: they win until the Hub has them."""
+    waiting = {} if web else {_name_key(r["account_name"]): r for r in load_pending(_email_of(key))}
+    rows = [{**a, **{f: v for f, v in (waiting.get(_name_key(a.get("account_name"))) or {}).items() if f in SERVER_FIELDS}}
+            for a in accounts if isinstance(a, dict)]
+    removed_now = _since(me(), mark, "remove")
+    leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _name_key(n) in removed_now]
+    return [{**a, "removed_at": "pending"} if leaving and hub_name(leaving, str(a.get("account_name") or "").strip())
+            else a for a in rows]
 
 
 def _flush_step(http: Http, key: str) -> dict:
@@ -627,6 +803,8 @@ def _ensure_library(http: Http, key: str) -> None:
     добавление недостающего с этой машины: ничего не перезаписывается и не удаляется), плюс
     шаблоны форм. Уже стоящий токен не заменяется. Тихо: любой сбой повторится при следующей
     синхронизации. Токен не пишется ни в лог, ни в ответ страницы: наружу только факт подключения."""
+    if _web_child():
+        return
     if (os.environ.get("ACL_LIBRARY_TOKEN") or "").strip():
         # Токен уже есть. Если прошлое подключение донесло не всё, добираем недостающее (ревью ACL-2915).
         try:
@@ -666,66 +844,7 @@ def _get_my_accounts(http: Http, key: str, etag: str) -> tuple:
 
 def _email_of(key: str) -> str:
     """Email из ключа юзера <email>.<exp>.<hmac>; пусто, если ключ не такого вида."""
-    parts = key.rsplit(".", 2)
-    return parts[0].lower() if len(parts) == 3 and "@" in parts[0] else ""
-
-
-# -- первый перенос карты (ACL-2901) ----------------------------------------
-
-#: Поля строки сида: ровно то, что принимает хаб. proxy_*, tracking_link и прочие локальные колонки не уходят.
-SEED_FIELDS = ("account_name", *SERVER_FIELDS)
-SEED_MAX_ROWS = 2000
-
-
-def seed_rows(map_path: Path | None = None) -> list[dict]:
-    """Строки локальной карты для сида: без скрытых на этой машине, без дублей имён, только SEED_FIELDS."""
-    from config.paths import get_ad_account_map_path
-    from src.web import hidden_accounts
-
-    path = map_path or Path(get_ad_account_map_path())
-    if not path.is_file():
-        return []
-    with open(path, encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
-    hidden = hidden_accounts.load()
-    out, seen = [], set()
-    for row in rows:
-        name = " ".join(str(row.get("account_name") or "").split())
-        key = _name_key(name)
-        if not key or key in seen or hidden_accounts._key(name) in hidden:
-            continue
-        seen.add(key)
-        item = {"account_name": name}
-        for field in SERVER_FIELDS:
-            val = str(row.get(field) or "").strip()
-            if val:
-                item[field] = val
-        out.append(item)
-    return out[:SEED_MAX_ROWS]
-
-
-def _seed(http: Http, key: str) -> "int | None":
-    """POST /v1/my-accounts/seed. Число перенесённых строк, если перенос состоялся или больше не нужен
-    (0 — пустая карта или хаб отказал 409: у юзера уже есть назначения). None — не вышло, повторим позже."""
-    rows = seed_rows()
-    if not rows:
-        return 0
-    body = json.dumps({"rows": rows}).encode("utf-8")
-    try:
-        status, _h, data = http("POST", hub_url() + "/v1/my-accounts/seed",
-                                {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                                 "User-Agent": "acl-dashboard"}, body)
-    except Exception:  # noqa: BLE001
-        log.info("User accounts seed: hub is unreachable.")
-        return None
-    if status == 200:
-        n = int((data or {}).get("seeded") or 0) if isinstance(data, dict) else 0
-        log.info("User accounts seed: %s accounts moved to the hub.", n)
-        return n
-    if status == 409:
-        return 0
-    log.info("User accounts seed: hub answered %s.", status)
-    return None
+    return signed_in.email_of(key)
 
 
 # -- ACL-3245: «Add accounts to my map» пишет и в хаб -----------------------
@@ -735,15 +854,23 @@ def _seed(http: Http, key: str) -> "int | None":
 #   attention: {почта: [{account_name, by_name?, reason}]} — досылка дала окончательный ответ, который юзер
 #              ещё не видел (аккаунт у другого байера, хаб отказал). Блок Add показывает их один раз.
 
-#: Поля, которые знает локальный Add и принимает хаб. proxy_*, tracking_link и прочие локальные колонки не уходят.
-ADD_FIELDS = ("account_name", "ad_account_id", "country")
+#: Поля строки, которые принимает хаб (ACL-3603: и подключение). proxy_*, tracking_link и прочие локальные колонки не уходят.
+ADD_FIELDS = ("account_name", *SERVER_FIELDS)
+#: Метка строки очереди: человек изменил аккаунт, который на хабе уже есть. На хаб не уходит.
+EDIT = "edit"
 _PENDING_FILE = "hub_pending_adds.json"
+#: The Hub takes this many removals in one request.
+REMOVE_PART = 500
 _pending_lock = threading.Lock()
 #: Ответы хаба, после которых строку стоит слать снова: сеть, перегрузка, ключ просрочен (синхронизация его
 #: обновит), адреса ещё нет на хабе (хаб не обновлён).
 _RETRY_STATUSES = (0, 401, 404, 405, 408, 429)
-#: Очередь строк, добавленных, пока на машине не было ключа юзера: её шлёт первый вошедший юзер.
+#: Rows added while nobody was signed in: they are nobody's and are never sent (ACL-3603).
 UNSIGNED = ""
+#: Notes about accounts left on this computer: they stay until the person adds or dismisses them.
+OFFERED = ("signed_out", "unlisted")
+#: The same rows after a signed-in person was told about them, until they leave the list they were written into.
+_TOLD = signed_in.SIGNED_OUT
 
 
 class PendingSaveError(Exception):
@@ -757,6 +884,16 @@ def _add_row(row: dict) -> dict:
         if val:
             out[field] = val
     return out
+
+
+def hub_name(names: Iterable[str], name: str) -> str:
+    """How the Hub list spells this account: its own name, or its other name under an explicit rule (ACL-3062)."""
+    from src.meta_campaign_agent.ad_account_map import map_name_for
+
+    found = map_name_for(list(names), name)
+    if not found or _name_key(found) == _name_key(name):
+        return found
+    return found if _rule_split(found) and _rule_split(found) == _rule_split(name) else ""
 
 
 def _read_pending_file() -> dict:
@@ -786,31 +923,55 @@ def _rows_by_owner(data: dict, field: str) -> dict:
             for e, rows in block.items() if isinstance(rows, list)}
 
 
-def _write_pending_file(by_email: dict, attention: dict) -> None:
+def _write_pending_file(by_email: dict, attention: dict, removes: "dict | None" = None) -> None:
+    if removes is None:
+        removes = _read_pending_file().get("removes")
     try:
         _write_json(_local(_PENDING_FILE), {"by_email": {e: r for e, r in by_email.items() if r},
-                                            "attention": {e: r for e, r in attention.items() if r}})
+                                            "attention": {e: r for e, r in attention.items() if r},
+                                            "removes": {e: r for e, r in (removes or {}).items() if r}})
     except OSError as exc:
         raise PendingSaveError(str(exc)) from exc
 
 
 def load_pending(email: str) -> list[dict]:
-    """Строки, которых хаб ещё не принял: добавленные этим юзером и добавленные до входа (UNSIGNED)."""
+    """Строки этого юзера, которых хаб ещё не принял. В Web папка одного человека: там и строки без почты его."""
     everything = _rows_by_owner(_read_pending_file(), "by_email")
-    email = (email or "").lower()
-    rows = {_name_key(r["account_name"]): r for r in everything.get(UNSIGNED, [])}
-    if email:
-        rows.update({_name_key(r["account_name"]): r for r in everything.get(email, [])})
-    return list(rows.values())
+    owners = ([UNSIGNED] if _web_child() else []) + ([email.lower()] if email else [])
+    return list({_name_key(r["account_name"]): r for owner in owners for r in everything.get(owner, [])}.values())
 
 
-def queue_pending(email: str, rows: list[dict]) -> None:
+def added_signed_out() -> tuple[list[str], set[str]]:
+    """Rows added while nobody was signed in: names nobody was told about yet, and the keys of all of them."""
+    everything = _rows_by_owner(_read_pending_file(), "by_email")
+    new = [r["account_name"] for r in everything.get(UNSIGNED, [])]
+    return new, {_name_key(n) for n in new} | {_name_key(r["account_name"]) for r in everything.get(_TOLD, [])}
+
+
+def settle_signed_out(*, gone: bool, me: str = "") -> None:
+    """The person `me` was told about them; `gone` - they also left the list, so nothing has to be remembered."""
+    with _pending_lock:
+        data = _read_pending_file()
+        by_email = _rows_by_owner(data, "by_email")
+        rows = by_email.pop(_TOLD, []) + by_email.pop(UNSIGNED, [])
+        told: dict = {}                          # everybody is told once, whatever they answer
+        for r in rows:
+            told.setdefault(_name_key(r["account_name"]), {me}).update(r.get("told") or [])
+        if not gone:
+            by_email[_TOLD] = [{**r, "told": sorted(told[k])}
+                               for k, r in {_name_key(r["account_name"]): r for r in rows}.items()]
+        _write_pending_file(by_email, _rows_by_owner(data, "attention"))
+
+
+def queue_pending(email: str, rows: list[dict], *, edit: bool = False) -> None:
     """Добавить строки в очередь юзера (пустая почта — до входа); одно имя (без учёта регистра) — одна строка.
 
     Бросает PendingSaveError, если файл не записался: тогда строку нельзя называть отложенной."""
     email = (email or "").lower()
     if not rows:
         return
+    if not edit:
+        restore(r.get("account_name") or "" for r in rows)
     with _pending_lock:
         data = _read_pending_file()
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
@@ -819,40 +980,238 @@ def queue_pending(email: str, rows: list[dict]) -> None:
             clean = _add_row(row)
             key = _name_key(clean["account_name"])
             if key:
-                mine[key] = {**mine.get(key, {}), **clean, "account_name": mine.get(key, clean)["account_name"]}
+                old = mine.get(key, {})
+                mine[key] = {**old, **clean, "account_name": (old or clean)["account_name"]}
+                mine[key].pop(EDIT, None)
+                if edit and (not old or old.get(EDIT)):
+                    mine[key][EDIT] = True       # an edit of an account that itself still waits stays an add
         by_email[email] = list(mine.values())
         _write_pending_file(by_email, attention)
 
 
-def remember_for_hub(answer: dict, rows: list[dict]) -> None:
+def add_notes(email: str, notes: list[dict]) -> None:
+    """Final answers this person has to see once (the Add block shows them)."""
+    if notes:
+        _settle(email, [], notes)
+
+
+def waiting_for_others(email: str) -> set[str]:
+    """Name keys of the accounts other people of this computer added and the Hub does not have yet."""
+    everything = _rows_by_owner(_read_pending_file(), "by_email")
+    return {_name_key(r["account_name"]) for owner, rows in everything.items()
+            if owner not in (UNSIGNED, _TOLD, (email or "").lower()) for r in rows if not r.get(EDIT)}
+
+
+# -- ACL-3601: an account is added or removed ---------------------------------
+
+def me() -> str:
+    """Whose list this is: the signed-in person, in Web the person of the workspace. Empty: nobody is known."""
+    if _web_child():
+        return _email_of(load_key()) or (os.environ.get("ACL_WEB_USER") or "").strip().lower()
+    return signed_in.current() or _email_of(load_key())
+
+
+class SignInNeeded(Exception):
+    """A removal belongs to a person; with nobody known it would count for whoever signs in later."""
+
+    def __init__(self) -> None:
+        super().__init__("Sign in with Google to remove an account. Nothing was changed.")
+
+
+#: The person's latest action on an account in this process: a sync that was already talking to the Hub must not
+#: undo it. (email, name key) -> (order, "add" | "remove").
+_actions: dict = {}
+_order = itertools.count(1)
+
+
+def _act(email: str, keys: Iterable[str], kind: str) -> None:
+    for key in keys:
+        _actions[(email, key)] = (next(_order), kind)
+
+
+def _since(email: str, mark: int, kind: str) -> set[str]:
+    """Name keys whose latest action is `kind` and came after `mark`."""
+    return {key for (owner, key), (order, done) in list(_actions.items()) if owner == email and done == kind and order > mark}
+
+
+def pending_removals(email: str) -> list[str]:
+    """Accounts this person removed here that the Hub has not heard about yet."""
+    email = (email or "").lower()
+    block = _read_pending_file().get("removes")
+    if not email or not isinstance(block, dict):
+        return []
+    return [n for n in block.get(email) or [] if isinstance(n, str) and n.strip()]
+
+
+def removed_keys() -> set[str]:
+    """Name keys of the accounts this person removed (or had removed): no list of accounts shows them."""
+    return {_name_key(n) for n in load_state()["removed"] + pending_removals(me())}
+
+
+def is_removed(label: str, removed: "set[str] | None" = None) -> bool:
+    return _name_key(label) in (removed_keys() if removed is None else removed)
+
+
+def _edit_queue(email: str, *, drop: set[str], add: list[str] = [], drop_adds: set[str] = set()) -> None:  # noqa: B006
+    with _pending_lock:
+        data = _read_pending_file()
+        block = data.get("removes") if isinstance(data.get("removes"), dict) else {}
+        email = (email or "").lower()
+        block[email] = [n for n in block.get(email) or [] if _name_key(n) not in drop] + add
+        by_email = _rows_by_owner(data, "by_email")
+        by_email[email] = [r for r in by_email.get(email, []) if _name_key(r["account_name"]) not in drop_adds]
+        _write_pending_file(by_email, _rows_by_owner(data, "attention"), block)
+
+
+def restore(names: Iterable[str]) -> None:
+    """The person added these accounts again: a removal still waiting is dropped and they are listed."""
+    keys = {_name_key(n) for n in names}
+    email = me()
+    _act(email, keys, "add")
+    if keys & {_name_key(n) for n in pending_removals(email)}:
+        _edit_queue(email, drop=keys)
+    state = load_state()
+    if keys & {_name_key(n) for n in state["removed"]}:
+        _save_state(state["names"], "", removed=[n for n in state["removed"] if _name_key(n) not in keys])
+
+
+def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]:
+    """Remove the person's accounts: gone from the lists at once, then told to the Hub.
+
+    Returns the names still waiting for the Hub; they are sent with a later sync and never dropped before it
+    accepted them."""
+    names = list({_name_key(n): " ".join(str(n).split()) for n in names if str(n or "").strip()}.values())
+    if not names:
+        return []
+    email, keys = me(), {_name_key(n) for n in names}
+    if not email:
+        raise SignInNeeded()
+    _act(email, keys, "remove")
+    _edit_queue(email, drop=keys, add=names, drop_adds=keys)
+    state = load_state()
+    _save_state(state["names"], "", removed=[n for n in state["removed"] if _name_key(n) not in keys] + names)
+    key = load_key()
+    if key:
+        flush_removals(http or _urllib_http, key)
+    return [n for n in pending_removals(email) if _name_key(n) in keys]
+
+
+def flush_removals(http: Http, key: str) -> dict:
+    """Send the waiting removals (POST /v1/my-accounts/remove), spelled as the Hub spells them. Never raises.
+
+    No answer, or a Hub that does not know the route yet: they stay in the queue. An account the person added
+    again while the removal was on its way is added again after it."""
+    email, mark = _email_of(key), next(_order)
+    queued = pending_removals(email)
+    out = {"sent": 0, "left": queued}
+    if not queued:
+        return out
+    try:
+        status, _h, data = _get_my_accounts(http, key, "")
+        if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
+            return out
+        active = [str(a.get("account_name") or "").strip() for a in data["accounts"]
+                  if isinstance(a, dict) and not a.get("removed_at")]
+        theirs = [n for n in active if hub_name(queued, n)]
+        for start in range(0, len(theirs), REMOVE_PART):
+            status, _h, _data = http("POST", hub_url() + "/v1/my-accounts/remove",
+                                     {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                      "User-Agent": "acl-dashboard"},
+                                     json.dumps({"account_names": theirs[start:start + REMOVE_PART]}).encode("utf-8"))
+            if status != 200:
+                log.info("Hub remove: hub answered %s.", status)
+                return out
+        added = _since(email, mark, "add")
+        _edit_queue(email, drop={_name_key(n) for n in queued} - _since(email, mark, "remove"))
+        again = [{"account_name": n} for n in theirs if _name_key(n) in added]
+        if again and add_to_hub(again, http, since=mark)["status"] != "ok":
+            queue_pending(email, again)
+    except Exception:  # noqa: BLE001 - no network: the queue keeps them
+        log.info("Hub remove: the hub did not answer.")
+        return out
+    return {"sent": len(theirs), "left": []}
+
+
+def is_on_hub(name: str) -> bool:
+    """The last list from the Hub has this account for the signed-in person."""
+    state = load_state()
+    return _name_key(name) in {_name_key(n) for n in state["names"]} - removed_keys()
+
+
+def unsaved_names() -> set[str]:
+    """Name keys of the accounts of the signed-in person with a change the Hub does not have yet."""
+    from src.web import user_settings
+
+    email = signed_in.current()
+    if not email:
+        return set()
+    names = {_name_key(r["account_name"]) for r in load_pending(email)}
+    snap = user_settings.load_snapshot(email)
+    links = user_settings.local_state()
+    # A country that came with the assignment itself is already the Hub's.
+    given = {(_name_key(n), " ".join(c.split()).casefold()) for n, c in _map_countries().items()}
+    return names | {k[0] for k in set(links) ^ snap["links"] if k in snap["links"] or (k[0], k[2]) not in given}
+
+
+def _map_countries() -> dict[str, str]:
+    import csv
+
+    from config.paths import get_ad_account_map_path
+
+    try:
+        with open(get_ad_account_map_path(), encoding="utf-8-sig", newline="") as f:
+            return {(r.get("account_name") or "").strip(): (r.get("country") or "").strip() for r in csv.DictReader(f)}
+    except OSError:
+        return {}
+
+
+def remember_for_hub(answer: dict, rows: list[dict], *, edit: bool = False) -> None:
     """Отложить строки, которые хаб не принял сейчас (нет ключа или хаб не ответил), до следующей синхронизации."""
-    queue_pending(UNSIGNED if answer.get("status") == "no_key" else answer.get("email", UNSIGNED), rows)
+    queue_pending(signed_in.current() if answer.get("status") == "no_key" else answer.get("email", UNSIGNED), rows, edit=edit)
 
 
 def _settle(email: str, names: Iterable[str], notes: list[dict]) -> None:
-    """Убрать строки из очереди (свои и «до входа») и записать окончательные ответы, которые юзер должен увидеть."""
+    """Убрать строки юзера из очереди и записать окончательные ответы, которые он должен увидеть."""
     drop = {_name_key(n) for n in names}
     with _pending_lock:
         data = _read_pending_file()
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
-        for owner in {email, UNSIGNED}:
-            by_email[owner] = [r for r in by_email.get(owner, []) if _name_key(r["account_name"]) not in drop]
+        by_email[email] = [r for r in by_email.get(email, []) if _name_key(r["account_name"]) not in drop]
         if notes:
             seen = {_name_key(n["account_name"]) for n in notes}
             attention[email] = [n for n in attention.get(email, []) if _name_key(n["account_name"]) not in seen] + notes
         _write_pending_file(by_email, attention)
 
 
+def offered(email: str) -> list[str]:
+    """Accounts left on this computer that the person has not answered about yet."""
+    notes = _rows_by_owner(_read_pending_file(), "attention").get((email or "").lower(), [])
+    return [n["account_name"] for n in notes if n.get("reason") in OFFERED]
+
+
+def drop_offered(email: str, names: Iterable[str]) -> None:
+    drop = {_name_key(n) for n in names}
+    with _pending_lock:
+        data = _read_pending_file()
+        attention = _rows_by_owner(data, "attention")
+        attention[email] = [n for n in attention.get(email, [])
+                            if n.get("reason") not in OFFERED or _name_key(n["account_name"]) not in drop]
+        _write_pending_file(_rows_by_owner(data, "by_email"), attention)
+
+
 def take_attention(email: str) -> list[dict]:
-    """Окончательные ответы досылки для этого юзера, ещё не показанные; после чтения список пуст. Не бросает."""
+    """Окончательные ответы досылки для этого юзера, ещё не показанные; после чтения список пуст. Не бросает.
+    Accounts the person can still add (`offered`) are not among them."""
     email = (email or "").lower()
     if not email:
         return []
     with _pending_lock:
         data = _read_pending_file()
         attention = _rows_by_owner(data, "attention")
-        notes = attention.pop(email, [])
+        everything = attention.pop(email, [])
+        notes = [n for n in everything if n.get("reason") not in OFFERED]
         if notes:
+            attention[email] = [n for n in everything if n.get("reason") in OFFERED]
             try:
                 _write_pending_file(_rows_by_owner(data, "by_email"), attention)
             except PendingSaveError:
@@ -860,7 +1219,7 @@ def take_attention(email: str) -> list[dict]:
         return notes
 
 
-def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
+def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None = None) -> dict:
     """POST /v1/my-accounts/add {rows} ключом юзера. Не бросает.
 
     {'status': 'no_key'} — ключа нет (или он не нашего вида), хаб не вызывался.
@@ -872,7 +1231,11 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
     if not email:
         return {"status": "no_key"}
     http = http or _urllib_http
-    body = json.dumps({"rows": [_add_row(r) for r in rows]}).encode("utf-8")
+    if since is None:           # the person's own Add, not the sending of something queued earlier
+        since = next(_order)
+        _act(me(), {_name_key(r.get("account_name")) for r in rows}, "add")
+    # ACL-3498: in Web an account may be with several people; two Desktop computers have no common profile guard.
+    body = json.dumps({"rows": [_add_row(r) for r in rows], **({"share": True} if _web_child() else {})}).encode("utf-8")
     try:
         status, _h, data = http("POST", hub_url() + "/v1/my-accounts/add",
                                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
@@ -886,7 +1249,15 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
         for item in results:
             if isinstance(item, dict) and isinstance(item.get("account_name"), str):
                 out[_name_key(item["account_name"])] = {"status": str(item.get("status") or ""),
-                                                        "by_name": item.get("by_name")}
+                                                        "by_name": item.get("by_name"),
+                                                        **({"shared": True} if item.get("shared") is True else {})}
+        added = [n for n, r in out.items() if r["status"] in ("added", "already_mine")]
+        if added:
+            gone = _since(me(), since, "remove")      # removed while this add was on its way: the removal wins
+            restore(n for n in added if n not in gone)          # ACL-3601: added again after a removal
+            if gone & set(added):
+                _edit_queue(me(), drop=gone & set(added),
+                            add=[r["account_name"] for r in rows if _name_key(r.get("account_name")) in gone])
         return {"status": "ok", "email": email, "results": out}
     if status >= 500 or status in _RETRY_STATUSES or status == 200:
         log.info("Hub add: hub answered %s.", status)
@@ -895,6 +1266,58 @@ def add_to_hub(rows: list[dict], http: Http | None = None) -> dict:
     error = str(data.get("error") or "") if isinstance(data, dict) else ""
     log.info("Hub add: hub refused (%s).", status)
     return {"status": "refused", "email": email, "error": error or f"HTTP {status}"}
+
+
+def edit_in_hub(row: dict, http: Http | None = None) -> dict:
+    """ACL-3603: POST /v1/my-accounts/binding - changed fields of an account the Hub already lists for this person.
+
+    The same answers as `add_to_hub`; the one result is `already_mine` (the Hub has the change)."""
+    key = load_key()
+    email = _email_of(key) if key else ""
+    if not email:
+        return {"status": "no_key"}
+    http = http or _urllib_http
+    name = _add_row(row)["account_name"]
+    fields = {k: v for k, v in _add_row(row).items() if k != "account_name"}
+    done = {"status": "ok", "email": email, "results": {_name_key(name): {"status": "already_mine"}}}
+    if not fields:
+        return done
+    try:
+        spelled = name
+        if _rule_split(name):                    # the Hub may list it under the account's other name
+            status, _h, data = _get_my_accounts(http, key, "")
+            rows = data.get("accounts") if status == 200 and isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                return {"status": "offline", "email": email, "error": f"the hub answered HTTP {status}"}
+            spelled = hub_name([str(a.get("account_name") or "") for a in rows if not a.get("removed_at")], name) or name
+        status, _h, data = http("POST", hub_url() + "/v1/my-accounts/binding",
+                                {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                 "User-Agent": "acl-dashboard"},
+                                json.dumps({"account_name": spelled, "fields": fields}).encode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - нет сети: изменение ждёт следующей синхронизации
+        log.info("Hub edit: hub is unreachable (%s).", type(exc).__name__)
+        return {"status": "offline", "email": email, "error": "the hub did not answer"}
+    if status == 200:
+        return done
+    code = str(data.get("code") or "") if isinstance(data, dict) else ""
+    if status >= 500 or status in _RETRY_STATUSES or code == "stale":
+        return {"status": "offline", "email": email, "error": f"the hub answered HTTP {status}"}
+    from src.web.web_bindings import _REFUSED
+
+    error = _REFUSED.get(code) or (str(data.get("error") or "") if isinstance(data, dict) else "") or f"HTTP {status}"
+    log.info("Hub edit: hub refused (%s).", status)
+    return {"status": "refused", "email": email, "error": error.rstrip(".")}
+
+
+def save_in_hub(row: dict, changed: dict, *, edit: bool) -> dict:
+    """One saved account: an add, or the changed fields when the Hub already has it for this person."""
+    if edit:
+        return edit_in_hub({**changed, "account_name": row["account_name"]})
+    answer = add_to_hub([row])
+    result = (answer.get("results") or {}).get(_name_key(row["account_name"])) or {}
+    if result.get("status") == "already_mine" and changed:       # the Hub kept its own values
+        return edit_in_hub({**changed, "account_name": row["account_name"]})
+    return answer
 
 
 def flush_pending(http: Http, key: str) -> dict:
@@ -907,17 +1330,28 @@ def flush_pending(http: Http, key: str) -> dict:
     empty = {"queued": [], "sent": 0, "left": [], "taken": [], "refused": 0}
     if not email:
         return empty
+    mark = next(_order)
     rows = load_pending(email)
     if not rows:
         return empty
     queued = [r["account_name"] for r in rows]
-    answer = add_to_hub(rows, http)
-    if answer["status"] == "no_key":
-        return {**empty, "queued": queued, "left": queued}
-    if answer["status"] == "offline":
+    adds = [r for r in rows if not r.get(EDIT)]
+    answer = add_to_hub(adds, http, since=mark) if adds else {"status": "ok", "email": email, "results": {}}
+    if answer["status"] in ("no_key", "offline"):
         return {**empty, "queued": queued, "left": queued}
     done, notes, left, taken = [], [], [], []
     for r in rows:
+        if r.get(EDIT) or (answer["status"] == "ok" and any(r.get(f) for f in SERVER_FIELDS if f != "country")
+                           and (answer["results"].get(_name_key(r["account_name"])) or {}).get("status") == "already_mine"):
+            sent = edit_in_hub(r, http)          # the Hub has the account and keeps its values: send the change itself
+            if sent["status"] == "ok":
+                done.append(r["account_name"])
+            elif sent["status"] == "refused":
+                done.append(r["account_name"])
+                notes.append({"account_name": r["account_name"], "reason": "refused", "error": sent["error"]})
+            else:
+                left.append(r["account_name"])
+            continue
         name = r["account_name"]
         res = {"status": "refused"} if answer["status"] == "refused" else (
             answer["results"].get(_name_key(name)) or {"status": "retry"})

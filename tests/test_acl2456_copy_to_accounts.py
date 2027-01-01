@@ -223,6 +223,7 @@ def _open_dialog(p):
 
 def test_with_the_rpa_backend_the_control_is_disabled_with_the_reason(page):
     _seed(page, api=False)
+    page.evaluate("cbEditors.select(document.querySelector('.cb-slot'))")
     btn = page.locator(".cb-slot [data-copy-to]").first
     assert btn.is_disabled() and btn.get_attribute("title") == "API backend only"
     page.evaluate("cbMove.copyTo(document.querySelector('.cb-slot'))")
@@ -278,7 +279,7 @@ def test_the_copy_takes_the_typed_budget_and_none_of_the_source_account_fields(p
     assert got["leaked"] == [], got["leaked"]
     assert got["file"], "the ads are copied"
     toast = page.locator(".cbm-toast").inner_text()
-    assert "Copied" in toast and "Preview and Check plan" in toast
+    assert "Copied" in toast and "Check and publish the copies there." in toast
 
 
 def test_same_currency_keeps_the_amount_and_one_undo_removes_every_copy(page):

@@ -40,6 +40,8 @@ BLOCK_CODES = {1404078, 2859015, 1404163}
 #: Подкоды 190, при которых сессия стоит на checkpoint: перезагрузка Ads
 #: Manager не поможет, только лишний заход в кабинет — стоп сразу (ревью O3).
 CHECKPOINT_SUBCODES = {459, 464}
+#: ACL-3135: 368 with this subcode is a restriction of one Facebook Page, not a block of the account.
+PAGE_RESTRICTED_SUBCODE = 1404155
 #: ACL-2595: Meta's "Please authenticate your account" (code 31 / subcode 3858385): the ad account is under a
 #: security check and cannot create or change ads until it is confirmed in Ads Manager. Not a step refusal:
 #: it stops the account like a checkpoint (every further write is one more signal to Meta).
@@ -426,6 +428,8 @@ def classify(code: int | None, subcode: int | None = None) -> str:
         return "token"
     if code in RATE_CODES:
         return "rate_limit"
+    if subcode == PAGE_RESTRICTED_SUBCODE:
+        return "other"  # a definite refusal of this Page: no account stop, no hold, no resend
     if code in POLICY_CODES or code in BLOCK_CODES or subcode in BLOCK_CODES:
         return "policy"
     return "other"
@@ -483,8 +487,13 @@ class GraphClient:
     def __init__(self, transport: Any, *, min_interval_s: float = 2.0, max_calls: int | None = 40,
                  reacquire_timeout_s: float = 60.0, allow_writes: bool = False,
                  sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 authorize: Callable[[], None] | None = None):
         self.transport = transport
+        self._authorize = authorize
+        setter = getattr(transport, "set_dispatch_guard", None)
+        if callable(setter):
+            setter(authorize)
         self.min_interval_s = float(min_interval_s)
         self.max_calls = None if max_calls is None else int(max_calls)
         self.reacquire_timeout_s = reacquire_timeout_s
@@ -507,6 +516,17 @@ class GraphClient:
         self.writes = 0
         #: ACL-2301: сколько сетевых повторов чтения было за сессию (потолок-предохранитель).
         self.network_retries = 0
+
+    @property
+    def requires_current_authorization(self) -> bool:
+        return self._authorize is not None
+
+    def _authorize_dispatch(self) -> None:
+        if self._authorize is not None:
+            try:
+                self._authorize()
+            except GraphStop as exc:
+                raise self._stop(exc) from exc.__cause__
 
     def reset_budget(self, max_calls: int | None) -> None:
         """Новый потолок вызовов (на одну кампанию); `None` — без потолка (ACL-2668).
@@ -626,6 +646,7 @@ class GraphClient:
         self.calls += 1
         self._last_call = self._clock()
         try:
+            self._authorize_dispatch()
             reply = self.transport.request("GET", path, params or {})
         except GraphStop as exc:
             raise self._stop(exc) from exc
@@ -715,6 +736,7 @@ class GraphClient:
         self.calls += 1
         self._last_call = self._clock()
         try:
+            self._authorize_dispatch()
             reply = validate(act, page_id, link)
         except GraphStop as exc:
             raise self._stop(exc)
@@ -733,7 +755,7 @@ class GraphClient:
         if isinstance(gerr, dict):
             code, sub = _int(gerr.get("code")), _int(gerr.get("error_subcode"))
             msg = str(gerr.get("message") or "Page validation refused")
-            kind = classify(code)
+            kind = classify(code, sub)
             if is_auth_required(code, sub, str(gerr.get("error_user_title") or "")):
                 raise self._stop(AuthRequired(f"Meta asks to authenticate this account ({code}/{sub}): {msg}",
                                               code=code, subcode=sub, signal=graph_signal(code, sub)))
@@ -795,6 +817,7 @@ class GraphClient:
                 extra["progress"] = progress
             if files and cancelled is not None:
                 extra["cancelled"] = cancelled
+            self._authorize_dispatch()
             reply = self.transport.write(path, params or {}, files=files, filename=filename, **extra)
         except ValueError as exc:
             # Политика Python: ничего не отправлено.
@@ -912,6 +935,7 @@ class GraphClient:
         if chunk is not None and cancelled is not None:
             extra["cancelled"] = cancelled
         try:
+            self._authorize_dispatch()
             reply = self.transport.rupload(method, path, headers=headers, chunk=chunk, **extra)
         except ValueError as exc:
             raise self._stop(NotSent(f"write refused before sending: {exc}")) from exc
@@ -980,6 +1004,10 @@ class GraphClient:
         except Exception as exc:  # noqa: BLE001 - nothing was sent: a plain refusal
             raise FormPhotoRefused("The work tab could not be switched to Ads Manager for the background "
                                    f"upload; nothing was sent ({type(exc).__name__}).", code="light_switch") from exc
+        self._authorize_dispatch()
+        setter = getattr(new, "set_dispatch_guard", None)
+        if callable(setter):
+            setter(self._authorize)
         self.transport = new
         self._carry_upload_context(old, new)
 
@@ -1020,6 +1048,7 @@ class GraphClient:
         self.writes += 1
         self._last_call = self._clock()
         try:
+            self._authorize_dispatch()
             reply = self.transport.upload_form_photo(page_id, data, mime=mime)
         except ValueError as exc:
             raise FormPhotoRefused(f"The upload was refused before sending: {exc}", code="refused") from exc

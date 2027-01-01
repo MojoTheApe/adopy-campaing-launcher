@@ -58,6 +58,7 @@ def _setup(p, source, form_id=""):
     add(p)
     p.evaluate("""([source, formId, tid]) => {
       const slot = document.querySelector('.cb-slot');
+      cbEditors.mount(slot);
       slot.querySelector('.cb-destination').value = 'instant_form';
       cbAddAd(slot.querySelector('.cb-add-btn-sm'));
       const rows = slot.querySelectorAll('.cb-ad-row');

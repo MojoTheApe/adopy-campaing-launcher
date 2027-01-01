@@ -1,0 +1,52 @@
+{
+  "incumbent": {
+    "host": "web.incumbent.invalid",
+    "team": "incumbent.invalid",
+    "aud": "incumbent-aud",
+    "ports": [
+      18010,
+      18011
+    ],
+    "policy": {
+      "require": [
+        "corporate-idp",
+        "approved-network"
+      ],
+      "domain": "example.com",
+      "otherwise": "deny"
+    },
+    "unknownHost": 404,
+    "tunnel": "incumbent-tunnel",
+    "service": "incumbent-service",
+    "credential": "incumbent-credential",
+    "config": "incumbent-config",
+    "root": "incumbent-root",
+    "worker": "incumbent-worker",
+    "database": "incumbent-database"
+  },
+  "stage": {
+    "host": "web.stage.invalid",
+    "team": "stage.invalid",
+    "aud": "stage-aud",
+    "ports": [
+      18110,
+      18111
+    ],
+    "policy": {
+      "require": [
+        "corporate-idp",
+        "approved-network"
+      ],
+      "domain": "example.com",
+      "otherwise": "deny"
+    },
+    "unknownHost": 404,
+    "tunnel": "stage-tunnel",
+    "service": "stage-service",
+    "credential": "stage-credential",
+    "config": "stage-config",
+    "root": "stage-root",
+    "worker": "stage-worker",
+    "database": "stage-database"
+  }
+}

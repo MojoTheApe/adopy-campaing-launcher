@@ -31,7 +31,8 @@
     box.innerHTML = (results || []).map(function (r) {
       var extra = '';
       if (r.state === 'ambiguous') extra = esc((r.candidates || []).join(', '));
-      else if (r.state === 'duplicate') extra = esc(r.account_name) + ' is already in this list';
+      else if (r.state === 'duplicate') extra = r.duplicate_of
+      ? 'Same account as ' + esc(r.duplicate_of) : esc(r.account_name) + ' is already in this list';
       else if (r.state === 'add') {
         extra = r.note ? esc(r.note) : '';
         if (r.added && r.hub === 'pending') extra += (extra ? ' · ' : '') + 'Not in the hub yet';
@@ -40,6 +41,8 @@
       }
       else if (r.state === 'taken') extra = esc(r.error || 'Already at another buyer');
       else if (r.error) extra = esc(r.error);
+      // ACL-3498: in Web a colleague may have the same account. It was added; this is only a note.
+      if (r.shared_with) extra += (extra ? ' · ' : '') + esc('Added. ' + r.shared_with + ' works with it too.');
       var label = r.state === 'add' ? (r.added ? 'Added to ' : 'Will be added to ') + (r.country || '')
         : r.state === 'not_found' ? 'Not found:' : (STATES[r.state] || r.state);
       var ready = (r.state === 'add' && r.added) || r.state === 'found';
@@ -119,12 +122,16 @@
     }
     return '/account-map' + (q.length ? '?' + q.join('&') : '');
   }
-  async function refreshMap() {
-    var slot = $('amap-slot'); if (!slot) return;
+  /* `skip` (ACL-3514): спрашивается перед самой заменой, вдруг человек начал вводить. Тогда же не ставится карта без
+     отметки аккаунтов: Hub не ответил, и она пустая. Ответ: отметка новой карты, если она заменена. */
+  async function refreshMap(skip) {
+    var slot = $('amap-slot'); if (!slot) return false;
     try {
       var r = await fetch(mapUrl(), { credentials: 'same-origin' });
-      if (!r.ok) return;
+      if (!r.ok) return false;
       var html = await r.text();
+      var drawn = r.headers && r.headers.get('X-Accounts-Revision');
+      if (typeof skip === 'function' && (!drawn || skip())) return false;
       var root = $('ual-root');
       var keep = root ? { open: root.open, text: ($('ual-text') || {}).value || '', res: ($('ual-results') || {}).innerHTML || '',
                           msg: ($('ual-msg') || {}).textContent || '' } : null;
@@ -133,9 +140,18 @@
         $('ual-root').open = keep.open; $('ual-text').value = keep.text;
         $('ual-results').innerHTML = keep.res; $('ual-msg').textContent = keep.msg;
       }
+      paintOffer(offerSaid[0], offerSaid[1]);
+      var avail = slot.querySelector('.amap-available');
+      if (avail && typeof window.amapAvailApplyInactive === 'function') window.amapAvailApplyInactive(avail);
       if (typeof window.amapWatchOpen === 'function') window.amapWatchOpen();
       if (typeof window.amapSearchApply === 'function') window.amapSearchApply();
+      // ACL-3554: новые блоки пришли без фильтра, кнопок Open и строк запусков — дорисовать их.
+      if (typeof window.aovApply === 'function') window.aovApply();
+      if (window.aclWarmHome) window.aclWarmHome.paint();
+      document.dispatchEvent(new CustomEvent('acl:home-swapped'));
+      return drawn || true;
     } catch (e) { /* карта обновится при следующем открытии страницы */ }
+    return false;
   }
   window.aclRefreshHomeMap = refreshMap;
 
@@ -148,12 +164,38 @@
     if (d && d.ok) await refreshMap();
   }
 
+  /* ACL-3603: accounts left on this computer, until the person adds or dismisses them. */
+  var offer = null, answering = false, offerSaid = ['', false];
+  function paintOffer(text, bad) {
+    var box = $('ual-offer'); if (!box) return;
+    offerSaid = [text, bad];
+    box.innerHTML = (offer ? '<p class="amap-note">' + esc(offer.text)
+        + ' <button type="button" class="amap-btn" data-ual-offer="add">Add to my accounts</button>'
+        + ' <button type="button" class="amap-btn" data-ual-offer="dismiss">Dismiss</button></p>' : '')
+      + (text ? '<p class="amap-msg' + (bad ? ' bad' : '') + '">' + esc(text) + '</p>' : '');
+  }
+  async function answerOffer(btn) {
+    if (answering || !offer) return;
+    answering = true; btn.disabled = true;
+    try {
+      var d;
+      try { d = await post('/api/user-assign/local-offered', { action: btn.getAttribute('data-ual-offer'), accounts: offer.accounts }); }
+      catch (e) { d = { ok: false, error: 'Could not reach the dashboard. Try again.' }; }
+      if (d.offer !== undefined) offer = d.offer;
+      paintOffer(d.ok ? d.message || '' : d.error || 'Could not add the accounts. Try again.',
+        !d.ok || ['taken', 'refused', 'later'].some(function (k) { return (d[k] || []).length; }));
+      if ((d.added || []).length) await refreshMap();
+    } finally { answering = false; btn.disabled = false; }
+  }
+
   document.addEventListener('click', async function (e) {
     var t = e.target;
     var btn = t && t.closest && t.closest('#ual-check, #ual-add');
     if (!btn) {
       var use = t && t.closest && t.closest('#ual-results .ual-use');
-      if (use) await usePick(use);
+      if (use) { await usePick(use); return; }
+      var on = t && t.closest && t.closest('[data-ual-offer]');
+      if (on) await answerOffer(on);
       return;
     }
     var text = ($('ual-text') || {}).value || '';
@@ -198,7 +240,10 @@
     if (!$('ual-msg') || readOnlyView()) return;
     var d;
     try { d = await post('/api/user-assign/local-hub-notes', {}); } catch (e) { return; }
-    if (d && d.ok && (d.notes || []).length) msg(d.notes.join(' '), true);
+    if (!d || !d.ok) return;
+    if ((d.notes || []).length) { msg(d.notes.join(' '), true); if ($('ual-root')) $('ual-root').open = true; }
+    offer = d.offer || null;
+    paintOffer('', false);
   }
   window.ualShowHubNotes = showHubNotes;
   showHubNotes();

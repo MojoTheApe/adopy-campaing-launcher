@@ -62,9 +62,10 @@ def test_the_panel_is_two_columns_with_expand_and_the_foot_kept():
     assert page.index('id="cbd-body"') < page.index('id="cbd-editor"') < page.index('id="cbd-foot"'), (
         "порядок: дерево, редактор, подвал"
     )
-    # ACL-1871: размер — на язычке (три кнопки), кнопки Expand в шапке больше нет.
+    # ACL-1871: размер — на язычке (две кнопки, ACL-3527), кнопки Expand в шапке больше нет.
     assert 'id="cbd-expand"' not in page
-    assert all(f'id="cbd-preset-{n}"' in page for n in ("closed", "normal", "wide"))
+    assert all(f'id="cbd-preset-{n}"' in page for n in ("normal", "wide"))
+    assert 'id="cbd-preset-closed"' not in page
     assert 'id="cbd-close"' in page, "крестик закрытия панели пропал"
     # Закрытие только прячет: у него нет обработчика, который чистит черновики.
     block = page[page.index("window.cbDrawer = (function () {"):]
@@ -76,8 +77,8 @@ def test_publish_all_check_plan_and_the_mode_texts_are_kept_verbatim():
     page = _page()
     run = page[page.index("window.cbPublishAll = function"):]
     run = run[: run.index("\nfunction cbPlanFormData")]
-    assert "Draft — the RPA leaves a draft in Ads Manager and never clicks Publish in Facebook" in page
-    assert "Draft — the RPA leaves a draft in Ads Manager and never clicks Publish in Facebook" in (
+    assert "Graph API required — RPA campaign creation is retired" in page
+    assert "Graph API required — RPA campaign creation is retired" in (
         page[page.index("function cbPublishMode"):]
     ), "текст режима RPA пропал"
     assert "'Publish selected → ' + what" in page and "'Publish all → ' + what" in page

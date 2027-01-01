@@ -68,7 +68,7 @@ WEAK_SCORE = 0.5
 MAX_CANDIDATES = 8
 #: ACL-2668: резолвер больше не отдаёт «unknown» из-за бюджета чтений; текст остаётся для его читателей
 #: (creator, preflight_rules) на случай состояния «unknown».
-UNKNOWN_MESSAGE = "Couldn't check all interests — press Check plan again"
+UNKNOWN_MESSAGE = "Couldn't check all interests — press Check with Meta again"
 #: ACL-2267: тёплая находка, которую Meta больше не отдаёт, а поиск точного имени не нашёл.
 #: ACL-2938: версия правила, по которому записана тёплая находка (2 = решение после всех стадий, ACL-2932).
 WARM_RULE_VERSION = 2
@@ -113,6 +113,11 @@ def name_lookup(exc: GraphError, search_type: str) -> GraphError:
         return exc
     return GraphError(f"{exc} [lookup={search_type}]", code=exc.code, subcode=exc.subcode,
                       status=exc.status, details=exc.details)
+
+
+#: Meta names countries, languages and interests in the language of the Facebook profile. The library is in English,
+#: so without this a Portuguese profile answers "Espanhol" for "Spanish", nothing matches and the language is dropped.
+SEARCH_LOCALE = {"locale": "en_US"}
 
 
 def named_search(search_type: str, fn):
@@ -524,7 +529,7 @@ class TermResolver:
         used = getattr(cl, "calls", None)
         before = used if isinstance(used, int) else None
         cut_before = len(getattr(cl, "truncated", None) or [])
-        rows = cl.get_all(path, params, max_pages=pages)
+        rows = cl.get_all(path, {**params, **SEARCH_LOCALE}, max_pages=pages)
         after = getattr(cl, "calls", None)
         # Настоящие чтения: разница счётчика клиента (по странице на GET); без счётчика - как минимум одно.
         spent = (after - before) if before is not None and isinstance(after, int) else 1

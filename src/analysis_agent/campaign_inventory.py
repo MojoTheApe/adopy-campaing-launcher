@@ -592,8 +592,8 @@ def _store_path() -> Path:
     return Path(paths.get_local_config_dir()) / "campaign_inventory.json"
 
 
-def _load_all() -> dict[str, dict]:
-    path = _store_path()
+def _load_all(path: Path | None = None) -> dict[str, dict]:
+    path = path or _store_path()
     if not path.is_file():
         return {}
     try:
@@ -621,12 +621,29 @@ def _save_all(data: dict[str, dict]) -> None:
                 tmp.unlink(missing_ok=True)
 
 
+def read_records(path: Path) -> dict[str, dict]:
+    """ACL-3634: записи чужого хранилища по явному пути — только чтение, ничего не создаёт."""
+    return _load_all(Path(path))
+
+
 def get_snapshot(account: str) -> Snapshot | None:
     """Последний принятый снимок аккаунта (или `None`, если ни разу не читали)."""
     with _LOCK:
         rec = _load_all().get(account)
     snap = (rec or {}).get("snapshot") if isinstance(rec, dict) and _record_matches(rec, account) else None
     return _snapshot_from(snap) if isinstance(snap, dict) else None
+
+
+def saved_records() -> dict[str, dict]:
+    """ACL-3634: записи этой машины целиком — только чтение."""
+    with _LOCK:
+        return _load_all()
+
+
+def saved_accounts() -> list[str]:
+    """Имена аккаунтов, по которым на этой машине что-то сохранено."""
+    with _LOCK:
+        return list(_load_all())
 
 
 def get_attempt(account: str) -> dict | None:
@@ -713,7 +730,8 @@ def _put_result(done: Snapshot) -> None:
         _notify_result(done)
 
 
-_CONFIRMED_FIELDS = {"status": "status", "daily_budget": "daily_budget", "bid_amount": "bid_amount"}
+_CONFIRMED_FIELDS = {"status": "status", "daily_budget": "daily_budget", "lifetime_budget": "lifetime_budget",
+                     "bid_amount": "bid_amount"}
 _LEVEL_LIST = {"campaign": "campaigns", "adset": "adsets", "ad": "ads"}
 
 
@@ -1086,6 +1104,7 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
     started = time.monotonic()
     notes: dict = {}
     stop = ""
+    act = ""
     try:
         with _api._session(account) as sess:  # noqa: SLF001
             from src.analysis_agent.account_refresh_machine import verify_session
@@ -1093,6 +1112,12 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
             try:
                 try:
                     read_into(snap, sess.client, sess.act, structure_only=structure_only)
+                    act = sess.act
+                    from src.web import meta_compositions
+                    if meta_compositions.wanted_by(act, snap):
+                        sess.park_tab = True        # ACL-3559: the composition read follows in the same tab
+                        if not _api._as._keep_profiles_open():  # noqa: SLF001 - else the window stays anyway
+                            sess.keep_next = True
                 finally:
                     snap.calls = int(getattr(sess.client, "calls", 0) or 0)
                 if sess.client.stopped is not None:
@@ -1119,6 +1144,13 @@ def read_via_api(account: str, date_from: str = "", date_to: str = "", *,
         notes = {**notes, "trigger": trigger}
     _api._telemetry("campaigns", account, read_succeeded(snap), time.monotonic() - started, notes,  # noqa: SLF001
                     error=snap.error, stop=stop)
+    if act and read_succeeded(snap):
+        # ACL-3559: starts its own thread and waits for this read's profile lock; the result does not wait for it.
+        from src.web import meta_compositions
+        meta_compositions.after_refresh(account, act, snap)
+    elif act:
+        from src.web import meta_compositions
+        meta_compositions._drop_tab(account)  # noqa: SLF001
     return snap
 
 
@@ -1247,7 +1279,9 @@ def _machine_read(account: str, trigger: str, operation, *, machine=None, now=No
 
     def operation():  # noqa: F811 - the same read, now naming its action for a stop's explanation (ACL-2091)
         with _blocks.problem_action(_blocks.action_for_trigger(trigger.split(":")[0])):
-            return _inner_operation()
+            done = _inner_operation()
+        _stamp_operational_inventory(done)
+        return done
 
     from src.analysis_agent.account_refresh_machine import MachineStore, binding
     from src.analysis_agent.account_refresh_state import target_activity
@@ -1319,6 +1353,27 @@ def _machine_read(account: str, trigger: str, operation, *, machine=None, now=No
         return failed
 
 
+def _stamp_operational_inventory(done: Snapshot, grant=None) -> None:
+    try:
+        from src.web import web_child
+        if web_child.is_web_child():
+            from src.web import operational_state
+            operational_state.stamp_actual_observation(done, grant=grant)
+    except Exception:
+        log.warning("Operational inventory timestamp could not be captured")
+
+
+def _notify_operational_inventory(done: Snapshot) -> None:
+    # A Hub outage or malformed observation must not disrupt the existing read.
+    try:
+        from src.web import web_child
+        if web_child.is_web_child():
+            from src.web import operational_state
+            operational_state.observed_inventory(done)
+    except Exception:
+        log.warning("Operational inventory observation failed")
+
+
 def run_read(account: str, *, trigger: str, machine=None, now=None) -> Snapshot:
     if not backend_ready():
         # A config-local disabled backend is not an external stop on another
@@ -1329,8 +1384,11 @@ def run_read(account: str, *, trigger: str, machine=None, now=None) -> Snapshot:
         put_result(done)
         return done
     baseline = summary(get_snapshot(account)).get("revision")
-    return _machine_read(account, trigger, lambda: _run_read(account, trigger=trigger, baseline=baseline, persist=False),
+    done = _machine_read(account, trigger, lambda: _run_read(account, trigger=trigger, baseline=baseline, persist=False),
                          machine=machine, now=now)
+    _stamp_operational_inventory(done)
+    _notify_operational_inventory(done)
+    return done
 
 
 def read_in_session(account: str, sess: Any, *, trigger: str) -> Snapshot:
@@ -1341,7 +1399,10 @@ def read_in_session(account: str, sess: Any, *, trigger: str) -> Snapshot:
         failed._machine_committed = True
         return failed
     require_profile_lease(_as._profile_key(account))  # noqa: SLF001
-    return _machine_read(account, trigger, lambda: _read_in_session(account, sess, trigger=trigger))
+    done = _machine_read(account, trigger, lambda: _read_in_session(account, sess, trigger=trigger))
+    _stamp_operational_inventory(done)
+    _notify_operational_inventory(done)
+    return done
 
 
 def default_reader() -> Callable[[str, str, str], Snapshot]:
@@ -1380,6 +1441,8 @@ def start_read(account: str, date_from: str, date_to: str = "", *,
     `ACL_FB_BACKEND=api` бросает `NeedsApiBackend` и не запускает ничего. Чтение
     идёт в отдельном потоке; повторное нажатие на тот же аккаунт присоединяется.
     """
+    from src.web import operational_auth
+    grant = operational_auth.account(account)
     if not backend_ready():
         raise NeedsApiBackend(NEEDS_API_MESSAGE)
     date_to = date_to or date_from
@@ -1392,9 +1455,15 @@ def start_read(account: str, date_from: str, date_to: str = "", *,
 
     def run() -> None:
         began = time.time()
+        correlation = None
+        if grant is not None:
+            from uuid import uuid4
+            from src.web import operational_state
+            correlation = str(uuid4())
+            operational_state.read_started(grant, correlation)
         try:
             with browser_operation.reading(), _as._lock_for(account):  # noqa: SLF001
-                done = fn(account, date_from, date_to)
+                done = operational_auth.run(grant, fn, account, date_from, date_to, label=account)
         except Exception as exc:  # noqa: BLE001
             done = Snapshot(account=account, state="failed", date_from=date_from, date_to=date_to,
                             error=_as._failure_text(exc))  # noqa: SLF001
@@ -1402,11 +1471,18 @@ def start_read(account: str, date_from: str, date_to: str = "", *,
         done.finished_at = _as._now()  # noqa: SLF001
         done.finished_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
         done.took_s = round(time.time() - began, 1)
+        if grant is not None:
+            _stamp_operational_inventory(done, grant=grant)
         try:
             put_result(done)
         except Exception:  # noqa: BLE001
             log.exception("Could not persist the campaign inventory of %s", account)
         finally:
+            if correlation is not None:
+                try:
+                    operational_state.read_finished(grant, correlation, done)
+                except Exception:
+                    log.warning("Operational inventory observation failed")
             with _LOCK:
                 _RUNNING.discard(account)
 
