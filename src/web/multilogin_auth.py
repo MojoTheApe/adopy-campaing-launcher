@@ -26,6 +26,7 @@ data.automation_available, data.plan_name.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 
 #: Адрес API Multilogin X. Тот же, что у дешборда, — на то и общий модуль.
@@ -44,6 +45,12 @@ PLAN_HAS_NO_AUTOMATION = ("This workspace's plan has no automation — "
                           "choose the workspace with your profiles")
 ROLE_CANNOT_ISSUE = ("Your role in this workspace cannot issue tokens — "
                      "ask the workspace owner")
+#: ACL-3615.
+TWO_STEP = ("This Multilogin login uses two-step verification, which is not supported here. "
+            "Turn it off for this login in Multilogin or sign in with a login without it, "
+            "or ask an admin to paste an automation token.")
+ALREADY_EXPIRED = ("Multilogin returned a sign-in that has already expired, so it was not saved. "
+                   "Try again; if it repeats, check this computer's clock.")
 
 
 @dataclass
@@ -73,6 +80,8 @@ class SignIn:
     #: ACL-3600 (`only_workspace`): the login does not have that workspace / it could not be listed.
     other_workspace: bool = False
     unconfirmed: bool = False
+    #: ACL-3615: Multilogin rejected the email/password pair (not a network or server failure).
+    wrong_password: bool = False
 
     @property
     def working_token(self) -> str:
@@ -126,8 +135,11 @@ def sign_in(email: str, password: str, *, workspace_id: str = "",
     finally:
         password_hash = ""
 
+    if _asks_two_step(r):
+        return SignIn(error=TWO_STEP)
     if getattr(r, "status_code", 0) != 200:
-        return SignIn(error=f"Sign-in failed [{r.status_code}]: {_message(r)}")
+        return SignIn(error=f"Sign-in failed [{r.status_code}]: {_message(r)}",
+                      wrong_password=r.status_code in (400, 401))
 
     data = _data(r)
     bearer = str(data.get("token") or "").strip()
@@ -279,6 +291,9 @@ def _issue(req, out: SignIn, bearer: str, timeout: int, *, automation) -> None:
         out.automation_token = str(data.get("token") or data.get("automation_token") or "").strip()
         if not out.automation_token:
             out.token_error = "Multilogin returned no automation token for this account."
+        elif _expired(out.automation_token):
+            out.automation_token = ""
+            out.token_error = ALREADY_EXPIRED
         return
 
     detail = _message(r2)
@@ -295,6 +310,31 @@ def _issue(req, out: SignIn, bearer: str, timeout: int, *, automation) -> None:
     out.token_error = f"Multilogin refused to issue an automation token [{r2.status_code}]"
     if detail:
         out.token_error += f": {detail}"
+
+
+def _asks_two_step(response) -> bool:
+    """ACL-3615: Multilogin просит второй шаг. Точный формат ответа вживую не проверен: узнаём по флагу
+    «…required» в data, а без токена — по словам в сообщении или коде ошибки."""
+    try:
+        body = response.json()
+        status, data = body.get("status") or {}, body.get("data") or {}
+        text = f"{status.get('message') or ''} {status.get('error_code') or ''}"
+    except Exception:
+        status, data, text = {}, {}, str(getattr(response, "text", "") or "")[:500]
+    data = data if isinstance(data, dict) else {}
+    factor = r"(mfa|2fa|otp|two_?(factor|step))"
+    if any(value and re.search(f"{factor}.*require|require.*{factor}", str(key), re.I) for key, value in data.items()):
+        return True
+    if getattr(response, "status_code", 0) == 200 and data.get("token"):
+        return False
+    return bool(re.search(r"(?<![a-z])(mfa|2fa|otp)(?![a-z])|two[ _-]?(factor|step)|verification code", text, re.I))
+
+
+def _expired(token: str) -> bool:
+    """True only for a token whose own expiry time has passed; an unreadable one is not judged here."""
+    from src.fb_api import mlx_session
+
+    return mlx_session.token_expiry("A", env={"MULTILOGIN_AUTOMATION_TOKEN_A": token})["state"] == "expired"
 
 
 def _auth(bearer: str) -> dict:
