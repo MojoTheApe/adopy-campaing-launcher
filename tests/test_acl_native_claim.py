@@ -226,3 +226,21 @@ def test_explicit_source_dependency_checked_before_claim(monkeypatch):
     monkeypatch.setattr(link,'dependencies',reject)
     with pytest.raises(ValueError,match='not integrated'):
         claim.eligible(lambda _:item,{'historical_issues':[]},'issue-100')
+
+
+def test_reader_gets_the_recorded_merge_commit(monkeypatch):
+    """Newer API versions have no merge_commit_sha, which the source dependency check compares."""
+    from types import SimpleNamespace
+    from scripts import acl_native_claim as claim
+    from scripts import acl_native_link as link
+    seen=[]
+    def gh(command,**_):
+        seen.append(command)
+        pull={'number':5,'merged':True}
+        if not any('2026-03-10' in part for part in command):
+            pull['merge_commit_sha']=MAIN
+        return SimpleNamespace(returncode=0,stdout=json.dumps(pull))
+    monkeypatch.setattr(subprocess,'run',gh)
+    assert claim.github('pulls/5').get('merge_commit_sha')==MAIN
+    assert link.github('pulls/5')==claim.github('pulls/5')
+    assert len({tuple(command) for command in seen})==1
