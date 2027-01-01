@@ -108,6 +108,24 @@ def _rule_split(name: str):
     return rule_split(name)
 
 
+def same_name_row(names, label: str) -> str:
+    """ACL-3657: the row that is ``label`` apart from letter case and the number of spaces, or "".
+
+    The exact row first, then one differing in case only. Several rows that differ in spaces only are not guessed at."""
+    from src.web.user_assign import name_key
+
+    name = (label or "").strip()
+    names = list(names)
+    if name in names:
+        return name
+    folded = name.casefold()
+    own = [n for n in names if str(n).strip().casefold() == folded]
+    if own:
+        return own[0]
+    spaced = [n for n in names if name_key(str(n)) == name_key(name)]
+    return spaced[0] if len(spaced) == 1 else ""
+
+
 def map_name_for(names, label: str) -> str:
     """ACL-3075: the map row name that holds ``label``'s data, or "".
 
@@ -120,12 +138,10 @@ def map_name_for(names, label: str) -> str:
     if not name:
         return ""
     names = list(names)
-    if name in names:
-        return name
-    folded = name.casefold()
-    own = [n for n in names if str(n).strip().casefold() == folded]
+    own = same_name_row(names, name)
     if own:
-        return own[0]
+        return own
+    folded = name.casefold()
     # A label with a country/asset tail ("FacebookMKTOBFM021 EC"): the account's own name is its first word.
     first = name.split()[0].casefold()
     own = [n for n in names if str(n).strip().casefold() == first]
