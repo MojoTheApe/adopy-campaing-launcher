@@ -30,6 +30,10 @@ class KeitaroError(RuntimeError):
     pass
 
 
+class CampaignUnconfirmed(KeitaroError):
+    """The campaign POST may have committed before the response was lost."""
+
+
 class NotConfigured(KeitaroError):
     pass
 
@@ -349,11 +353,18 @@ def _call(method: str, path: str, *, params: dict | None = None, body: dict | No
         resp = requests.request(method, f"{url}{path}", params=params, json=body, headers={"Api-Key": key},
                                 timeout=TIMEOUT_S, **options)
     except requests.RequestException as exc:
+        if method == "POST" and path == "/campaigns":
+            raise CampaignUnconfirmed("Keitaro did not confirm campaign creation.") from None
         raise KeitaroError(f"Keitaro is unreachable ({type(exc).__name__}).") from None  # без url/ключа в тексте
     try:
         data = resp.json()
     except ValueError:
         data = None
+    if method == "POST" and path == "/campaigns" and (
+        resp.status_code >= 500 or resp.status_code == 408
+        or (200 <= resp.status_code < 300 and (not isinstance(data, dict) or not data.get("id")))
+    ):
+        raise CampaignUnconfirmed("Keitaro did not confirm campaign creation.")
     if is_web_child() and 300 <= resp.status_code < 400:
         raise KeitaroError("Keitaro redirect was refused.")
     if resp.status_code >= 400:
@@ -466,6 +477,8 @@ def create_tracking_link(requester_id: Any, region: str, name: str, landing_urls
             except Exception as failed:  # noqa: BLE001 — откат best effort, но не молчаливый
                 _log.warning("Keitaro rollback failed for %s %s (%s)", kind, oid, type(failed).__name__)
                 left.append(f"{kind[:-1]} {oid}")
+        if isinstance(exc, CampaignUnconfirmed):
+            raise
         if left:
             reason = str(exc) if isinstance(exc, KeitaroError) else f"Keitaro setup failed ({type(exc).__name__})."
             raise KeitaroError(f"{reason} Could not remove: {', '.join(left)}. Remove them in Keitaro.") from exc

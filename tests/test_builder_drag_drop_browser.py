@@ -11,11 +11,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_builder_per_account import _render  # noqa: E402
-from test_drawer_review_browser import OFFLINE_FILES, add  # noqa: E402
+from test_drawer_review_browser import OFFLINE_FILES, add, wait_for_drawer  # noqa: E402
 
 REPORT = Path(__file__).resolve().parents[1] / "src/web/templates/report.html"
 
@@ -69,6 +69,7 @@ def _seed(p, account=0, count=2, ads=1):
         [account, ads],
     )
     p.evaluate("cbTree.paint()")
+    wait_for_drawer(p)
 
 
 def _files(p, account):
@@ -566,7 +567,7 @@ def test_static_strings_exist():
     html = REPORT.read_text(encoding="utf-8")
     for text in ("Drag to copy", "Copy here", "Copy to" + chr(0x2026), "Copy this ad to another campaign",
                  "Copy this campaign to another account", "Already here " + chr(0x2014) + " use Duplicate to copy in place.",
-                 "Can" + chr(0x2019) + "t undo " + chr(0x2013) + " the draft changed.", "Budget unchanged",
+                 "Can" + chr(0x2019) + "t undo " + chr(0x2013) + " the draft changed.", "Budget unchanged", "Target CPA unchanged",
                  "This copy is published as “", "A campaign can hold up to 100 ads.", "Drop here"):
         assert text in html, text
     for gone in ("Left a blank ad", "Move here", "Move to" + chr(0x2026), "Drag to move", "Moved 1 ad", "Moved campaign"):
@@ -619,8 +620,9 @@ def test_drop_on_a_campaign_card_of_another_account_adds_one_more_campaign(page)
     _seed(page, account=1, count=2)
     before = _count(page, "Other")
     grip = page.locator(".cbd-acc").first.locator(".cbd-camp-head .cbm-grip").first
-    target = page.locator(".cbd-acc").nth(1).locator(".cbd-camp-row").first
-    grip.drag_to(target)
+    destination_rows = page.locator(".cbd-acc").nth(1).locator(".cbd-camp-row")
+    grip.drag_to(destination_rows.first)
+    expect(destination_rows).to_have_count(before + 1)
     assert _count(page, "Other") == before + 1, "копия не добавилась как ещё одна кампания"
     assert _count(page, "Demo") == 1, "оригинал тронут"
     assert "Copied campaign" in _toast(page).inner_text()

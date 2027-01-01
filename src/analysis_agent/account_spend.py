@@ -827,7 +827,7 @@ def may_open_closed_profile() -> bool:
 
 #: Окно открыто руками (нет порта автоматизации). Текст зависит от бэкенда: на `api` есть
 #: кнопка «Open profiles for today», на `rpa` её нет — там кнопка «open profile» в строке.
-HAND_OPEN_MESSAGE_API = ("Opened in Multilogin by hand — close its window there, then run Check plan or "
+HAND_OPEN_MESSAGE_API = ("Opened in Multilogin by hand — close its window there, then press Check with Meta or "
                          "Publish and the dashboard opens it for automation")
 HAND_OPEN_MESSAGE = ("Opened in Multilogin by hand \u2014 close it there, "
                      "then use the open profile button on this row")
@@ -2632,6 +2632,12 @@ def status_shot_path(shot_id: str) -> Path | None:
     if target.parent != folder or not target.is_file():
         return None
     return target
+
+
+def shot_belongs_to(shot_id: str, account: str) -> bool:
+    """Is this the account's own picture (the exact name, then the time)."""
+    head = f"{_STATUS_SHOT_PREFIX}{_safe_name(account)}__"
+    return bool(account) and shot_id.startswith(head) and bool(_SHOT_STAMP.fullmatch(shot_id[len(head):]))
 
 
 def _prune_status_shots(folder: Path, safe: str) -> None:

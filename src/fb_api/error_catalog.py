@@ -87,6 +87,7 @@ CATALOG: dict[tuple[int, int | None], Entry] = {
     (341, None): _e("Meta says the application limit was reached.", _SLOW, True, "rate_limit", GRAPH_ERR),
     # --- политика ---
     (368, None): _e("Meta temporarily blocked this action for a policy violation.", "Check the account in Meta Business Support, then Publish again.", False, "policy", GRAPH_ERR),
+    (368, 1404155): _e("This Facebook Page is restricted from advertising.", "Use another Page or appeal for this Page: https://fb.me/PageAdRestricted", False, "policy", "tests/test_acl3135_page_restricted.py", False),
     (1404078, None): _e("Meta temporarily blocked this action.", "Check the account in Ads Manager, then Publish again.", False, "policy"),
     (2859015, None): _e("Meta temporarily blocked this action.", "Check the account in Ads Manager, then Publish again.", False, "policy"),
     (1404163, None): _e("This account is no longer allowed to advertise on Meta.", "Check the account status in Meta Business Support.", False, "account"),

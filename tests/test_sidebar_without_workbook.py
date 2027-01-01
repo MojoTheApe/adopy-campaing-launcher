@@ -35,19 +35,15 @@ TPL = ROOT / "src" / "web" / "templates" / "report.html"
 def _piece() -> str:
     """Кусок шаблона, отвечающий за предупреждение, — из файла, а не по памяти.
 
-    Границы ищутся **после** начала блока: `id="amap-slot"` встречается в
-    шаблоне и раньше — у карты своё место ниже по потоку, — и срез по первому
-    вхождению давал пустую строку. Пустой шаблон отрисовывается в пустой
-    вывод, то есть проверка падала ровно так же, как упала бы на настоящей
-    поломке. Это едва не увело чинить работающий код.
+    С ACL-3526 меню и карта рисуются всегда и стоят ниже предупреждения, поэтому
+    срез кончается перед ними; про саму карту — проверки целой страницы в конце.
     """
     src = TPL.read_text(encoding="utf-8")
     start = src.index("{%- set book_covers_period")
-    slot = src.index('id="amap-slot"', start)
-    end = src.index("{% endif %}", src.index("{% endif %}", slot) + 1) + len("{% endif %}")
-    piece = src[start:end]
+    piece = src[start:src.index('<div class="dashboard-shell">', start)]
+    assert 'id="workbook-period-notice"' in piece
     assert piece.count("{% if") == piece.count("{% endif %}"), "срез разрезал условие пополам"
-    return piece.replace('{% include "_account_map.html" %}', "MAP")
+    return piece
 
 
 def _render(countries, *, date_from="2026-09-09", date_to=None, dates=("2026-09-07", "2026-09-08"), source_info=None):
@@ -79,7 +75,7 @@ def test_empty_period_names_its_actual_source_without_losing_dates_or_map(source
         assert "It runs to 2026-09-08" in out
     else:
         assert "readable dates" in out and "It runs to" not in out
-    assert out.count('id="workbook-period-notice"') == 1 and out.count("MAP") == 1
+    assert out.count('id="workbook-period-notice"') == 1
     assert "The workbook has no rows" not in out and "the workbook may need updating" not in out
 
 
@@ -117,16 +113,14 @@ def test_a_workbook_with_no_dates_at_all_still_speaks():
     assert "It runs to" not in out, "названа граница, которой нет"
 
 
-# ── карта аккаунтов ───────────────────────────────────────────────────────
+# ── одно сообщение вместо двух (ACL-3526) ─────────────────────────────────
 
-def test_the_account_map_appears_when_there_is_nothing_else():
-    """Кнопка Read читает Ads Manager, а не книгу — ради неё дату и выбирают."""
-    assert "MAP" in _render([])
-
-
-def test_the_account_map_is_not_drawn_twice():
-    """Ниже по потоку у карты своё место."""
-    assert "MAP" not in _render(ONE_COUNTRY)
+@pytest.mark.parametrize("state", ["accounts_unavailable", "no_accounts"])
+def test_the_notice_leaves_the_word_to_home(state):
+    """Нет аккаунтов или Hub молчит — это говорит Home; второе сообщение о книге только путало."""
+    out = templates.env.from_string(_piece()).render(report={"countries": []}, account_map={
+        "date_from": "2026-09-09", "date_to": "2026-09-09", "dates": [], state: True})
+    assert 'id="workbook-period-notice"' not in out
 
 
 # ── обратная проверка ─────────────────────────────────────────────────────
@@ -138,9 +132,10 @@ def test_this_check_would_notice_the_old_behaviour():
     шаблона — и остался зелёным, когда блок перестал отрисовываться вовсе.
     """
     old = _piece().replace(
-        "{% if not report.countries or not book_covers_period.value %}",
-        "{% if not report.countries %}",
+        "(not report.countries or not book_covers_period.value)",
+        "(not report.countries)",
     )
+    assert old != _piece()
     out = templates.env.from_string(old).render(
         report={"countries": ONE_COUNTRY},
         account_map={"date_from": "2026-09-09", "dates": ["2026-09-08"]},
@@ -200,3 +195,4 @@ def test_full_empty_page_still_has_the_account_map():
     html = _full_page(countries=False)
     assert 'The selected statistics have no rows' in html
     assert html.count('id="amap-slot"') == 1 and 'Read all' in html
+    assert 'data-view="accounts"' in html and 'id="view-accounts"' in html, "без стран пропало меню"

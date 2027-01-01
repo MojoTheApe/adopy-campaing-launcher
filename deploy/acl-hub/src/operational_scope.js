@@ -32,46 +32,83 @@ export function canonicalId(value) {
   return /^[0-9]{1,30}$/.test(id) && /[1-9]/.test(id) ? id.replace(/^0+(?=\d)/, "") : null;
 }
 
+// ACL-3498: one account may be with several people. Which rows are that one account:
+// - the same full name, or two names an explicit rule of account_name_rules.json makes equal;
+// - "Elf191 SA" and "Elf191 PE": the same name up to the account number with another tail, only when the profile or the ad account
+//   is the same as well. "KLD B90" and "KLD B93" are two accounts, "KLD Media" has no number at all.
+// Bindings that contradict each other are never one account. An empty value of a colleague's row contradicts nothing;
+// two rows of one person are one account only when both bindings are complete and equal.
+const words = (name) => norm(name).split(/\s+/);
+export function accountKey(name) {
+  const key = nameKey(name);
+  return key.startsWith("rule:") ? key : words(name).join(" ");
+}
+const numbered = (name) => words(name).slice(0, words(name).findIndex((word) => /[0-9]/.test(word)) + 1).join(" ");
+const sibling = (a, b) => Boolean(numbered(a)) && numbered(a) === numbered(b);
+export const relatedNames = (a, b) => accountKey(a) === accountKey(b) || sibling(a, b);
+export function linked(a, b) {
+  const equal = (x, y) => Boolean(x && x === y);
+  return accountKey(a.account_name) === accountKey(b.account_name) || (sibling(a.account_name, b.account_name)
+    && (equal(profileId(a.profile_id), profileId(b.profile_id)) || equal(canonicalId(a.ad_account_id), canonicalId(b.ad_account_id))));
+}
+export const bindingKeys = (row) => [row.account_name && `name:${accountKey(row.account_name)}`,
+  canonicalId(row.ad_account_id) && `id:${canonicalId(row.ad_account_id)}`,
+  profileId(row.profile_id) && `profile:${profileId(row.profile_id)}`].filter(Boolean);
+export function sameAccount(a, b) {
+  const own = a.user_email === b.user_email;
+  const agree = (x, y) => (own ? Boolean(x && x === y) : !x || !y || x === y);
+  return agree(profileId(a.profile_id), profileId(b.profile_id))
+    && agree(canonicalId(a.ad_account_id), canonicalId(b.ad_account_id)) && linked(a, b);
+}
+
+// ACL-3498: a team lead sees the people of the "My buyers" list, exactly as the application does, and the team.
 // Both the current role, target roster and assignments are read in the same D1 transaction.
 const targetSql = `SELECT u.email, u.role, u.name FROM users u, users actor
   WHERE actor.email = ? AND actor.disabled = 0 AND u.disabled = 0 AND u.role IN ('admin', 'team_lead', 'buyer')
   AND (actor.role = 'admin' OR actor.email = u.email OR (actor.role = 'team_lead' AND u.role IN ('buyer', 'team_lead')
-    AND EXISTS (SELECT 1 FROM team_memberships lead JOIN team_memberships member ON member.team_id = lead.team_id
+    AND (EXISTS (SELECT 1 FROM lead_watch w WHERE w.lead_email = actor.email AND w.buyer_email = u.email AND w.removed_at IS NULL)
+      OR EXISTS (SELECT 1 FROM team_memberships lead JOIN team_memberships member ON member.team_id = lead.team_id
       JOIN teams t ON t.id = lead.team_id WHERE t.archived_at IS NULL AND lead.user_email = actor.email
       AND lead.team_role = 'lead' AND lead.removed_at IS NULL AND member.user_email = u.email
       AND member.team_role IN ('lead', 'member') AND member.removed_at IS NULL
-      AND (member.team_role <> 'lead' OR u.role = 'team_lead')))) ORDER BY u.email`;
+      AND (member.team_role <> 'lead' OR u.role = 'team_lead'))))) ORDER BY u.email`;
 
 export async function operationalScope(env, email, builder = false) {
-  const [identity, roster, assignments, revision] = await env.DB.batch([
+  const [identity, roster, assignments, revision, access] = await env.DB.batch([
     env.DB.prepare("SELECT email, role, disabled FROM users WHERE email = ?").bind(email),
     builder ? env.DB.prepare("SELECT email FROM users WHERE disabled=0 AND role IN ('admin','buyer','team_lead')")
       : env.DB.prepare(targetSql).bind(email),
     env.DB.prepare("SELECT * FROM account_assignments WHERE removed_at IS NULL ORDER BY user_email, account_name"),
     env.DB.prepare("SELECT version FROM inventory_revision WHERE id = 1"),
+    env.DB.prepare("SELECT version FROM access_revision WHERE id = 1"),
   ]);
   const actor = identity.results[0];
   if (!actor || actor.disabled || !ROLES.includes(actor.role)) return null;
   const allowed = new Set(roster.results.map((target) => target.email));
   const all = assignments.results;
-  const counts = new Map();
-  const keys = (row) => [row.account_name && `name:${nameKey(row.account_name)}`,
-    canonicalId(row.ad_account_id) && `id:${canonicalId(row.ad_account_id)}`,
-    profileId(row.profile_id) && `profile:${profileId(row.profile_id)}`].filter(Boolean);
-  for (const row of all) {
-    for (const key of keys(row)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  const users = new Map();
+  for (const row of all) for (const key of bindingKeys(row)) {
+    if (!users.has(key)) users.set(key, []);
+    users.get(key).push(row);
   }
+  // Another row with the same name, profile or ad account is fine only when it is the same account of another person.
+  const clear = (row) => bindingKeys(row).every((key) => users.get(key).every((o) => o === row || sameAccount(row, o)));
   const accounts = [];
   for (const row of all.filter((row) => allowed.has(row.user_email))) {
     const account = Object.fromEntries(ROW_FIELDS.map((field) => [field, row[field]]));
     const canonical = canonicalId(row.ad_account_id);
-    const ready = Boolean(canonical && profileId(row.profile_id) && profileBindingValid(row.folder_id)
-      && ["A", "B"].includes(instanceOf(row.multilogin_instance)) && keys(row).every((key) => counts.get(key) === 1));
-    // Bind the actual current assignment and its profile tuple; never use a client role or email.
+    const linked = Boolean(profileId(row.profile_id) && profileBindingValid(row.folder_id)
+      && ["A", "B"].includes(instanceOf(row.multilogin_instance)) && clear(row));
+    const ready = Boolean(canonical && linked);
+    // The profile is linked and no other account uses it, only the ad account number is missing: it may be opened to read it.
+    const preparable = Boolean(linked && !String(row.ad_account_id ?? "").trim());
+    // Bind the actual current assignment and its profile tuple; never use a client role or email. The access
+    // revision changes with people and teams, not when somebody adds an account, so other people's work keeps running.
     const assignment_ref = await sha256hex(JSON.stringify([row.user_email, row.account_name, canonical,
       row.profile_id, row.folder_id, instanceOf(row.multilogin_instance), row.assigned_at,
-      actor.email, actor.role, revision.results[0].version]));
-    accounts.push({ ...account, user_email: row.user_email, assigned_at: row.assigned_at, canonical_id: canonical, assignment_ref, ready });
+      actor.email, actor.role, access.results[0].version]));
+    accounts.push({ ...account, user_email: row.user_email, assigned_at: row.assigned_at, canonical_id: canonical, assignment_ref, ready,
+      ...(preparable ? { preparable } : {}) });
   }
   return { actor: { email: actor.email, role: actor.role }, users: roster.results, accounts, version: revision.results[0].version };
 }

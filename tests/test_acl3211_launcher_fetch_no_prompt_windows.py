@@ -10,6 +10,7 @@ test_acl3211_launcher_fetch_no_prompt.py.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from tests.acl3211_launcher_harness import (
-    BAT_LABEL, FAKE_GIT_PY, ROOT, SSH_CASES, STARTED, assert_no_prompt_fetch, base_env, fetches, launcher_text,
+    BAT_LABEL, FAKE_GIT_PY, ROOT, RUNNER, SSH_CASES, STARTED, assert_no_prompt_fetch, base_env, fetches, launcher_text,
     private_github, prompting_env,  # noqa: F401 — private_github: фикстура
 )
 
@@ -31,9 +32,11 @@ _SPECIAL = '"C:/x&y/ssh.exe" -i "C:/a b/k"'
 BAT_SSH_CASES = {**SSH_CASES, "special_characters": ({"GIT_SSH_COMMAND": _SPECIAL}, _SPECIAL + " -o BatchMode=yes")}
 
 
-_FAKE_GATE_PY = r"""import os, sys
+_FAKE_GATE_PY = r"""import os, subprocess, sys
 
 def main():
+    if sys.argv[1].endswith("acl_git_fetch.py"):  # the real fetch limiter (ACL-3222)
+        return subprocess.call([sys.executable, os.environ["REAL_GIT_FETCH"], *sys.argv[2:]])
     with open(os.environ["FAKE_GATE_LOG"], "a", encoding="utf-8") as log:
         log.write(" ".join(sys.argv[1:]) + chr(10))
     return 1
@@ -68,6 +71,7 @@ def _env(fake_git, tmp_path, **extra):
     env["FAKE_GIT_LOG"] = str(log)
     env["PYTHONPATH"] = str(bin_dir)
     env["FAKE_GATE_LOG"] = str(tmp_path / "gate.log")
+    env["REAL_GIT_FETCH"] = str(ROOT / RUNNER)
     env.update(extra)
     return env
 
@@ -91,6 +95,11 @@ def _launcher(tmp_path, tail=""):
     local = tmp_path / "localappdata"
     (local / "ACL").mkdir(parents=True, exist_ok=True)
     (local / "ACL" / "update_once").write_text("", encoding="utf-8")
+    python = tmp_path / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(tmp_path / "bin" / "python.exe", python)
+    (tmp_path / "scripts").mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / RUNNER, tmp_path / RUNNER)
     script = tmp_path / "harness.bat"
     script.write_text(
         "@echo off\r\nsetlocal\r\nset \"PY=python\"\r\nset \"BOOTSTRAP_PY=python\"\r\n"
@@ -142,9 +151,18 @@ def test_the_launcher_keeps_its_own_environment(fake_git, tmp_path):
     assert "AFTER [C:\\ask-the-user.exe] [] []" in result.stdout
 
 
-def test_a_real_fetch_that_needs_a_login_starts_the_dashboard_without_asking(private_github, tmp_path):
+def _real_git_env(private_github, fake_git):
+    """Real git; the fake .venv python only forwards to the fetch limiter."""
+    env = dict(private_github["env"])
+    env.update({"PYTHONPATH": str(fake_git[0]), "REAL_GIT_FETCH": str(ROOT / RUNNER)})
+    return env
+
+
+def test_a_real_fetch_that_needs_a_login_starts_the_dashboard_without_asking(private_github, fake_git, tmp_path):
     script, _ = _launcher(tmp_path)
-    result = _run(script, private_github["repo"], private_github["env"])
+    for folder in (".venv", "scripts"):  # the launcher runs the limiter from its checkout
+        shutil.copytree(tmp_path / folder, private_github["repo"] / folder)
+    result = _run(script, private_github["repo"], _real_git_env(private_github, fake_git))
 
     assert private_github["server"].hits >= 1, "fetch не дошёл до сервера — тест ничего не проверил"
     assert not private_github["marker"].exists(), "git спросил учётку через askpass"
@@ -220,9 +238,9 @@ def test_enable_keeps_its_own_environment(fake_git, tmp_path):
     assert "AFTER [C:\\ask-the-user.exe] [] []" in result.stdout
 
 
-def test_a_real_enable_fetch_that_needs_a_login_fails_plainly_without_asking(private_github, tmp_path):
-    script = _enable_stable(private_github["repo"])
-    result = _run(script, private_github["repo"], private_github["env"])
+def test_a_real_enable_fetch_that_needs_a_login_fails_plainly_without_asking(private_github, fake_git, tmp_path):
+    script = _enable_stable(private_github["repo"], fake_git[0])
+    result = _run(script, private_github["repo"], _real_git_env(private_github, fake_git))
 
     assert private_github["server"].hits >= 1, "fetch не дошёл до сервера — тест ничего не проверил"
     assert not private_github["marker"].exists(), "git спросил учётку через askpass"

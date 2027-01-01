@@ -58,14 +58,14 @@ def no_sideways_scroll(page):
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_home_shows_six_tiles_above_the_account_map_without_overflow(browser, html, theme):
+def test_home_shows_company_traffic_above_my_campaigns_without_overflow(browser, html, theme):
+    # ACL-3554: Company traffic took the place of the six My Goals tiles.
     ctx, page, errors = open_page(browser, html, theme)
     try:
-        tiles = page.locator("#home-kpis .hk-tile")
-        assert tiles.count() == 6
-        kpi_bottom = page.evaluate("document.getElementById('home-kpis').getBoundingClientRect().bottom")
+        assert page.locator("#home-kpis").count() == 0
+        traffic_bottom = page.evaluate("document.getElementById('ct-root').getBoundingClientRect().bottom")
         amap_top = page.evaluate("document.getElementById('amap-slot').getBoundingClientRect().top")
-        assert kpi_bottom <= amap_top + 1
+        assert traffic_bottom <= amap_top + 1
         no_sideways_scroll(page)
         assert not errors, errors
     finally:
@@ -89,23 +89,15 @@ def test_find_country_filters_the_list_and_restores_it(browser, html):
         ctx.close()
 
 
-def test_asset_rows_and_workbench_chips_follow_each_other(browser, html):
+def test_a_country_opens_its_workbench_and_the_chosen_asset_stays(browser, html):
     ctx, page, errors = open_page(browser, html)
     try:
         page.click('.sidebar-country-btn[data-country="colombia"]')
         assert page.evaluate("document.querySelector('.view-panel.active').id") == "view-country-colombia-workbench"
-        assert page.locator('.sb-asset[data-country="colombia"]').count() == 3
-        page.click('.sb-asset[data-country="colombia"][data-asset="Alpha"]')
-        assert page.evaluate("document.querySelector('.cw-panel.active .cw-chip[aria-pressed=true]').dataset.cwAsset") == "Alpha"
-        assert "active" in page.get_attribute('.sb-asset[data-asset="Alpha"][data-country="colombia"]', "class")
-        # выбор чипом в Workbench переносится в колонку
         page.click('.cw-panel.active .cw-chip[data-cw-asset="Beta"]')
-        assert "active" in page.get_attribute('.sb-asset[data-asset="Beta"][data-country="colombia"]', "class")
-        assert "active" not in page.get_attribute('.sb-asset[data-asset="Alpha"][data-country="colombia"]', "class")
-        # строка ассета из другого вида возвращает в Workbench
-        page.evaluate("document.querySelector('.sidebar-link[data-view=\"country-colombia-manage\"]').click()")
-        page.click('.sb-asset[data-country="colombia"][data-asset=""]')
-        assert page.evaluate("document.querySelector('.view-panel.active').id") == "view-country-colombia-workbench"
+        page.click('.sidebar-link[data-view="country-colombia-manage"]')
+        page.click('.sidebar-link[data-view="country-colombia-workbench"]')
+        assert page.evaluate("document.querySelector('.cw-panel.active .cw-chip[aria-pressed=true]').dataset.cwAsset") == "Beta"
         assert not errors, errors
     finally:
         ctx.close()

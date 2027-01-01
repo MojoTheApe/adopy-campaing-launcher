@@ -118,7 +118,9 @@ def test_comparison_everywhere_is_readonly_and_both_modes_keep_primary_dates(bro
     p.route('**/*', route)
     try:
         p.goto('http://acl.test/?date_from=2026-10-08&date_to=2026-10-14&compare=prev#home')
-        expect(p.locator('#home-kpis .cmp-prev').first).to_be_visible()
+        # ACL-3554: the earlier-period numbers were on the My Goals tiles, which left Home.
+        expect(p.locator('#view-home #amap-slot')).to_be_visible()
+        expect(p.locator('#home-kpis')).to_have_count(0)
         assert p.evaluate("""() => { const period = document.querySelector('.period-pick').getBoundingClientRect(); const chip = document.querySelector('.cmp-chip').getBoundingClientRect(); const button = document.querySelector('.period-btn').getBoundingClientRect(); return chip.left >= period.left - 1 && chip.right <= period.right + 1 && chip.top >= button.bottom - 1; }""")
         ghost = p.locator('#view-home .cmp-only-country').filter(has_text='Mexico').first
         ghost.locator('summary').click()
@@ -155,12 +157,6 @@ def test_comparison_everywhere_is_readonly_and_both_modes_keep_primary_dates(bro
         asset_counts = panel.locator('[data-cw-asset="Alpha"] [aria-label="Earlier FTDs and change"]')
         expect(asset_counts).to_contain_text('You 4')
         expect(asset_counts).to_contain_text('All 19')
-        if width == 1280:
-            sidebar_counts = p.locator('.sb-asset[data-asset="Alpha"] [aria-label="Earlier FTDs and change"]')
-            expect(sidebar_counts).to_contain_text('You 4')
-            expect(sidebar_counts).to_contain_text('All 19')
-            assert sidebar_counts.evaluate('e => e.getBoundingClientRect().right <= document.querySelector(".sidebar").getBoundingClientRect().right + 1')
-            assert p.locator('.sb-asset[data-asset="Alpha"] .sb-asset-name').bounding_box()['width'] > 60
         volume = panel.locator('[data-kpi="ftds"]')
         earlier_money = volume.locator('.cmp-prev').all_text_contents()
         assert earlier_money.count('$600') == 2 and '$999' in earlier_money, earlier_money

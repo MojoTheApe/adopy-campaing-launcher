@@ -22,6 +22,7 @@ const get = id => elements[id] ||= {
   getAttribute(){ return null; }, scrollIntoView(){},
 };
 let confirmed = true, saveOk = true;
+const asked = [];
 let library = {connected:true, ok:true, error:'', synced_at:'2026-09-18 10:05:00 UTC'};
 const context = {
   document: {
@@ -33,7 +34,7 @@ const context = {
   location: {hash:''},
   CustomEvent: class { constructor(type, options={}) { this.type=type; this.detail=options.detail; } },
   confirm(){ return confirmed; },
-  aclConfirm(){ return Promise.resolve(confirmed); },
+  aclConfirm(body, opts){ asked.push(opts.title); return Promise.resolve(confirmed); },
   fetch: async (url, opts) => {
     if (opts) {
       requests.push(JSON.parse(opts.body));
@@ -76,7 +77,8 @@ const type = (id, value) => { get(id).value = value; fire('input', get(id)); };
   assert.equal(get('at-count').textContent, '3 texts');
 
   // Строка состояния говорит, откуда список и насколько он свежий.
-  assert(get('at-status').textContent.includes('refreshed 2026-09-18 10:05:00 UTC'), get('at-status').textContent);
+  assert.equal(get('at-status').textContent, '', 'всё в порядке — говорить нечего');
+  assert.equal(get('at-refresh-btn').title, 'Refreshed 2026-09-18 10:05:00 UTC');
   // Удалённое видно с автором, экранировано и восстанавливается.
   assert(get('at-deleted').innerHTML.includes('removed by Lee'), 'нет автора удаления');
   assert(!get('at-deleted').innerHTML.includes('Old <b>'), 'имя удалённого попало в разметку сырым');
@@ -147,6 +149,7 @@ const type = (id, value) => { get(id).value = value; fire('input', get(id)); };
   click('', {'data-at-del':'AR how much'});
   await flush();
   assert.equal(requests[requests.length - 1].action, 'delete');
+  assert(asked.at(-1).endsWith(' for the whole team?'), asked.at(-1));
   click('', {'data-at-restore':'Old <b>'});
   await flush();
   assert.equal(requests[requests.length - 1].action, 'restore');
@@ -164,4 +167,14 @@ const type = (id, value) => { get(id).value = value; fire('input', get(id)); };
   click('at-add-btn'); await flush();
   assert(get('at-msg').textContent.includes('on this computer only'), get('at-msg').textContent);
   assert(!get('at-msg').textContent.includes('Everyone'));
+  confirmed = false;
+  click('', {'data-at-del':'AR how much'}); await flush();
+  assert(asked.at(-1).endsWith(' from this computer?'), asked.at(-1));
+
+  // Web users get an actionable server message even when the library is disabled.
+  context.window = {aclTeamLibrary: {managed:true, decorate(){}}};
+  click('at-refresh-btn'); await flush();
+  assert.match(get('at-status').textContent, /Ask an administrator to enable Team Library on the Web server/);
+  click('', {'data-at-del':'AR how much'}); await flush();
+  assert(asked.at(-1).endsWith(' from this workspace?'), asked.at(-1));
 })().catch(e => { console.error(e); process.exitCode = 1; });

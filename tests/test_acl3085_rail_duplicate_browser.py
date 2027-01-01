@@ -19,7 +19,7 @@ from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_builder_per_account import _render  # noqa: E402
-from test_drawer_review_browser import OFFLINE_FILES, add  # noqa: E402
+from test_drawer_review_browser import OFFLINE_FILES, add, wait_for_drawer  # noqa: E402
 
 REPORT = Path(__file__).resolve().parents[1] / "src/web/templates/report.html"
 
@@ -97,8 +97,8 @@ def _rail(p):
 
 
 def _settle(p):
-    """Ящик перерисовывается по наблюдателю формы через ~120 мс."""
-    p.wait_for_timeout(300)
+    """Ждём конца перерисовок ящика: по наблюдателю формы и после ответа проверки карточек."""
+    wait_for_drawer(p)
 
 
 def _dup_in_rail(p, n=0):
@@ -225,10 +225,6 @@ def test_every_campaign_row_shows_a_visible_labelled_duplicate(page):
       const hit = document.elementFromPoint(d.left + d.width / 2, d.top + d.height / 2);
       return !(hit && hit.closest('.cbd-camp-dup')); }""")
     assert not covered, "«Copy to…» в фокусе закрывает ⧉"
-    page.locator(".cbd-names-only").click()
-    _settle(page)
-    assert page.evaluate("document.getElementById('cbd-body').dataset.namesOnly") == "1"
-    _check_dups(page)
 
 
 def test_rail_duplicate_copies_with_all_ads_right_under_the_original(page):

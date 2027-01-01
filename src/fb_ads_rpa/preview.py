@@ -7,6 +7,7 @@ from typing import Any
 
 from config.paths import get_creatives_root
 from src.fb_ads_rpa.draft import CampaignDraft
+from src.meta_campaign_agent.creative_folders import shown
 
 
 def _creative_rel_path(creative_path: str | None) -> str | None:
@@ -46,6 +47,9 @@ def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = Fa
             "warnings": list(draft.warnings),
         }
 
+        if draft.bid_strategy == "COST_CAP":
+            row["Bid strategy"] = "Target CPA (Cost per result goal)"
+            row["Target CPA"] = f"{draft.target_cpa} in account currency / lead"
         if ad_set:
             row["Targeting"] = ad_set.targeting_label or "—"
             row["Age Min"] = ad_set.age_min
@@ -62,7 +66,7 @@ def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = Fa
             prefix = f"Ad {idx}"
             if many:
                 row[f"{prefix} — Ad set"] = draft.ad_sets[set_no - 1].name
-            creative_file = ad.creative_filename or "—"
+            creative_file = shown(ad.creative_filename) or "—"
             path_name = Path(ad.creative_path).name if ad.creative_path else "❌ file not mapped"
             row[f"{prefix} — Creative"] = ad.creative_type
             row[f"{prefix} — File"] = creative_file
@@ -77,7 +81,7 @@ def preview_campaign_drafts(drafts: list[CampaignDraft], *, graph_api: bool = Fa
                 row[f"{prefix} — Body 2"] = ad.ad_body2[:80] + ("…" if len(ad.ad_body2) > 80 else "")
             raw = {
                 "creative_type": ad.creative_type,
-                "creative_rel_path": (ad.creative_filename if (ad.creative_filename or "").startswith("drive:")
+                "creative_rel_path": (ad.creative_filename if (ad.creative_filename or "").startswith(("drive:", "shared:", "gdrive:"))
                                       else _creative_rel_path(ad.creative_path)),
                 "ad_title": ad.ad_title or "",
                 "ad_body": ad.ad_body or "",

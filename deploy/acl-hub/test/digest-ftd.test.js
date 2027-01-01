@@ -717,6 +717,9 @@ test("R2: buyer tables broken — /mtd and /alltime still answer with FTD, one r
     assert.deepEqual(row(t, "Итого"), ["Итого", "5", "4", "1", "11*"]);
     assert.ok(errors.some((e) => /cannot read BI buyers/.test(e)), errors.join("\n"));
   }
-  await quiet(() => hook(env, "/mtd"));
+  // The bot takes "now" from Date.now(): keep it in the month of the pushed data (ACL-3650).
+  const realNow = Date.now;
+  Date.now = () => Date.parse("2026-12-10T08:00:00Z");
+  try { await quiet(() => hook(env, "/mtd")); } finally { Date.now = realNow; }
   assert.match(texts().at(-1), /Manager\s+3\s+3\s+0\s+4\*/);
 });

@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from playwright.sync_api import expect
+from test_drawer_review_browser import open_add  # noqa: E402
 from test_builder_multi_publish_browser import (  # noqa: F401
     browser, html, ui, add, ready, open_card, publish_one, finish, job_of,
 )
@@ -42,7 +43,7 @@ def contrast(style):
 @pytest.mark.parametrize('width', [360, 480, 720])
 def test_publication_controls_are_legible_and_focusable(ui, theme, width):
     p, state = ui
-    p.evaluate("([t,w]) => {document.documentElement.dataset.theme=t; document.documentElement.style.setProperty('--cbd-w',w+'px');}", [theme, width])
+    p.evaluate("([t,w]) => {document.documentElement.dataset.theme=t; for (const e of document.querySelectorAll('html, #cbd-root, #cbd-panel')) e.style.setProperty('--cbd-w',w+'px');}", [theme, width])
     add(p)
     ready(p)
     open_card(p, 0)
@@ -71,6 +72,8 @@ def test_unavailable_and_running_controls_keep_readable_states(ui):
     add(p)
     ready(p)
     open_card(p, 0)
+    # Opening the card starts its check again, and the answer enables the button: let it arrive first.
+    ready(p)
     # Real preview invalidation disables the individual publishing control.
     p.evaluate("cbInvalidatePreview(document.querySelector('.cb-in-drawer'))")
     b = p.locator('.cb-in-drawer .cb-publish-btn')
@@ -183,6 +186,7 @@ def test_checkbox_scope_updates_without_replacing_focused_footer_select(ui):
     p, _ = ui
     add(p, 0, count=2)
     ready(p)
+    open_add(p)
     select = p.locator('.cbd-pick-country')
     select.focus()
     p.evaluate('window.publishFocusedSelect = document.activeElement')

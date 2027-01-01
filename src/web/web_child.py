@@ -15,7 +15,8 @@ ACL-3183 (PR2) — после секрета и почты:
 * `WEB_REFUSED` — действия над общим ПК или общей установкой (обновление, вход Google с браузером на
   ПК): 409 для всех, админа тоже; обновлять веб-установку — на сервере;
 * `ADMIN_ONLY` — настройки машины и команды (пути, лимиты, токены библиотеки и Multilogin, назначения
-  аккаунтов): 403, если роль из `x-acl-web-role` не `admin`. Роли верим только после секрета: заголовок
+  аккаунтов): 403, если роль из `x-acl-web-role` не `admin` (вход в Multilogin —
+  `RENEWAL`, ACL-3600). Роли верим только после секрета: заголовок
   ставит шлюз по ответу хаба, входящие `x-acl-*` шлюз снимает.
 """
 from __future__ import annotations
@@ -29,6 +30,8 @@ from typing import Any
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+from config.paths import refresh_shared_multilogin
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +60,6 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     "/api/team-library/connect": POST,
     "/api/team-library/disconnect": POST,
     "/multilogin-save-token": POST,
-    "/multilogin-signin": POST,
     "/multilogin-logout": POST,
     "/multilogin-slots-repair": POST,
     "/api/user-assign/preview": POST,
@@ -67,29 +69,41 @@ ADMIN_ONLY: dict[str, frozenset[str]] = {
     # ACL-3173: returning any buyer's hold. (Listing them, GET /api/buyer-holds/all, checks the role
     # itself: this table closes changes only, reading stays open by its rule.)
     "/api/buyer-holds/return-any": POST,
+    # Shared connection values of the whole team.
+    "/api/connections/publish": POST,
 }
-LQA_REQUESTS = "/api/limited-qa/requests"
-
-# These legacy Web operations still rely on global/local authority or delayed work without
-# a durable named assignment. Keep Desktop callers and the reviewed Web pilot action paths.
-UNSCOPED_WEB_PREFIXES = (
-    "/api/user-assign/", "/api/lead-assign/", LQA_REQUESTS, "/api/buyer-holds/",
-    "/campaign-commands/", "/account-refresh/", "/warm/", "/targeting-resolver/",
-    "/api/buyer-groups/", "/account-spend/status-shot/", "/rpa-", "/rules/",
-)
-UNSCOPED_WEB_EXACT = frozenset({
-    "/api/buyer-holds",
-    "/account-spend/turn-off", "/account-spend/turn-off-history", "/account-spend/countries",
-    "/api/my-buyers/watch", "/api/my-buyers/role", "/api/my-buyers/state",
-    "/account-map/available", "/api/available-accounts/hidden", "/api/copy-to-accounts/targets",
-    "/publish-jobs/kept/release", "/publish-jobs/kept/close", "/publish-history", "/publish-jobs/slots",
-    "/api/connections/publish", "/multilogin-search", "/multilogin-start-direct",
-    "/api/page-forms", "/api/page-photos", "/api/form-photo-upload", "/publish-plan", "/publish-plan/cached",
-})
-UNSCOPED_WEB_MESSAGE = "This operation needs a current named Hub account assignment before it can run in Web mode."
+#: ACL-3600: every active person may renew an expired Multilogin sign-in into the same workspace; the handler
+#: decides what a non-admin may do. A role that is none of these is refused here.
+RENEWAL: dict[str, frozenset[str]] = {"/multilogin-signin": POST}
+EMPLOYEE_ROLES = frozenset({ADMIN_ROLE, "team_lead", "buyer"})
+# Not part of the Web version. RPA drives a visible browser on the server, a direct profile start names no account,
+# and Rules act on a schedule. Every other operation is open to every role: its handler checks the exact account
+# against the current Hub scope (operational_auth), and the Hub itself decides team and assignment changes.
+UNAVAILABLE_WEB_PREFIXES = ("/rpa-", "/rules/")
+UNAVAILABLE_WEB_EXACT = frozenset({"/multilogin-start-direct"})
+UNAVAILABLE_WEB_MESSAGE = "This is not available in the web version."
 
 WEB_REFUSED_MESSAGE = "Not available in web mode. The admin updates and signs in on the server itself."
 ADMIN_ONLY_MESSAGE = "Only an admin can change this on the shared server."
+
+
+#: ACL-3521: Google returns the person here with a one-time code in the address.
+SIGN_IN_RETURN = "/drive/callback?"
+
+
+class _HideSignInCode(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(str(a).split("?", 1)[0] if SIGN_IN_RETURN in str(a) else a for a in record.args)
+        return True
+
+
+def hide_sign_in_code() -> None:
+    """Request logs of the gateway and of the child keep the address without the code."""
+    for name in ("uvicorn.access", "httpx"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, _HideSignInCode) for f in logger.filters):
+            logger.addFilter(_HideSignInCode())
 
 
 def web_user() -> str:
@@ -145,30 +159,16 @@ def _matches(table: dict[str, frozenset[str]], path: str, method: str) -> bool:
     return methods is not None and ("*" in methods or method.upper() in methods)
 
 
-def _scoped_lqa_route(path: str, method: str) -> bool:
-    """Only ACL-3400 handlers that independently enforce the named assignment."""
-    if path == LQA_REQUESTS:
-        return method in ("GET", "POST")
-    if not path.startswith(LQA_REQUESTS + "/"):
-        return False
-    from src.web.limited_qa import _UUID_RE
-
-    parts = path[len(LQA_REQUESTS) + 1:].split("/")
-    if not _UUID_RE.fullmatch(parts[0].lower()):
-        return False
-    return (len(parts) == 1 and method == "GET") or (parts[1:] == ["retry"] and method == "POST")
-
-
 def web_refusal(path: str, method: str, role: str) -> tuple[int, str] | None:
     """ACL-3183: (код, текст) отказа ребёнка веб-режима или None. Роль пустая или чужая — не админ."""
     if _matches(WEB_REFUSED, path, method):
         return 409, WEB_REFUSED_MESSAGE
     if _matches(ADMIN_ONLY, path, method) and str(role or "").strip().lower() != ADMIN_ROLE:
         return 403, ADMIN_ONLY_MESSAGE
-    if _scoped_lqa_route(path, method.upper()):
-        return None
-    if path in UNSCOPED_WEB_EXACT or path.startswith(UNSCOPED_WEB_PREFIXES):
-        return 403, UNSCOPED_WEB_MESSAGE
+    if _matches(RENEWAL, path, method) and str(role or "").strip().lower() not in EMPLOYEE_ROLES:
+        return 403, ADMIN_ONLY_MESSAGE
+    if path in UNAVAILABLE_WEB_EXACT or path.startswith(UNAVAILABLE_WEB_PREFIXES):
+        return 403, UNAVAILABLE_WEB_MESSAGE
     return None
 
 
@@ -220,6 +220,8 @@ class WebChildGuard:
         if refusal is not None:
             await self._refuse(scope, receive, send, *refusal)
             return
+        # ACL-3591: an admin may have renewed the shared Multilogin connection in another process.
+        refresh_shared_multilogin()
         await self.app(scope, receive, send)
 
     @staticmethod
@@ -243,6 +245,7 @@ def install(app: Any) -> bool:
     secret = os.environ.pop(SECRET_ENV, "")
     if not secret and not web_user():
         return False
+    hide_sign_in_code()
     # The Web child and its browser helpers must never inherit the legacy owner credential.
     os.environ.pop("ACL_HUB_OWNER_KEY", None)
     if not secret:

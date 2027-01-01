@@ -434,8 +434,47 @@ class _Session:
     keep_grace_s: float | None = None
     #: ACL-2117: keep-open включён — окно остаётся «удобным» kept-окном без своего таймера.
     keep_convenience: bool = False
+    #: ACL-3559: keep this read's tab for the composition read that follows (`_park_tab`).
+    park_tab: bool = False
     #: Immutable actual producer identity; never inferred from a later map read.
     profile_id: str = ""
+
+
+#: ACL-3559: profile -> (cabinet, tab, graph) of a finished read, for the follow-up read of the same cabinet.
+_PARKED: dict[str, tuple[str, Any, Any]] = {}
+_PARKED_LOCK = threading.Lock()
+
+
+def _park_tab(profile_id: str, act: str, tab: Any, graph: Any) -> None:
+    _drop_parked(profile_id)
+    with _PARKED_LOCK:
+        _PARKED[profile_id] = (act, tab, graph)
+
+
+def _take_parked(profile_id: str, act: str) -> tuple[Any, Any] | None:
+    """The kept tab of this cabinet; a tab of another cabinet is closed."""
+    with _PARKED_LOCK:
+        kept = _PARKED.pop(profile_id, None)
+    if kept is None:
+        return None
+    if kept[0] != act:
+        _close_quietly(kept[1])
+        return None
+    return kept[1], kept[2]
+
+
+def _drop_parked(profile_id: str) -> None:
+    with _PARKED_LOCK:
+        kept = _PARKED.pop(profile_id, None)
+    if kept is not None:
+        _close_quietly(kept[1])
+
+
+def _close_quietly(tab: Any) -> None:
+    try:
+        tab.close()
+    except Exception:  # noqa: BLE001 — the browser may be gone already
+        log.debug("a kept tab was not closed", exc_info=True)
 
 
 # Точки подмены в тестах: настоящий браузер здесь не нужен.
@@ -708,7 +747,10 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
     ТОЛЬКО на правку существующих объектов (статус/бюджет/ставка)."""
     from src.web import operational_auth, web_child
     if web_child.is_web_child() and (commands or photo):
-        raise operational_auth.Denied(403, "This provider operation is unavailable in Web mode.")
+        # A write needs a complete account; the client below rechecks the same grant before every call.
+        grant = operational_auth.current_grant()
+        if grant is None or grant.prepare_only:
+            raise operational_auth.Denied(403, "This account is not ready for changes.")
     entry = _as._entry_for(account)
     operational_auth.verify_entry(entry, account)
     if entry is None:
@@ -797,53 +839,62 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
             ) from exc
 
         operational_auth.verify_entry(entry, account)
-        tab = _open_tab(opened.cdp_url)
-        graph = (_make_graph(tab, photo=True) if photo
-                 else _make_graph(tab, commands_act=act) if commands else _make_graph(tab))
-        graph.install()
-        # ACL-2316: a Check plan (nothing is written) waits for a silent tab on ANY machine, then takes ONE
-        # replacement tab; a second freeze stops as before. Other readers keep today's behaviour.
-        from src.fb_api import warm as _warm
+        state = None
+        kept = None if (commands or photo) else _take_parked(profile_id, act)
+        if kept is not None:                       # ACL-3559: the tab of the refresh, if it is still healthy
+            tab, graph = kept
+            state = graph.state()
+            if not state.get("has_token") or page_state_stop(state) is not None:
+                _close_quietly(tab)
+                tab, state = None, None
+        if state is None:
+            tab = _open_tab(opened.cdp_url)
+            graph = (_make_graph(tab, photo=True) if photo
+                     else _make_graph(tab, commands_act=act) if commands else _make_graph(tab))
+            graph.install()
+            # ACL-2316: a Check plan (nothing is written) waits for a silent tab on ANY machine, then takes ONE
+            # replacement tab; a second freeze stops as before. Other readers keep today's behaviour.
+            from src.fb_api import warm as _warm
 
-        patient = _warm.read_patience_active()
-        shim = _LegacyLease(profile_id=profile_id, account=account, tab=tab)
-        if patient:
-            graph.patience = _warm_registry().patience_for(shim)
-        try:
-            try:
-                operational_auth.verify_entry(entry, account)
-                operational_auth.verify_provider_account(act)
-                graph.navigate(act, timeout=60.0)
-                state = graph.wait_ready(timeout=READY_TIMEOUT_S) if not patient else                     graph._patiently(lambda: graph.wait_ready(timeout=READY_TIMEOUT_S))
-            except PageUnresponsive as first:
-                if not patient:
-                    raise
-                _warm_registry().annotate_stop(first, shim)
-                log.info("%s: the tab stayed silent after the wait; one replacement tab (ACL-2316)", account)
-                try:
-                    tab.close()
-                except Exception:
-                    log.exception("Could not close the silent tab of %s", account)
-                operational_auth.verify_entry(entry, account)
-                tab = _open_tab(opened.cdp_url)
-                shim.tab = tab
-                graph = _make_graph(tab)
-                graph.install()
-                operational_auth.verify_entry(entry, account)
-                operational_auth.verify_provider_account(act)
-                graph.navigate(act, timeout=60.0)
-                state = graph.wait_ready(timeout=READY_TIMEOUT_S)
-        except GraphStop as exc:
-            # Вкладка не ответила, браузер назвал причину (ACL-1761 F1): охлаждение и стоп.
+            patient = _warm.read_patience_active()
+            shim = _LegacyLease(profile_id=profile_id, account=account, tab=tab)
             if patient:
+                graph.patience = _warm_registry().patience_for(shim)
+            try:
                 try:
-                    prior = getattr(exc, "tab_load", None)
-                    if not prior:
-                        _warm_registry().annotate_stop(exc, shim)
-                except Exception:
-                    pass
-            _start_cooldown(key, exc, account)
-            raise
+                    operational_auth.verify_entry(entry, account)
+                    operational_auth.verify_provider_account(act)
+                    graph.navigate(act, timeout=60.0)
+                    state = graph.wait_ready(timeout=READY_TIMEOUT_S) if not patient else                     graph._patiently(lambda: graph.wait_ready(timeout=READY_TIMEOUT_S))
+                except PageUnresponsive as first:
+                    if not patient:
+                        raise
+                    _warm_registry().annotate_stop(first, shim)
+                    log.info("%s: the tab stayed silent after the wait; one replacement tab (ACL-2316)", account)
+                    try:
+                        tab.close()
+                    except Exception:
+                        log.exception("Could not close the silent tab of %s", account)
+                    operational_auth.verify_entry(entry, account)
+                    tab = _open_tab(opened.cdp_url)
+                    shim.tab = tab
+                    graph = _make_graph(tab)
+                    graph.install()
+                    operational_auth.verify_entry(entry, account)
+                    operational_auth.verify_provider_account(act)
+                    graph.navigate(act, timeout=60.0)
+                    state = graph.wait_ready(timeout=READY_TIMEOUT_S)
+            except GraphStop as exc:
+                # Вкладка не ответила, браузер назвал причину (ACL-1761 F1): охлаждение и стоп.
+                if patient:
+                    try:
+                        prior = getattr(exc, "tab_load", None)
+                        if not prior:
+                            _warm_registry().annotate_stop(exc, shim)
+                    except Exception:
+                        pass
+                _start_cooldown(key, exc, account)
+                raise
         _launch_note_session(getattr(opened, "profile_id", ""), state, account)
         # ACL-3106: a checkpoint/login page stops, named by the page it was seen on (sanitized).
         page_stop = page_state_stop(state)
@@ -892,6 +943,8 @@ def _open_session(account: str, *, commands: bool = False, photo: bool = False, 
 
                 if keeps_tab_open(problem) and callable(getattr(tab, "leave_open", None)):
                     tab.leave_open()      # ACL-2549: the buyer solves the checkpoint / login in this tab
+                elif sess is not None and sess.park_tab and problem is None and not (commands or photo):
+                    _park_tab(profile_id, act, tab, graph)
                 else:
                     tab.close()
             except Exception:

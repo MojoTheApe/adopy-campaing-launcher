@@ -204,7 +204,7 @@ def test_html_in_a_note_is_escaped_in_the_template():
 
 def test_the_map_view_carries_the_notes():
     src = (ROOT / "src" / "web" / "app.py").read_text(encoding="utf-8")
-    assert '"notes": _account_notes.load()' in src
+    assert '"notes": _own_notes(allowed)' in src
 
 
 # ---- браузер --------------------------------------------------------------

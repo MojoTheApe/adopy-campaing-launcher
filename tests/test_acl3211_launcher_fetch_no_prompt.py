@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.acl3222_hanging_git import make_exe, shim
 from tests.acl3211_launcher_harness import (
     FAKE_GIT_PY, HELPER, HELPER_CALL, ROOT, SSH_CASES, STARTED, assert_no_prompt_env, assert_no_prompt_fetch, base_env, fetches,
     launcher_text, private_github, prompting_env,  # noqa: F401 — private_github: фикстура
@@ -47,12 +48,16 @@ def fake_git(tmp_path):
     git.write_text(f'#!/bin/sh\nexec "{python}" "{(bin_dir / "fakegit.py").as_posix()}" "$@"\n',
                    encoding="utf-8", newline="\n")
     git.chmod(0o755)
+    shim(bin_dir / "python3")  # the fetch limiter (ACL-3222) when there is no .venv
+    if os.name == "nt":  # linux-ok: extra git.exe, the limiter cannot run the sh wrapper on Windows
+        make_exe(bin_dir, "git", "fakegit")
     return bin_dir, tmp_path / "git.log"
 
 
 def _env(fake_git, tmp_path, **extra):
     bin_dir, log = fake_git
     env = base_env(tmp_path)
+    env["PYTHONPATH"] = str(bin_dir)
     env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
     env["FAKE_GIT_LOG"] = str(log)
     env.update(extra)
@@ -127,9 +132,15 @@ def test_the_launcher_shell_keeps_its_own_environment(fake_git, tmp_path):
     assert "AFTER [ask-the-user.exe] [] []" in result.stdout
 
 
+def _with_python3(env, tmp_path):
+    """The fetch limiter's python3, without putting the fake git on PATH."""
+    shim(tmp_path / "python3-bin" / "python3")
+    return {**env, "PATH": str(tmp_path / "python3-bin") + os.pathsep + env["PATH"]}
+
+
 def test_a_real_fetch_that_needs_a_login_starts_the_dashboard_without_asking(private_github, tmp_path):
     script, _ = _launcher(tmp_path)
-    result = _run(script, private_github["repo"], private_github["env"])
+    result = _run(script, private_github["repo"], _with_python3(private_github["env"], tmp_path))
 
     assert private_github["server"].hits >= 1, "fetch не дошёл до сервера — тест ничего не проверил"
     assert not private_github["marker"].exists(), "git спросил учётку через askpass"
@@ -206,7 +217,7 @@ def test_the_installer_keeps_its_own_environment(fake_git, tmp_path):
 
 def test_a_real_installer_fetch_that_needs_a_login_fails_plainly_without_asking(private_github, tmp_path):
     script = _installer(tmp_path, private_github["repo"])
-    result = _run(script, private_github["repo"], private_github["env"])
+    result = _run(script, private_github["repo"], _with_python3(private_github["env"], tmp_path))
 
     assert private_github["server"].hits >= 1, "fetch не дошёл до сервера — тест ничего не проверил"
     assert not private_github["marker"].exists(), "git спросил учётку через askpass"

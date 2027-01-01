@@ -47,7 +47,7 @@ function inventoryIndex(rows) {
   return (row) => [...new Set(keys(row).flatMap((key) => lookup.get(key) ?? []))].filter((other) => other !== row);
 }
 
-function parse(body, apply) {
+export function parseInventoryPlan(body, apply) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const fields = ["plan_id", "source_at", "rows", ...(apply ? ["preview", "selected"] : [])];
   if (Object.keys(body).some((key) => !fields.includes(key))) return null;
@@ -178,7 +178,7 @@ export async function handleInventory(request, env, apply) {
   if (actor.role !== "admin") return reply({ error: "forbidden" }, 403);
   let body;
   try { body = await request.json(); } catch (_) { return reply({ error: "bad json" }, 400); }
-  const plan = parse(body, apply);
+  const plan = parseInventoryPlan(body, apply);
   if (!plan) return reply({ error: "invalid inventory plan" }, 400);
   const source = { plan_id: plan.plan_id, source_at: plan.source_at, rows: plan.rows };
   const digest = await sha256hex(JSON.stringify(plan));

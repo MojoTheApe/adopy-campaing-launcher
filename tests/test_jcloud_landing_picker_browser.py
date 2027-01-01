@@ -24,6 +24,14 @@ ROW = ROW.replace("{{ acc_label | e }}", "Demo")
 PREVIEW_CSS = re.search(r"\.cb-landing-preview \{[^}]*\}", TEMPLATE).group(0)
 
 
+# ACL-3537: ожидание внутри кнопки Search — настоящие правила из шаблона.
+WAIT_CSS = " ".join(re.search(pattern, TEMPLATE).group(0) for pattern in (
+    r"\.cbd-pf-spin \{[^}]*\}", r"@keyframes cbd-pf-spin \{[^\n]*\}",
+    r"@media \(prefers-reduced-motion: reduce\) \{ \.cbd-pf-spin[^\n]*\}",
+    r"\[data-landings-go\]\[aria-busy=\"true\"\] \{[^}]*\}", r"\.cb-landing-sr \{[^}]*\}"))
+PENDING = {"ok": True, "state": "pending", "searched_as": "path"}
+
+
 def _card(lid, title):
     return {"id": lid, "title": title, "count": 2, "url": f"https://lp.example.com/{title}", "domain": "lp.example.com",
             "path": f"/{title}", "template": "react_x", "language": "en", "status": None, "page_type": "funnel"}
@@ -41,6 +49,8 @@ def browser():
 def page(browser, monkeypatch, tmp_path):
     monkeypatch.setattr(store, "_path", lambda: tmp_path / "account_landings.json")
     searches = []
+    replies = []          # очередь ответов поиска: dict, "abort" или "hold"; пусто — обычный готовый ответ
+    held = []
     pages = {"1": [_card(1, "aaa"), _card(2, "bbb"), _card(3, "ccc"), _card(4, "ddd")]}
 
     def route(r):
@@ -52,10 +62,19 @@ def page(browser, monkeypatch, tmp_path):
             assert f["account_label"] == "Demo"
             body = {"ok": True, "stocks": [{"id": 418, "name": "A.I."}]}
         elif url.endswith("/api/jcloud/landings/search"):
-            assert f["account_label"] == "Demo"
+            assert f["account_label"] in ("Demo", "Other")
             searches.append(f)
             body = {"ok": True, "state": "ready", "searched_as": "path", "page": 1, "items": pages["1"],
                     "total": 4, "matching_landings": 9, "has_more": False, "snapshot_id": "s", "complete": True, "unclassified_count": 0}
+            if replies:
+                reply = replies.pop(0)
+                if reply == "abort":
+                    r.abort()
+                    return
+                if reply == "hold":
+                    held.append((r, body))
+                    return
+                body = {**body, **reply}
         elif url.endswith("/api/account-landings"):
             op = f.get("op", "get")
             if op == "add":
@@ -81,6 +100,8 @@ def page(browser, monkeypatch, tmp_path):
     pg.add_script_tag(content=JS)
     pg.wait_for_selector("[data-landings-open]")
     pg.searches = searches
+    pg.replies = replies
+    pg.held = held
     yield pg
     assert not errors, errors
     ctx.close()
@@ -301,3 +322,216 @@ def test_landing_picked_under_an_asset_filter_keeps_the_asset(page):
     page.locator("[data-landing-id]", has_text="aaa").locator("[data-landing-select]").click()
     page.wait_for_function("document.querySelector('[data-landings-search]').hidden")
     assert store.get_landings("Demo")[0]["asset"] == "A.I."
+
+
+GO = "[data-landings-go]"
+# Считаем живые интервалы: после ответа, Close и ошибки часы кнопки не должны тикать.
+COUNT_TIMERS = """() => {
+    window.liveTimers = new Set();
+    const start = window.setInterval.bind(window), stop = window.clearInterval.bind(window);
+    window.setInterval = (fn, ms) => { const id = start(fn, ms); liveTimers.add(id); return id; };
+    window.clearInterval = id => { liveTimers.delete(id); stop(id); };
+}"""
+
+
+def _search(page, text="aaa"):
+    page.add_style_tag(content=WAIT_CSS)
+    page.evaluate(COUNT_TIMERS)
+    page.click("[data-landings-open]")
+    page.fill("[data-landings-query]", text)
+    page.click(GO)
+
+
+def _wait_label(page, text):
+    page.wait_for_function("t => document.querySelector('[data-landings-go]').textContent.startsWith(t)", arg=text)
+
+
+def _idle(page):
+    _wait_label(page, "Search")
+    page.wait_for_function("!document.querySelector('[data-landings-go]').hasAttribute('aria-busy')")
+    assert page.locator(GO).inner_text() == "Search"
+    assert page.evaluate("liveTimers.size") == 0
+
+
+def test_several_preparing_answers_keep_the_button_steady_and_the_time_grows(page):
+    page.add_style_tag(content=WAIT_CSS)
+    page.click("[data-landings-open]")
+    page.fill("[data-landings-query]", "aaa")
+    page.replies.extend([PENDING] * 4)
+    # Наблюдаем непрерывно: каждое изменение кнопки и списка, а не выборочные снимки.
+    page.evaluate("""() => {
+        const go = document.querySelector('[data-landings-go]');
+        const results = document.querySelector('[data-landings-results]');
+        const live = document.querySelector('.cb-landing-sr');
+        window.seen = [];
+        window.spoken = [];
+        let spinner = null;
+        new MutationObserver(() => {
+            if (go.getAttribute('aria-busy') === 'true') spinner = spinner || go.firstElementChild;
+            seen.push({text: go.textContent, busy: go.getAttribute('aria-busy') === 'true',
+                sameSpinner: !!spinner && go.firstElementChild === spinner,
+                rows: results.querySelectorAll('[data-landing-id]').length,
+                lines: results.hidden ? '' : results.textContent});
+        }).observe(document.querySelector('[data-landings-search]'),
+                   {subtree: true, childList: true, characterData: true, attributes: true});
+        if (live) new MutationObserver(() => spoken.push(live.textContent)).observe(live, {childList: true});
+    }""")
+    page.click(GO)
+    page.locator("[data-landing-id]").first.wait_for(timeout=15000)
+    seen = page.evaluate("seen")
+    # до ответа под полями нет ни строки, ни мигания: список пуст при каждом изменении
+    assert [s["lines"] for s in seen if not s["rows"] and s["lines"]] == []
+    waiting = [s for s in seen if not s["rows"] and s["text"] != "Search"]
+    assert waiting, seen
+    end = seen.index(waiting[-1])
+    # от первого состояния ожидания до ответа кнопка ни разу не вернулась в Search и спиннер не пересоздан
+    start = seen.index(waiting[0])
+    assert all(s["busy"] and s["sameSpinner"] for s in seen[start:end + 1]), seen
+    labels = [s["text"] for s in waiting]
+    first_preparing = next(i for i, t in enumerate(labels) if t.startswith("Preparing"))
+    times = []
+    for label in labels[first_preparing:]:
+        m = re.fullmatch(r"Preparing catalog (\d+):(\d\d)", label)
+        assert m, labels
+        times.append(int(m[1]) * 60 + int(m[2]))
+    assert times == sorted(times) and times[-1] >= 3
+    assert all(b - a <= 1 for a, b in zip(times, times[1:])), times
+    assert len(page.searches) == 5
+    assert page.evaluate("spoken") == ["Searching…", "Preparing catalog", ""]
+    assert page.locator(GO).inner_text() == "Search"
+
+
+def test_searching_label_shows_until_the_first_answer_and_a_second_press_is_ignored(page):
+    page.replies.append("hold")
+    _search(page)
+    _wait_label(page, "Searching…")
+    assert page.locator("[data-landings-results]").is_hidden()
+    page.click(GO)
+    page.press("[data-landings-query]", "Enter")
+    page.wait_for_timeout(200)
+    assert len(page.searches) == 1
+    route, body = page.held[0]
+    route.fulfill(content_type="application/json", body=json.dumps(body))
+    page.locator("[data-landing-id]").first.wait_for()
+    _idle(page)
+    page.click(GO)   # после ответа кнопка снова ищет
+    page.wait_for_timeout(200)
+    assert len(page.searches) == 2
+
+
+@pytest.mark.parametrize("reply,expected", [
+    ({"items": []}, "Nothing found."),
+    ({"ok": False, "message": "JCloudFront is down."}, "JCloudFront is down."),
+    ("abort", "Search failed. Try again."),
+])
+def test_no_results_and_errors_return_the_button_to_search(page, reply, expected):
+    page.replies.extend([PENDING, reply])
+    _search(page)
+    _wait_label(page, "Preparing catalog 0:0")
+    page.get_by_text(expected).wait_for()
+    _idle(page)
+    assert page.locator("[data-landings-results]").inner_text() == expected
+
+
+def test_new_text_during_the_wait_starts_a_new_time_and_drops_the_old_answer(page):
+    page.replies.extend([PENDING, "hold"])
+    _search(page, "old")
+    _wait_label(page, "Preparing catalog 0:01")
+    page.replies.extend([PENDING] * 2 + [{"items": [_card(9, "fresh")]}])
+    page.fill("[data-landings-query]", "new")
+    page.click(GO)
+    assert not page.locator(GO).inner_text().endswith("0:01")
+    _wait_label(page, "Preparing catalog 0:00")
+    route, body = page.held[0]     # старый ответ приходит после нового поиска
+    route.fulfill(content_type="application/json", body=json.dumps(body))
+    page.locator("[data-landing-id]").first.wait_for()
+    _idle(page)
+    assert page.locator(".cb-landing-title").all_inner_texts() == ["fresh"]
+    assert [s["query"] for s in page.searches] == ["old", "old", "new", "new", "new"]
+
+
+def test_close_stops_the_wait_and_the_requests(page):
+    page.replies.extend([PENDING] * 10)
+    _search(page)
+    _wait_label(page, "Preparing catalog")
+    page.click("[data-landings-close]")
+    asked = len(page.searches)
+    page.wait_for_timeout(1400)
+    assert len(page.searches) == asked
+    assert page.evaluate("liveTimers.size") == 0
+    page.click("[data-landings-open]")
+    assert page.locator(GO).inner_text() == "Search"
+    assert page.locator(GO).get_attribute("aria-busy") is None
+
+
+def test_removing_the_asset_without_text_stops_the_wait(page):
+    page.replies.extend([PENDING] * 10)
+    page.add_style_tag(content=WAIT_CSS)
+    page.evaluate(COUNT_TIMERS)
+    page.click("[data-landings-open]")
+    page.fill("[data-landings-asset]", "a.")
+    page.locator("[data-asset-id='418']").click()
+    _wait_label(page, "Preparing catalog")
+    page.locator("[data-landings-asset-clear]").click()
+    _idle(page)
+
+
+def test_load_more_waits_in_the_button_and_keeps_the_rows(page):
+    page.replies.append({"has_more": True, "complete": False, "unclassified_count": 2})
+    _search(page)
+    page.locator("[data-landing-id]").first.wait_for()
+    page.replies.extend([PENDING] * 2 + [{"items": [_card(5, "eee")]}])
+    page.evaluate("""() => {
+        const results = document.querySelector('[data-landings-results]');
+        window.rowCounts = [];
+        window.removed = [];
+        new MutationObserver(records => {
+            rowCounts.push(results.querySelectorAll('[data-landing-id]').length);
+            records.forEach(r => r.removedNodes.forEach(n => removed.push(n.textContent)));
+        }).observe(results, {childList: true});
+    }""")
+    page.get_by_role("button", name="Load more").click()
+    _wait_label(page, "Preparing catalog 0:0")
+    assert page.locator("[data-landing-id]").count() == 4
+    assert page.get_by_text("2 landings could not be checked.").is_visible()
+    page.locator(".cb-landing-title", has_text="eee").wait_for()
+    _idle(page)
+    assert min(page.evaluate("rowCounts")) >= 4
+    assert page.evaluate("removed") == ["Load more", "2 landings could not be checked."]
+
+
+def test_two_account_blocks_wait_on_their_own_and_a_redrawn_block_starts_clean(page):
+    page.add_style_tag(content=WAIT_CSS)
+    page.evaluate("row => document.body.insertAdjacentHTML('beforeend', row)",
+                  ROW.replace('data-landings-account="Demo"', 'data-landings-account="Other"'))
+    page.evaluate("document.dispatchEvent(new Event('acl:builder-hydrated'))")
+    page.evaluate(COUNT_TIMERS)
+    first, second = page.locator(".cb-landings").nth(0), page.locator(".cb-landings").nth(1)
+    page.replies.extend(["hold", "hold"])
+    for block in (first, second):
+        block.locator("[data-landings-open]").click()
+        block.locator("[data-landings-query]").fill("aaa")
+        block.locator(GO).click()
+    first.locator("[data-landings-close]").click()
+    assert second.locator(GO).inner_text() == "Searching…"
+    # блок перерисован во время ожидания: новый начинает с обычной кнопки, старые часы останавливаются
+    page.replies.extend([PENDING] * 3)
+    route, _ = page.held[1]
+    route.fulfill(content_type="application/json", body=json.dumps(PENDING))
+    page.wait_for_function("liveTimers.size === 1")
+    page.evaluate("""row => { const old = document.querySelectorAll('.cb-landings')[1];
+        old.insertAdjacentHTML('afterend', row); old.remove();
+        document.dispatchEvent(new Event('acl:builder-hydrated')); }""",
+                  ROW.replace('data-landings-account="Demo"', 'data-landings-account="Other"'))
+    page.wait_for_function("liveTimers.size === 0")
+    second.locator("[data-landings-open]").click()
+    assert second.locator(GO).inner_text() == "Search"
+
+
+def test_reduced_motion_stops_the_spinner(page):
+    page.emulate_media(reduced_motion="reduce")
+    page.replies.append("hold")
+    _search(page)
+    assert page.eval_on_selector(GO + " .cbd-pf-spin", "e => getComputedStyle(e).animationName") == "none"
+    page.emulate_media(reduced_motion="no-preference")
+    assert page.eval_on_selector(GO + " .cbd-pf-spin", "e => getComputedStyle(e).animationName") == "cbd-pf-spin"

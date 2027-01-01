@@ -29,8 +29,10 @@ def scheduled_tasks(payload):
     script = r"""
 $ErrorActionPreference = 'Stop'
 $p = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$processStart = [Diagnostics.Process]::GetCurrentProcess().StartTime
 function Phase($name) {
-    [Console]::Error.WriteLine('ACL2063_TASK_PHASE:' + $name)
+    $elapsed = ([DateTime]::Now - $processStart).TotalSeconds.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
+    [Console]::Error.WriteLine('ACL2063_TASK_PHASE:' + $name + ' ' + $elapsed)
     [Console]::Error.Flush()
 }
 trap {

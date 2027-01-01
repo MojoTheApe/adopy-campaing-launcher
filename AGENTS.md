@@ -2,6 +2,13 @@
 
 Owner overview: [requesting work and reading the Tracker](docs/repository/OWNER_GUIDE.md).
 
+**ACL native-workflow cutover only:** after the operator verifies the actual
+`TRACKER_NATIVE_WORKFLOW` selection and paired cutover record, follow
+[ACL simple parallel GitHub workflow](docs/repository/NATIVE_WORKFLOW_ACL.md)
+instead of legacy work/timing/queue/review/batch/merged/delivery writes below.
+Before that explicit activation the current workflow remains unchanged. If an
+expected selection disappears or differs, stop rather than restart an old writer.
+
 **Use the selected shared workflow on `main`; permanent `stage` is retained.**
 The temporary [direct-main and post-main delivery selection](docs/repository/POST_MAIN_DELIVERY.md)
 is active through its recorded idle cutover. Its initial source used the old
@@ -42,6 +49,11 @@ evidence; current work follows the active policies below.
 - [Current system](docs/system/PROJECT.md) and [engineering context](docs/system/AGENT_CONTEXT.md).
 - [Installation/release/recovery](docs/runtime/DELIVERY.md) and [isolated staging](docs/runtime/STAGING.md).
 - Machine-readable settings: `delivery.json`, `tracker/config.json`, `.workflow/adoption.json`.
+
+**Before assigning or acquiring a final source review**, follow the
+[next batch rule](docs/repository/SOURCE_REVIEWS.md#final-review-for-the-next-batch).
+Keep implementation parallel. Reserve final reviews for the next named batch
+of up to five tasks across the project. An empty review slot alone is insufficient.
 
 Confirm your own actual running, waiting and stopped state through the shared
 [executor activity commands](docs/repository/EXECUTOR_ACTIVITY.md), using the

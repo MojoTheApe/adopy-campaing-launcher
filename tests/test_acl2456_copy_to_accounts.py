@@ -279,7 +279,7 @@ def test_the_copy_takes_the_typed_budget_and_none_of_the_source_account_fields(p
     assert got["leaked"] == [], got["leaked"]
     assert got["file"], "the ads are copied"
     toast = page.locator(".cbm-toast").inner_text()
-    assert "Copied" in toast and "Preview and Check plan" in toast
+    assert "Copied" in toast and "Check and publish the copies there." in toast
 
 
 def test_same_currency_keeps_the_amount_and_one_undo_removes_every_copy(page):
@@ -337,3 +337,25 @@ def test_undo_is_all_or_nothing_when_one_target_is_busy(page):
     page.evaluate("window.cbAccountBusy = window.__realBusy; 0")
     assert page.evaluate("cbMove.undoLatest()") is True
     assert sorted(page.evaluate(counts)) == [0, 0, 1]
+
+
+@pytest.mark.parametrize("target, kept", [("Eur", False), ("UsdTwo", True)])
+def test_target_cpa_follows_the_budget_rule(page, target, kept):
+    """ACL-3316: an amount in another currency is never carried over; the empty field is shown as open."""
+    for script in ("builder_bid_strategy.js", "best_builds.js"):
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "src/web/static" / script))
+    _seed(page)
+    page.evaluate("""() => { const s = document.querySelector('.cb-slot'), c = s.querySelector('[name$="_bid_strategy"]');
+        c.value = 'COST_CAP'; cbBidStrategy.sync(s); s.querySelector('[name$="_target_cpa"]').value = '12'; }""")
+    _open_dialog(page)
+    row = page.locator(".cbcp-row", has_text=target)
+    row.locator("input[type=checkbox]").check()
+    assert ("Target CPA" in row.inner_text()) is not kept
+    if not kept:
+        row.locator("input.cb-input").fill("45")
+    page.locator(".cbcp-btns button", has_text="Copy").click()
+    got = page.evaluate("""(name) => { const s = Array.from(document.querySelectorAll('form.open-account-form')).find(x =>
+        x.querySelector('[name="account_label"]').value === name).querySelector('.cb-slot');
+        const f = s.querySelector('[name$="_target_cpa"]');
+        return [s.querySelector('[name$="_bid_strategy"]').value, f.value, f.classList.contains('cb-field-error')]; }""", target)
+    assert got == ["COST_CAP", "12" if kept else "", not kept]

@@ -1,14 +1,13 @@
 # Adopy Campaign Launcher — current system
 
-### ACL-3441 — Shared Web Builder
+### Web Builder accounts (ACL-3498)
 
-Set `WEB_BUILDER_ALL_ACCOUNTS=1` on both isolated Web and Hub to opt in.
-Use the matching HTTPS `WEB_ONBOARDING_HUB` and paired server-side
-`WEB_ONBOARDING_PROOF_KEY` from ACL-3438. Disable the flag on both sides to roll back.
-Named active buyers, team leads and admins can select ready assignments in Builder.
-The picker returns names and revision references. The server rechecks identity,
-assignment and local binding on use. Reporting and transfers retain ordinary role checks.
+The Builder offers the ready accounts of the person's own operational scope: a Buyer's own, a Team
+Lead's team, all for an Admin. The former cross-team list (ACL-3441, `WEB_BUILDER_ALL_ACCOUNTS`) is no
+longer read by the dashboard.
 Generate preserves the full assigned name locally and normalizes the provider payload.
+ACL-3433: Web Generate requires the current assignment, BI mapping and approved Limited QA requester.
+Keitaro manager selection, domain lookup and tracking links separately require an explicit route for the bound CM ID.
 
 ACL is a Windows desktop-installed application with a local web dashboard for
 campaign managers. It reads performance data, prepares campaigns and drives
@@ -664,11 +663,28 @@ or an unknown size, gives no role, so the file behaves exactly as before (name-o
   robot's pair can be decided by size even when the builder label was still name-only. The API
   publish path still re-checks every pair with `creator.pair_problems`.
 
-### Read-only buyer feed
+### Web Home account map
+
+The account map shows current Hub assignments by country, including assignments
+without a country. Buyers see their own rows. Leads can expand their teams and
+buyers. Administrators also see admin accounts and people without a team.
+Search and current status filters narrow the same rows in Expanded and Compact.
+Country, team and buyer summaries include only matching accounts. Spending
+stays grouped by currency. Daily snapshots cover the selected dates for ranges
+of up to 31 days. Missing metrics or an empty workbook do not block Open.
+
+Open, Prepare Builder and device transfers require the current assignment.
+[Status details](OPERATIONAL_STATUS.md) distinguish the last successful Hub
+check from an account observation. Manage campaigns opens the existing country
+workspace when one is available. Since ACL-3498 Web Home shows the ordinary Desktop
+blocks to every role; the Hub list of team accounts follows them for Team Leads and Admins.
+
+### Read-only buyer feed endpoint
 
 The dashboard header shows the work account verified by the web gateway and ACL Hub.
 On an installed dashboard, the current Google account must match the stored Hub user
-key. The feed uses the authenticated user's Hub role and a fresh watch list for team
+key. Since ACL-3526 no page shows the feed: `GET /api/buyer-feed` stays, and the header
+reads the signed-in person from it (`identity_only=true`). The feed uses the authenticated user's Hub role and a fresh watch list for team
 leads. Its buyer and date filters are independent of the Workspace buyer control.
 
 For BI reporting, place `buyer_feed_bi_map.json` beside the web gateway's shared
@@ -685,7 +701,16 @@ connection to query these totals.
 
 ### Web account onboarding
 
+The shared Builder picker offers **+ Add account** for all three roles. Existing
+assignments are reused without transfer. With Builder onboarding enabled, a
+fresh dynamic grant supplies the approved owner, country and Meta ID. Preview
+shows the owner. Confirmation verifies the binding again, registers it in Hub
+and uses the fresh Builder reference. Reporting and user roles stay unchanged.
+
+
 Accounts in Web mode uses a [scoped Hub inventory](../../deploy/acl-web/approved-onboarding.md).
+Since ACL-3498 a person also adds a free account by name on Home, without an approved row; see
+[Adding an account](../../deploy/acl-web/operational-scope.md#adding-an-account).
 A buyer searches approved rows for their own identity. A lead or admin can
 select an authorized buyer. Search previews the binding. Confirmation rechecks
 scope and records the assignment before fresh readback. A missing grant must
@@ -694,6 +719,127 @@ For an approved dynamic row, an admin can resolve the exact Multilogin key
 for a buyer. ACM Web searches all connected slots, verifies the folder and
 repeats the lookup at confirmation. Hub checks the signed result.
 Desktop keeps its existing connection panel.
+
+### Home: Company traffic
+
+The List view shows the accounts of the selected buyers under their countries,
+one line per account and buyer: own accounts first, then the others, each part by
+spend, accounts without spend last, then by name. Own accounts and their states
+come from the account map of the page (the JSON island `#ct-own-accounts`, also
+in every `/account-map` fragment, so a redraw of the map updates the feed);
+their traffic is matched as My campaigns matches it. Own traffic of an account
+the map does not have is listed too. Other buyers' accounts without spend come
+from `accounts_without_spend`. When one of the two could not be loaded, a line
+says so.
+
+"Me" is the signed-in person only. On Web the island leaves out the accounts of
+others that a lead or an admin has on the map; on Desktop, with another Workspace
+buyer chosen, it has the person's own accounts, not the chosen buyer's. Traffic
+whose name fits several own accounts of one number is one more line "could be …
+or …" and is not counted as an account.
+
+An account line shows the buyer, the state and the numbers. The state of an own
+account is Dead, Issue or New as the map says; an active one is Active with spend
+in the period and No spend without; Unknown stays Unknown. Another buyer's
+account is Active or No spend (Unknown while statistics are not loaded). A state
+is one per account, whatever countries it stands in. A country line has one dot
+per own account, "N my / M" (M: the accounts listed there), its sums and its
+raise, stop and check counts. My accounts (All, Active, Issue, Dead, No spend;
+New and Unknown when there are any) shows only those own accounts, countries
+opened. It and an advice button clear each other. Market, team, buyer filters and
+buyer cards apply to every account.
+
+The Compact view has one line per country and a chip per account; a chip opens
+the List at that account. Totals are the last line of the List and add up what is
+shown.
+
+Accounts start closed. A click on an account with traffic, or on an own account
+(it can have saved campaigns), opens it with the tabs Campaigns, Ad sets and Ads,
+each with its count, read from `GET /api/company-traffic/account` for the period
+of the feed (ACL-3629). Another buyer's account without any traffic does not open.
+The read starts only for an account the person opened and that is drawn, at most
+three at once, one per account, buyer, country and period (one per statistics
+name when the account's traffic stands under several; the answers are added up).
+Answers are kept in the page until the feed's data is read again; an answer that
+arrives for older data is dropped. While it loads, or after a failure (with
+Retry), the account keeps the campaign rows of the feed.
+
+Raise budget, Stop, Duplicate, "Check CPL" and Budget / day stand on the ad set
+of the answer with the same name, and also on a campaign that has only that one
+ad set; a campaign of several ad sets links to the Ad sets tab. A feed row whose
+ad set the answer does not have is listed under that tab with its buttons.
+An item whose numbers are not certain says why. Campaigns of one name are told
+apart by their ad sets.
+
+"Expand all" and "Collapse all" above the list open and close countries and
+accounts. Accounts opened this way, or by choosing Raise, Stop or Check, show
+the feed's campaign rows and read nothing; "Show details", or closing and
+opening the account, reads its tabs.
+
+Choosing Raise, Stop or Check shows only the matching
+accounts, opened; choosing it again shows all campaigns. A country shows 25
+accounts and an account 25 campaigns before "Show N more"; totals count
+everything. The browser builds the groups from the data it already has. A long
+table shows its first screen at once and builds the rest in idle portions right
+after, or at once before printing. Under a chosen result an account can be closed
+and opened again; choosing a result opens them all, and what was opened under All
+campaigns is kept.
+A campaign has one of three marks or none. Raise: CPA at or below the goal and
+at least 3 FTDs. Stop: no FTDs, or CPA more than 30% above the goal. Both need
+spend of at least two goals. Check: neither of them, and CPL above the
+country's `max_cpl` in `config/benchmarks.json`, with or without a CPA goal;
+the card says why, and in the List a press on "Check CPL" shows the same
+sentence under it. No mark without an ad set match, in another currency than
+USD, or for a campaign the saved list shows as stopped.
+Ticking the only team in Teams filters to its buyers; ticking all of several
+teams means no team filter.
+
+Own account actions and list tools (ACL-3630). A line of an own account has a
+note, "Open" or a green dot when its profile is open (the same local state as
+My campaigns), and "Open on my laptop" (Web, the buyer hold of "Open on my PC"),
+"Remove from <country>" and "Remove from ACM". Other buyers' lines and "could be"
+lines have none; an account the map does not have says "Not on your map". A note
+that was not saved stays in the line with the reason. "Remove from <country>"
+is offered when the map has the account in that country. Above the List stand
+search, Add account, Add country, Expand all and Collapse all. Search matches
+own accounts by account or statistics name and other accounts by name, opens
+their countries and reads no contents; when filters hide a match it says so and
+offers "Show all". A country with own accounts has a menu: Open profiles for
+today, Close profiles, Manage, Remove country, as far as each is available. With
+another Workspace buyer chosen, Manage is absent and Remove country, Add account
+and Add country are disabled, because the server would act on the chosen buyer.
+All of them call the same handlers and endpoints as My campaigns and Manage.
+Whether profiles are open is asked once per account, never on a redraw.
+
+Managing an own account in the feed (ACL-3631). Rows of an opened own account
+that have a saved Meta id get an on/off switch, a checkbox, a budget window and
+Raise budget / Stop; `src/web/static/feed_manage.js` sends the ordinary campaign
+commands by id and changes the shown value only for what Meta confirmed. A budget
+is changed where it is set (campaign, or its ad set). Stop pauses the ad set of a
+campaign with one ad set and says so. The suggestion compares CPA with the goal:
+more than 20% below it +20%, at or below it +10%, above it or without FTDs none.
+Bulk actions take only the ticked rows on the screen. Rules, sorting by rejected
+ads and the command history open in a window over the feed. Only items of the
+account of the line are managed: statistics with a short name can bring items of
+another own account, they are shown with that account's name and no controls. On
+the website the server checks the right to the account on every command; on the
+Desktop the account list of the computer decides.
+
+Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
+of any buyer opens a panel on the right; a campaign of several ad sets has it on
+its row too. What it says is read from the same
+`GET /api/company-traffic/duplicate` answer a card is made of: without a saved
+composition the ad sets, ads, budget and texts are "Not known", and of a campaign
+of several ad sets one is copied, which the panel says; the line "Campaign name
+not known" with several ad sets has no Duplicate. Own accounts are
+ticked in it, the campaign's country first; Issue and Dead ones cannot be. One
+Builder card opens per campaign and account; two ad sets of one saved campaign
+are one campaign. A card whose answer differs in anything from the one the panel
+showed is not opened: the new answer is shown and the person presses again. With
+another buyer chosen in Workspace no card opens and the panel says why. A retry
+opens only the cards that are still missing.
+`window.aclDuplicatePanel.open(rows, opener)` takes several feed rows:
+the Duplicate of the ticked rows uses it.
 
 ### Web Campaign Builder Generate
 
