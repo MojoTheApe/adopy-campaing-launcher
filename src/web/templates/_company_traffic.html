@@ -16,9 +16,9 @@
 </section>
 <style>
 /* Tile and result colours as on the approved prototype; --ct-*k is text on its own background and on the surface. */
-#ct-root, #aov { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
+#ct-root, #aov, .dp { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
   --ct-n: #e6eaef; --ct-nk: #4d5765; --ct-soft: #3d4654; }
-:root[data-theme="dark"] :is(#ct-root, #aov) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
+:root[data-theme="dark"] :is(#ct-root, #aov, .dp) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
   --ct-n: #2c333e; --ct-nk: #b9c2cf; --ct-soft: #d3d9e2; }
 #ct-root { margin-bottom: 8px; font-variant-numeric: tabular-nums lining-nums; }
 #ct-root [hidden] { display: none !important; }
@@ -79,6 +79,7 @@
 .ct-ownd { display: inline; } .ct-ownd .ct-dot { margin-right: 3px; }
 .ct-ownn { white-space: nowrap; }
 .ct-state { white-space: nowrap; color: var(--adopy-text-muted); font-size: 13px; font-weight: 400; }
+.ct-state.ct-fits { white-space: normal; overflow-wrap: anywhere; }      /* both account names in full (ACL-3630) */
 .ct-table td.ct-owner { white-space: normal; overflow-wrap: anywhere; }
 .ct-group td.ct-last > span { display: inline-block; }
 .ct-cline { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 12px; padding: 9px 12px; align-items: center; border-top: 1px solid var(--adopy-border); }
@@ -146,6 +147,68 @@
 /* "Check CPL" stands before the buttons; where both do not fit, the buttons go under it. */
 .ct-table td.ct-last { white-space: normal; }
 .ct-chk + .ct-actions { display: inline-flex; vertical-align: middle; margin-left: 4px; }
+/* ACL-3629: inside an opened account — tabs and one table with the number columns of the feed. */
+.ct-tools { margin-bottom: 8px; }
+/* ACL-3630: search and the list tools, the controls of an own account, the menu of a country. */
+#ct-root .ct-tools input, #ct-root .ct-tools select { font: inherit; min-height: 34px; padding: 4px 10px; background: var(--adopy-surface); border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); min-width: 0; max-width: 100%; }
+#ct-search { width: 260px; }
+.ct-addc { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ct-tools .ct-otherb { flex: 0 1 auto; }
+.ct-tools .ct-found { flex: 1 1 100%; margin: 0; font-size: 13px; color: var(--adopy-text-muted); }
+.ct-table td.ct-last.ct-has-acts { overflow: visible; overflow-wrap: normal; }
+.ct-own-acts { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; justify-content: flex-end; font-weight: 400; }
+.ct-own-acts + .ct-full { margin-top: 4px; }
+.ct-own-acts .ct-notef { flex: 1 1 76px; min-width: 70px; max-width: 160px; text-align: left; }
+.ct-notef .amap-note-box:empty::before { content: 'Note'; }
+.ct-openw { display: contents; }
+.ct-icons { display: inline-flex; gap: 5px; }      /* the icons wrap together, never one by one */
+.ct-gap-open { flex: 0 0 56px; }
+.ct-gap-ic { flex: 0 0 30px; }
+#ct-root .ct-open { flex: 0 0 56px; min-height: 30px; padding: 3px 6px; font-size: 13px; font-weight: 600; }
+.ct-opened { flex: 0 0 56px; display: inline-flex; justify-content: center; }
+.ct-opened::before { content: ''; width: 11px; height: 11px; border-radius: 50%; background: var(--ct-gk); }
+.ct-openw .aov-open-msg:empty { display: none; }
+.ct-own-acts :is(.aov-open-msg, .aov-open-reopen, .ct-bh, .ct-aerr, .ct-nerr, .acl-inline-err) { order: 2; text-align: right; white-space: normal; overflow-wrap: anywhere; }
+.ct-own-acts :is(.aov-open-msg, .ct-bh, .ct-aerr, .ct-nerr, .acl-inline-err) { flex: 1 1 100%; justify-content: flex-end; font-size: 12.5px; }
+.ct-own-acts :is(.aov-open-msg.warm-bad, .ct-aerr, .ct-nerr), .ct-cmsg .warm-bad { color: var(--adopy-danger); }
+.ct-own-acts .ct-aerr:empty { display: none; }
+/* on the server is the normal state: only the icon says it can be taken */
+.ct-bh[data-bh-state="server"] > :is(.acl-bh-chip, [data-bh-act]) { display: none; }
+#ct-root .ct-ic { flex: 0 0 30px; width: 30px; min-height: 30px; padding: 0; display: inline-grid; place-items: center; }
+.ct-ic svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#ct-root .ct-bin { color: var(--ct-rk); background: var(--ct-r); border-color: transparent; }
+.ct-cnode { display: inline; }
+#ct-root .ct-dots { margin-left: 8px; vertical-align: middle; }
+.ct-cmsg { display: block; font-weight: 400; font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
+.ct-cmsg button { margin-left: 6px; }
+#ct-menu { position: absolute; z-index: var(--adopy-z-popover, 20); min-width: 210px; max-width: min(300px, 90vw); padding: 6px; background: var(--adopy-surface-raised); border: 1px solid var(--adopy-border-strong); border-radius: 8px; box-shadow: var(--adopy-shadow-popover); }
+#ct-menu[hidden] { display: none; }
+#ct-menu button { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; border-radius: var(--adopy-radius-sm); padding: 7px 11px; cursor: pointer; }
+#ct-menu button:hover, #ct-menu button:focus-visible { background: var(--adopy-selected-bg); }
+#ct-menu button.ct-danger { color: var(--adopy-danger); }
+#ct-menu button[aria-disabled="true"] { opacity: .6; cursor: default; }
+#ct-menu small { display: block; font-size: 12px; color: var(--adopy-text-muted); }
+#ct-root :is(.ct-full, .ct-link) { font-size: 12.5px; padding: 2px 8px; min-height: 28px; white-space: nowrap; }
+#ct-root .ct-link { border-color: transparent; background: none; }
+.ct-link :is(.ct-up, .ct-down) { margin-right: 2px; }
+.ct-table td.ct-cell { padding: 8px 0 12px 34px; overflow: visible; white-space: normal; text-align: left; background: var(--adopy-surface-subtle); }
+.ct-cell > .ct-note { margin: 0 8px 8px 0; font-size: 13px; }
+.ct-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+#ct-root .ct-tabs button { border-color: transparent; background: none; border-radius: var(--adopy-radius-sm) var(--adopy-radius-sm) 0 0; }
+#ct-root .ct-tabs button[aria-selected="true"] { background: var(--adopy-surface); color: var(--adopy-selected-text); font-weight: 600; box-shadow: inset 0 -3px var(--adopy-primary); }
+.ct-cell [role="tabpanel"] { background: var(--adopy-surface); }
+.ct-cell [role="tabpanel"] > .ct-note { margin: 0; padding: 10px; }
+.ct-items { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
+.ct-table .ct-items col:nth-child(n) { width: 5.3%; } .ct-table .ct-items col:nth-child(1) { width: 29%; }
+.ct-table .ct-items col:nth-child(2) { width: 7.6%; } .ct-table .ct-items col:nth-child(8) { width: 8.1%; } .ct-table .ct-items col:nth-child(11) { width: 18.2%; }
+/* A narrow table: the name gives room, so the three buttons of an own item stand in one line. */
+@container (max-width: 1100px) { .ct-table .ct-items col:nth-child(1) { width: 20.8%; } .ct-table .ct-items col:nth-child(10) { width: 6%; } .ct-table .ct-items col:is(:nth-child(5), :nth-child(6)) { width: 6.3%; } .ct-table .ct-items col:nth-child(11) { width: 22%; } }
+.ct-table .ct-items td { white-space: normal; overflow-wrap: anywhere; }
+.ct-table .ct-items td:first-child { padding-left: 10px; }
+.ct-under { display: block; color: var(--adopy-text-muted); font-size: 12.5px; }
+.ct-items .ct-stopped { margin-left: 4px; }
+.ct-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--adopy-border); }
+.ct-left .ct-actions { margin-left: auto; }
 .ct-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .ct-col h3 { display: flex; justify-content: space-between; margin: 0; padding: 11px 14px; font-size: 14px; background: var(--adopy-surface-subtle); border-bottom: 1px solid var(--adopy-border); }
 .ct-col ul { list-style: none; margin: 0; padding: 0; }
@@ -168,11 +231,55 @@
   .ct-table td:last-child:has(.ct-actions:not(:empty)), .ct-table td.ct-last:has(.ct-chk), .ct-table .ct-group td.ct-last:not(:empty) { display: block; border-top: 0; padding-top: 0; background: inherit; }
   .ct-table .ct-group td.ct-last { text-align: left; padding-left: 24px; }
   .ct-table tfoot tr:first-child { border-top: 1px solid var(--adopy-border); }
+  .ct-table td.ct-last:has(.ct-own-acts, .ct-offmap), .ct-table .ct-group td.ct-last:has(.ct-cnode) { display: block; border-top: 0; padding-top: 0; background: inherit; text-align: left; }
+  .ct-own-acts, .ct-own-acts :is(.aov-open-msg, .ct-bh, .ct-aerr, .ct-nerr, .acl-inline-err) { justify-content: flex-start; text-align: left; }
+  .ct-own-acts .ct-notef { flex-basis: 130px; max-width: none; }
+  .ct-gap { display: none; }
+  #ct-search { width: 100%; }
+  .ct-table td.ct-last:has(.ct-full, .ct-link, .ct-why) { display: block; border-top: 0; padding-top: 0; background: inherit; text-align: left; }
+  .ct-table .ct-acct td.ct-last { padding-left: 52px; }
+  .ct-table td.ct-cell { padding: 8px 8px 10px; }
+  .ct-items, .ct-items tbody { display: block; width: 100%; }
+  .ct-table .ct-items td { background: transparent; }
+  .ct-items .ct-actions { justify-content: flex-start; }
+  .ct-left .ct-actions { margin-left: 0; }
   .ct-cline { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .ct-nums { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; margin-top: 3px; font-weight: 400; font-size: 13px; }
 }
 @media (max-width: 1200px) { .ct-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 900px) { .ct-board { grid-template-columns: minmax(0, 1fr); } .ct-tiles { grid-template-columns: 1fr 1fr; } .ct-filters { margin-left: 0; position: relative; width: 100%; } .ct-dd { position: static; } .ct-pop { right: auto; left: 0; } }
+/* ACL-3632: the Duplicate panel on the right. */
+dialog.dp { position: fixed; inset: 0 0 0 auto; box-sizing: border-box; width: min(410px, 100vw); max-width: 100vw; height: 100%; max-height: 100%; margin: 0; padding: 16px 18px; border: 0; border-radius: 0; border-left: 1px solid var(--adopy-border-strong); box-shadow: -8px 0 24px #0003; background: var(--adopy-surface); color: var(--adopy-text); font-size: var(--adopy-text-table); }
+dialog.dp[open] { display: flex; flex-direction: column; gap: 12px; }
+dialog.dp::backdrop { background: transparent; }
+.dp p, .dp h2, .dp h3, .dp dl { margin: 0; }
+.dp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.dp h2 { font-size: 17px; overflow-wrap: anywhere; min-width: 0; }
+.dp h3 { font-size: 14px; }
+.dp-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 2px; }
+.dp-body > * { flex: none; }
+.dp-camp { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.dp-camp + .dp-camp { border-top: 1px solid var(--adopy-border); padding-top: 10px; }
+.dp dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; }
+.dp dt { color: var(--adopy-text-muted); } .dp dd { margin: 0; }
+.dp-muted, .dp-group { color: var(--adopy-text-muted); font-size: 13px; }
+.dp-pre { white-space: pre-wrap; }
+.dp-bad { color: var(--adopy-danger); font-size: 13px; overflow-wrap: anywhere; }
+.dp-need { background: var(--ct-y); color: var(--ct-yk); border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+.dp-acc { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 9px; border: 1px solid var(--adopy-border); border-radius: 6px; cursor: pointer; }
+.dp-acc input { margin: 0; flex: none; }
+.dp-acc.dp-on { border-color: var(--adopy-primary); background: var(--adopy-selected-bg); }
+.dp-acc.dp-off { cursor: default; color: var(--adopy-text-muted); background: var(--adopy-surface-subtle); }
+.dp-acc .ct-dot { flex: none; margin: 0; }
+.dp-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dp-right { color: var(--adopy-text-muted); font-size: 13px; text-align: right; max-width: 55%; }
+.dp-right small { display: block; font-size: 12px; }
+.dp button { font: inherit; cursor: pointer; border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); background: var(--adopy-surface); color: var(--adopy-text); padding: 3px 10px; min-height: 30px; }
+.dp-body > .dp-b { align-self: flex-start; }
+.dp-foot { display: flex; flex-direction: column; gap: 6px; }
+.dp-foot p:empty { display: none; }
+.dp button.dp-go { min-height: 36px; font-weight: 600; background: var(--adopy-primary); border-color: var(--adopy-primary); color: var(--adopy-on-primary); }
+.dp button:disabled { opacity: .55; cursor: default; }
 /* The Builder covers this block, it never squeezes it: the width stays the one it has with the Builder closed. */
 @media (min-width: 1101px) {
   body.cbd-open:not(.cbd-overlay) #ct-root { width: calc(100% + var(--cbd-w)); }
@@ -181,5 +288,7 @@
 /* Narrower, the open Builder lies on top and only the room kept for its closed tab comes back. */
 @media (max-width: 1100px) { body.cbd-open #ct-root { width: calc(100% - var(--cbd-handle-w)); } }
 </style>
+<script src="/static/feed_manage.js" defer></script>
 <script src="/static/company_traffic.js" defer></script>
+<script src="/static/duplicate_panel.js" defer></script>
 <script src="/static/home_actions.js" defer></script>

@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.analysis_agent import account_names, campaign_inventory as ci
-from src.web import best_builds as page, build_records as br, home_actions as ha, my_buyers, staging_budgets, user_accounts
+from src.web import account_contents, best_builds as page, build_records as br, home_actions as ha, my_buyers, staging_budgets, user_accounts
 from tests.test_acl3369_operational_auth import scoped  # noqa: F401
 from src.web import company_traffic as ct  # noqa: E402
 from tests.test_company_traffic import env  # noqa: F401
@@ -67,9 +67,11 @@ def world(env, monkeypatch, tmp_path):  # noqa: F811
             return 200, {"builds": [{"build_id": k} for k in state["by_id"]]}
         return 200, {"person": "ann@example.test", "build": state["by_id"][path.rsplit("/", 1)[1]]}
 
+    account_contents.forget()                   # ACL-3652: Duplicate reads the history the tabs keep for a minute
     monkeypatch.setattr(my_buyers, "_call", call)
     monkeypatch.setattr(page, "library", lambda: page.Library([("MX/2175_1.png", "2175_1.png")]))
     yield state
+    account_contents.forget()
     br.use_folder_for_tests(None)
 
 

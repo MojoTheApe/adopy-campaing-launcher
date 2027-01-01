@@ -1,5 +1,91 @@
 # System history
 
+## ACL-3652 — Home: Duplicate says when the campaign history is incomplete — 2026-12-31
+
+The Hub can give only a part of the campaign history of a country. Duplicate then said that only statistics are known,
+as if nothing had been saved. Now the panel and the tabs of an account use one reading of the history, and when the
+campaign is not in the loaded part both say that the history is incomplete. In a history that was not loaded completely
+a campaign counts as found only by its campaign id: a name alone can belong to another campaign, so nothing is copied then.
+An own campaign that is in the saved list is asked for by its id, so an incomplete history does not matter for it.
+"Try again" asks the Hub at once.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2652).
+
+## ACL-3632 — Home: Duplicate panel for any campaign — 2026-12-30
+
+Duplicate on Home opens a panel on the right instead of a small window. It says what is copied (ad sets, ads, audience,
+budget, texts) and, apart from it, what is left to fill in; for an unknown campaign it says what is not known. Own
+accounts are ticked there, this country first; Issue and Dead ones cannot be ticked. One Builder card opens per
+campaign and account. Nothing is published.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2632).
+
+## ACL-3631 — Home: manage an own account inside Company traffic — 2026-12-30
+
+An opened own account that is on the map has an on/off switch and a checkbox on campaigns, ad sets and ads, a budget
+button under the amount, and Raise budget and Stop on a row. Stop names what it stops: a campaign with one ad set is
+stopped by its ad set. Ticked rows can be turned on or off, raised by a percent, given a bid (ad sets) or duplicated.
+"Rules and history" opens the campaign table of the account map (rules, bulk edit, sorting by rejected ads) and the
+history of commands. Every change is the existing campaign command with its preview and confirmation. Bulk edit of
+that table no longer says that the command helper did not load.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2631).
+
+## ACL-3195 — Builder: read errors, warnings and late answers — 2026-12-30
+
+The Builder's per-country list that cannot be read is no longer replaced by an empty one: the save fails with a
+message and the file stays. A link that could not bring the account back into the Builder now says so. A removal or
+its Undo answered after the 15 s limit is not called a failure: the screen follows the answer when it arrives, and
+Undo still wins. An account that starts building while its removal is still pending stays in the country.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2195).
+
+## ACL-3582 — Joining map rows keeps each buyer's account — 2026-12-29
+
+An untagged map row belongs to the default buyer. Two rows of one account are no
+longer joined when that would give it another buyer (one row tagged, one not): both
+stay, as rows with two different tags already did. Rows of one buyer join as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2582).
+
+## ACL-3664 — Two tests that failed by chance in CI — 2027-01-01
+
+Test-only changes. The network-failure sweep test waited on the queue view before the page
+had it; it now waits for the view itself. The test stand for two live commands counted only
+open windows as used memory and ran without the queue's warm-up reserve, so two reads could
+be admitted into the same free memory; it now runs with the product's warm-up reserve.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2664).
+
+## ACL-3630 — Home: own account actions and list tools in Company traffic — 2026-12-30
+
+In the List of Company traffic the person's own accounts now have a note, Open (a green dot when the profile is open)
+and three icons: Open on my laptop (Web), Remove from the country and Remove from ACM. Search, Add account and Add
+country stand above the list next to Expand all and Collapse all, and a country row has a menu with Open profiles for
+today, Close profiles, Manage and Remove country. Every action is the same operation as in My campaigns, which stays.
+The words "could be … or …" of a line that fits several own accounts now wrap and show both names. Compact and Board
+are unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2630).
+
+## ACL-3629 — Home: open an account in place with Campaigns, Ad sets and Ads — 2026-12-30
+
+An account of Company traffic opens with three tabs and their counts: Campaigns, Ad sets and Ads, with the number
+columns of the feed. Only an account the person opens is read, from saved data; nothing goes to Meta and no profile
+is started. Loading, an error with Retry and an empty result are shown inside the account. Raise budget, Stop,
+Duplicate and "Check CPL" stand on the ad set, and on a campaign of one ad set. New "Expand all" and "Collapse all"
+above the list, and a chosen advice, show the campaign rows the page already has and read no account. An account
+with only late money can now be opened. A long tab grows by 100 rows a press. When the saved list of an account changes,
+opened tabs are read again. Board, Compact and My campaigns are unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2629).
+
+## ACL-3278 — The English-UI guard also reads static JavaScript — 2026-12-29
+
+The guard scanned only HTML templates, so a Russian string set from `src/web/static/*.js` passed CI. It now fails on
+any Cyrillic in those files outside comments. Current files pass.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2278).
+
+## ACL-3227 — Markdown that tests read no longer takes the docs-only CI path — 2026-12-29
+
+Six Markdown files are read by tests. A change to one of them now runs the test shards on the source PR and on a
+stage push; other Markdown keeps the fast path. A test fails when a test names a docs file that is not classified.
+An invalid changed changelog fragment also leaves the fast path, and a change to `docs/SETUP-NEW-PC.md` runs the
+installer checks.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2227).
+
 ## ACL-3653 — A large campaign history is read in parts — 2026-12-31
 
 The Hub gives the campaign history of a country in one bounded answer, so for a large country the older campaigns were

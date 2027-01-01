@@ -753,7 +753,30 @@ The Compact view has one line per country and a chip per account; a chip opens
 the List at that account. Totals are the last line of the List and add up what is
 shown.
 
-Accounts start closed. Choosing Raise, Stop or Check shows only the matching
+Accounts start closed. A click on an account with traffic, or on an own account
+(it can have saved campaigns), opens it with the tabs Campaigns, Ad sets and Ads,
+each with its count, read from `GET /api/company-traffic/account` for the period
+of the feed (ACL-3629). Another buyer's account without any traffic does not open.
+The read starts only for an account the person opened and that is drawn, at most
+three at once, one per account, buyer, country and period (one per statistics
+name when the account's traffic stands under several; the answers are added up).
+Answers are kept in the page until the feed's data is read again; an answer that
+arrives for older data is dropped. While it loads, or after a failure (with
+Retry), the account keeps the campaign rows of the feed.
+
+Raise budget, Stop, Duplicate, "Check CPL" and Budget / day stand on the ad set
+of the answer with the same name, and also on a campaign that has only that one
+ad set; a campaign of several ad sets links to the Ad sets tab. A feed row whose
+ad set the answer does not have is listed under that tab with its buttons.
+An item whose numbers are not certain says why. Campaigns of one name are told
+apart by their ad sets.
+
+"Expand all" and "Collapse all" above the list open and close countries and
+accounts. Accounts opened this way, or by choosing Raise, Stop or Check, show
+the feed's campaign rows and read nothing; "Show details", or closing and
+opening the account, reads its tabs.
+
+Choosing Raise, Stop or Check shows only the matching
 accounts, opened; choosing it again shows all campaigns. A country shows 25
 accounts and an account 25 campaigns before "Show N more"; totals count
 everything. The browser builds the groups from the data it already has. A long
@@ -770,6 +793,53 @@ sentence under it. No mark without an ad set match, in another currency than
 USD, or for a campaign the saved list shows as stopped.
 Ticking the only team in Teams filters to its buyers; ticking all of several
 teams means no team filter.
+
+Own account actions and list tools (ACL-3630). A line of an own account has a
+note, "Open" or a green dot when its profile is open (the same local state as
+My campaigns), and "Open on my laptop" (Web, the buyer hold of "Open on my PC"),
+"Remove from <country>" and "Remove from ACM". Other buyers' lines and "could be"
+lines have none; an account the map does not have says "Not on your map". A note
+that was not saved stays in the line with the reason. "Remove from <country>"
+is offered when the map has the account in that country. Above the List stand
+search, Add account, Add country, Expand all and Collapse all. Search matches
+own accounts by account or statistics name and other accounts by name, opens
+their countries and reads no contents; when filters hide a match it says so and
+offers "Show all". A country with own accounts has a menu: Open profiles for
+today, Close profiles, Manage, Remove country, as far as each is available. With
+another Workspace buyer chosen, Manage is absent and Remove country, Add account
+and Add country are disabled, because the server would act on the chosen buyer.
+All of them call the same handlers and endpoints as My campaigns and Manage.
+Whether profiles are open is asked once per account, never on a redraw.
+
+Managing an own account in the feed (ACL-3631). Rows of an opened own account
+that have a saved Meta id get an on/off switch, a checkbox, a budget window and
+Raise budget / Stop; `src/web/static/feed_manage.js` sends the ordinary campaign
+commands by id and changes the shown value only for what Meta confirmed. A budget
+is changed where it is set (campaign, or its ad set). Stop pauses the ad set of a
+campaign with one ad set and says so. The suggestion compares CPA with the goal:
+more than 20% below it +20%, at or below it +10%, above it or without FTDs none.
+Bulk actions take only the ticked rows on the screen. Rules, sorting by rejected
+ads and the command history open in a window over the feed. Only items of the
+account of the line are managed: statistics with a short name can bring items of
+another own account, they are shown with that account's name and no controls. On
+the website the server checks the right to the account on every command; on the
+Desktop the account list of the computer decides.
+
+Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
+of any buyer opens a panel on the right; a campaign of several ad sets has it on
+its row too. What it says is read from the same
+`GET /api/company-traffic/duplicate` answer a card is made of: without a saved
+composition the ad sets, ads, budget and texts are "Not known", and of a campaign
+of several ad sets one is copied, which the panel says; the line "Campaign name
+not known" with several ad sets has no Duplicate. Own accounts are
+ticked in it, the campaign's country first; Issue and Dead ones cannot be. One
+Builder card opens per campaign and account; two ad sets of one saved campaign
+are one campaign. A card whose answer differs in anything from the one the panel
+showed is not opened: the new answer is shown and the person presses again. With
+another buyer chosen in Workspace no card opens and the panel says why. A retry
+opens only the cards that are still missing.
+`window.aclDuplicatePanel.open(rows, opener)` takes several feed rows:
+the Duplicate of the ticked rows uses it.
 
 ### Web Campaign Builder Generate
 

@@ -255,7 +255,7 @@
 
   function availability() {
     return root.fetch('/campaign-commands/availability').then(readReply).catch(function (e) {
-      return { available: false, reason: String((e && e.message) || e) };
+      return { available: false, failed: true, reason: String((e && e.message) || e) };
     });
   }
 
@@ -390,7 +390,8 @@
     var ask = hooks.confirm || confirm;
     var say = hooks.onState || function () {};
     say('Previewing…');
-    return preview(req).then(function (op) {
+    // ACL-3631: a preview the caller has already shown with others is not asked for again.
+    return (hooks.op ? Promise.resolve(hooks.op) : preview(req)).then(function (op) {
       return ask(op).then(function (yes) {
         if (!yes) return { kind: 'cancelled', op: op, applied: [], notes: {}, message: 'Cancelled' };
         if (!(op.affected || []).length) return { kind: 'nothing', op: op, applied: [], notes: {}, message: skippedText(op) };
@@ -535,7 +536,8 @@
     return { text: raw, raw: null, tone: tone };
   }
 
-  root.acmCommands = {
+  // ACL-3631: the Rules page loads this file a second time; what acm_bulk.js added to the first load stays.
+  root.acmCommands = Object.assign(root.acmCommands || {}, {
     preview: preview, execute: execute, poll: poll, confirm: confirm, run: run,
     buildConfirmDialog: buildConfirmDialog, dialogModel: dialogModel, assertAllowed: assertAllowed,
     newKey: newKey, FINAL_STATES: FINAL.slice(), friendly: friendly, explain: explain, profileCause: profileCause, FRIENDLY: FRIENDLY,
@@ -544,5 +546,5 @@
             applySaved: applySaved, editValue: editValue, actor: actor, AUTOMATIC: AUTOMATIC,
             settle: settle, FRIENDLY: FRIENDLY, UNKNOWN_TEXT: UNKNOWN_TEXT, CHECK_TEXT: CHECK_TEXT },
     kit: { el: el, ensureStyle: ensureStyle, post: post, execute: execute, poll: poll, refuse: refuse, isZeroDecimal: isZeroDecimal, UNKNOWN_TEXT: UNKNOWN_TEXT }
-  };
+  });
 })(typeof window !== 'undefined' ? window : globalThis);
