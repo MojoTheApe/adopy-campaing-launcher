@@ -16,7 +16,7 @@ page carries the key it was built under:
 
   code      the running version (release tag / git sha) and the template files
   source    BI revision, or the local stats archive's version without BI
-  settings  currencies / timezones, hidden accounts, the account map
+  settings  currencies / timezones, removed accounts, the account map
 
 ``compare`` lists the parts that differ from now. Nothing differs -> "cached"
 (badge "from cache, refreshing"); anything differs -> "outdated" with a red
@@ -55,7 +55,7 @@ _LOCK = threading.Lock()  # one writer/pruner at a time inside this process
 REASON_TEXT = {
     "code": "the dashboard has been updated since",
     "source": "newer statistics may be available",
-    "settings": "currency, timezone, hidden accounts or the account map changed",
+    "settings": "currency, timezone, removed accounts or the account map changed",
 }
 
 

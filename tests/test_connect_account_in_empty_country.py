@@ -79,23 +79,15 @@ def test_the_dead_end_text_is_gone():
 
 def _render(virtual: bool):
     """Отрисовать карту с одной страной — настоящей или только из книги."""
-    from jinja2 import Environment, FileSystemLoader
+    from src.web.app import templates
 
-    # Фильтры берём настоящие, а не свои похожие: карта форматирует суммы
-    # по валютам, и окружение, знающее меньше фильтров, чем приложение,
-    # падает на шаблоне, который на экране работает.
-    from src.analysis_agent.money_format import fmt_usd, fmt_currency, fmt_summary_amount
-
-    env = Environment(loader=FileSystemLoader(str(TPL)), autoescape=True)
-    env.filters["fmt_usd"] = fmt_usd
-    env.filters["fmt_currency"] = fmt_currency
-    env.filters["fmt_summary_amount"] = fmt_summary_amount
+    # Окружение приложения, а не своё: оно знает все фильтры шаблона.
     country = {
         "country": "Guatemala", "key": "" if virtual else "GT", "virtual": virtual,
         "rows": [], "spend": 1894, "deposits": 4, "leads": 82,
         "live_sums": [], "live_read": 0, "book": {},
     }
-    return env.get_template("_account_map.html").render(
+    return templates.env.get_template("_account_map.html").render(
         amap={"countries": [country], "available": [], "all_accounts": ["FacebookDQ438"],
               "dates": [], "date_from": "", "date_to": "", "span": ""},
         mlx={"A": "Inhouse", "B": "Agency"},

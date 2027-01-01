@@ -70,7 +70,7 @@ def test_search_answer_carries_the_account_key_and_folder_id(monkeypatch):
 
 def test_overview_rows_carry_the_account_key(monkeypatch, tmp_path):
     map_csv = tmp_path / "map.csv"
-    map_csv.write_text(HEADER, encoding="utf-8")
+    map_csv.write_text(HEADER + "FacebookDQ501 SV,1,,,,\n", encoding="utf-8")   # ACL-3601: only added accounts are listed
     monkeypatch.setattr(web_app, "get_ad_account_map_path", lambda: str(map_csv))
     monkeypatch.setattr(links, "get_ad_account_map_path", lambda: str(map_csv))
     monkeypatch.setattr(links, "get_local_config_dir", lambda: str(tmp_path))
