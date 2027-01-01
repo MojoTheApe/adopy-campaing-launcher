@@ -57,7 +57,6 @@ def test_a_new_assignment_brings_a_removed_country_back(env, web):  # noqa: F811
 
 def test_a_country_removed_after_the_new_assignment_does_not_come_back(env):  # noqa: F811
     hub = _placed()
-    hub.settings.back = (("Alpha", "Chile"),)            # some other country was brought back
     _remove(False)
     for _ in range(3):
         run(hub)
@@ -80,3 +79,77 @@ def test_only_country_rows_name_an_account():
     rows = [{"account_name": "Alpha", "kind": "asset", "value": "x", "removed_at": None},
             {"account_name": "Beta", "kind": "country", "value": "Peru", "removed_at": "t"}]
     assert user_settings._parse_remote({"links": rows})[2] == ["Beta"]
+
+
+def _without_marker():
+    """The state file as an app before this change left it."""
+    state = user_settings._read_state()
+    state.pop("returned", None)
+    user_settings._write_state(state)
+
+
+@pytest.mark.parametrize("second", (False, True))
+def test_a_country_the_older_app_had_already_read_is_placed_after_the_update(env, second):  # noqa: F811
+    hub = _placed()
+    if second:
+        account_links.link("Alpha", "country", "Chile")
+        run(hub)
+    _remove(False)
+    run(hub)
+    # The older app with the new Hub: it drops its mark, places nothing and keeps the ETag of that answer.
+    hub.settings.assigned_again("Alpha", "Peru")
+    builder_hidden.unhide("", "Peru", ["Alpha"])
+    state = user_settings._read_state()
+    user_settings._write_state({**state, "out": [], "etag": f'"v{hub.settings.version}"'})
+    _without_marker()
+    for _ in range(3):
+        run(hub)
+        assert ("Alpha", "Peru") in country_links()
+    assert ("Alpha", "Peru") in hub.settings.active_links()
+
+
+def test_a_new_computer_places_a_returned_country_beside_another_one(env, monkeypatch):  # noqa: F811
+    hub = Both([acc("Alpha", country="Peru")])
+    hub.settings = Returning()
+    hub.settings.links = {("alpha", "country", "chile"): ("Alpha", "country", "Chile", False),
+                          ("alpha", "country", "peru"): ("Alpha", "country", "Peru", True)}
+    hub.settings.assigned_again("Alpha", "Peru")
+    for _ in range(3):
+        run(hub)
+        assert country_links() == [("Alpha", "Chile"), ("Alpha", "Peru")]
+    assert hub.settings.active_links() == [("Alpha", "Chile"), ("Alpha", "Peru")]
+
+
+@pytest.mark.parametrize("during", (False, True))
+def test_a_returned_country_the_buyer_takes_off_now_does_not_come_back(env, during):  # noqa: F811
+    """Taken off before the sync that would place it, or while that request is on its way."""
+    hub = _placed()
+    _remove(False)
+    run(hub)
+    hub.settings.assigned_again("Alpha", "Peru")
+    run(hub)
+    assert country_links() == [("Alpha", "Peru")]
+
+    def off():
+        account_links.unlink("Alpha", "country", "Peru")
+        builder_hidden.hide("", "Peru", ["Alpha"])
+
+    if during:
+        hub.settings.version += 1
+        answer = hub.settings
+
+        def slow(method, url, headers, body):
+            got = answer(method, url, headers, body)
+            if method == "GET" and url.endswith("/v1/my-settings") and country_links():
+                off()
+            return got
+
+        state = user_settings._read_state()
+        user_settings._write_state({**state, "etag": ""})
+        user_settings.sync(slow, "k", state["email"])
+    else:
+        off()
+    hub.settings.back = ()                                # the Hub now has a newer removal
+    for _ in range(3):
+        run(hub)
+        assert country_links() == [] and hub.settings.active_links() == []
