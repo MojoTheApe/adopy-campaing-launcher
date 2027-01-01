@@ -47,6 +47,7 @@
     if (!key) note.textContent = 'Connect an account to load its pixels.';
     else if (!state) note.textContent = '';
     else if (state.state === 'loading') note.textContent = state.progress || 'Loading pixels…';
+    else if (state.state === 'not_loaded') note.textContent = state.message || 'Pixels are not loaded yet. Click Refresh pixels to load them.';
     else if (state.state === 'empty') note.textContent = 'This ad account has no pixel. A website campaign cannot be built without one.';
     else if (state.state !== 'ready') note.textContent = state.message
       || (state.state === 'failed' ? 'Could not load pixels.' : 'Pixels are not loaded yet.');

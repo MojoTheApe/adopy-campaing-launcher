@@ -620,3 +620,21 @@ def test_nothing_overflows_or_overlaps_at_any_width(ui, width, theme):
             assert got["under"], "on a phone the panel is under the table"
         elif width == 1920 and not beside:
             assert not got["under"]
+
+
+@pytest.mark.parametrize("currency, kept", [("USD", True), ("EUR", False)])
+def test_target_cpa_is_kept_only_together_with_the_budget(ui, currency, kept):
+    """ACL-3316."""
+    data = bb.answer()
+    data["assets"][0]["builds"][0]["budget"].update(amount=50, currency=currency)
+    got = bb.form("b1")
+    got["form"]["fields"].update(bid_strategy="COST_CAP", target_cpa="12")
+    p = ready(ui(data=data, form=got))
+    p.evaluate("([a]) => { window.CB_ACCOUNT_FACTS = {[a]: {currency: 'USD'}}; }", [bb.ACCOUNT])
+    note = _use(p)
+    assert _cards(p)[0].get("target_cpa", "") == ("12" if kept else "")
+    assert ("Target CPA" in note) is not kept
+    assert p.evaluate(MARKS) == [[] if kept else ["budget", "target_cpa"]]
+    if not kept:                                    # Highest volume has no target to fill in
+        p.locator('.cb-slot select[name$="_bid_strategy"]:visible').select_option("LOWEST_COST_WITHOUT_CAP")
+        p.wait_for_function("!document.querySelector('.cb-slot [name$=\"_target_cpa\"]').classList.contains('cb-field-error')")
