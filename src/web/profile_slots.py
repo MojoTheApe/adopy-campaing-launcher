@@ -818,10 +818,15 @@ class ProfileSlots:
         Выход, когда окно не закрыть из панели задания: человек сам решил,
         что окно можно не считать. Возвращает, сколько мест снято.
         """
-        label = str(label or "").strip().lower()
+        from src.meta_campaign_agent.ad_account_map import same_name_row
+
+        label = str(label or "").strip()
         with self._cond:
+            names = [str(r.get("label") or "").strip() for r in self._running.values() if r.get("kept")]
+            # ACL-3657: тот же выбор, что и у «Close window»: точное имя, регистр, потом одно имя с другими пробелами.
+            name = (same_name_row(names, label) if label else "").lower()
             gone = [j for j, r in self._running.items()
-                    if r.get("kept") and str(r.get("label") or "").strip().lower() == label]
+                    if name and r.get("kept") and str(r.get("label") or "").strip().lower() == name]
             leases = [self._running[j].get("lease_id") for j in gone]
             for j in gone:
                 del self._running[j]

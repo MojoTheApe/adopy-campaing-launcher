@@ -16,8 +16,12 @@ token never leaves the machine) and answers three questions:
 """
 from __future__ import annotations
 
+import functools
 import os
-from typing import Mapping
+import re
+import time
+from pathlib import Path
+from typing import Callable, Mapping
 
 SLOTS = ("A", "B")
 
@@ -109,6 +113,81 @@ def other_slot_with(workspace: str, slot: str, env: Mapping[str, str] | None = N
     if want and has_token(other, env) and workspace_id(other, env) == want:
         return other
     return ""
+
+
+#: ACL-3639: папка из данных профиля считается актуальной, если профиль открывали здесь не раньше этого.
+CURRENT_DATA_S = 30 * 86400
+
+
+def _slot_of(workspace: str) -> str:
+    """The one slot whose token was issued for this workspace, or ""."""
+    from config import paths
+
+    paths.refresh_shared_multilogin()
+    slots = [s for s in SLOTS if claim_workspace(s) == workspace.lower()]
+    return slots[0] if len(slots) == 1 else ""
+
+
+def _used_lately(profile_dir: Path) -> bool:
+    """The browser rewrites these files in every session: old data may name a folder the profile has left."""
+    oldest = time.time() - CURRENT_DATA_S
+    try:
+        return any(f.is_file() and f.stat().st_mtime >= oldest for f in
+                   (profile_dir / "Local State", profile_dir / "Last Version", profile_dir / "Default" / "Preferences"))
+    except OSError:
+        return False
+
+
+def local_evidence() -> Callable[[str, str], set[str]]:
+    """Slots the profile data on this computer gives for a (profile, folder): the profile's own directory and the
+    workspace directories that hold the folder. The tree is listed here once; the lookups that follow read no disk."""
+    from src.fb_ads_rpa import mlx_profiles
+
+    profiles: dict[str, set[str]] = {}
+    folders: dict[str, set[str]] = {}
+    try:
+        root = mlx_profiles._profiles_root()
+        for p in root.glob("*/*"):
+            if p.is_dir():
+                folders.setdefault(p.name.lower(), set()).add(p.parent.name)
+        for p in root.glob("*/*/*"):
+            if p.is_dir():
+                profiles.setdefault(p.name.lower(), set()).add(p.parent.parent.name)
+    except OSError:
+        pass
+    slot_of = functools.cache(_slot_of)
+
+    def slots(profile_id: str, folder_id: str) -> set[str]:
+        own = profiles.get(profile_id.lower(), set())
+        found = {slot_of(w) for w in folders.get(folder_id.lower(), ())}
+        if len(own) == 1:
+            found.add(slot_of(next(iter(own))))
+        return found - {""}
+    return slots
+
+
+def profile_binding(profile_id: str, *, current: bool = False) -> tuple[str, str]:
+    """(folder, slot) of a profile, read from its data on this computer: profiles/<workspace>/<folder>/<profile>.
+
+    No network. The slot is the one whose token was issued for that workspace; anything unclear (no data, several
+    places, no such token, both slots in one workspace) gives "" - it is never guessed (ACL-3639). With `current`
+    the folder is given only from data used lately: it is about to be written for other people too.
+    """
+    from src.fb_ads_rpa import mlx_profiles
+
+    pid = (profile_id or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", pid):
+        return "", ""
+    try:
+        found = [p for p in mlx_profiles._profiles_root().glob(f"*/*/{pid}") if p.is_dir()]
+    except OSError:
+        return "", ""
+    folders = {p.parent.name for p in found}
+    workspaces = {p.parent.parent.name.lower() for p in found}
+    folder = folders.pop() if len(folders) == 1 else ""
+    if len(folder) != 36 or folder.count("-") != 4 or current and not any(map(_used_lately, found)):
+        folder = ""
+    return folder, _slot_of(workspaces.pop()) if len(workspaces) == 1 else ""
 
 
 def disconnect(slot: str) -> None:
