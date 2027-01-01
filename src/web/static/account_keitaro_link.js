@@ -420,7 +420,8 @@
         }
         return;
       }
-      if (typed) {  // never replace typed URLs silently: offer them with a button
+      // ACL-3670: while a link is being made the URLs stay its own; typed ones are never replaced silently either.
+      if (typed || sending) {
         offered = (rec.result_urls || []).join('\n') === lines(ktUrls.value).join('\n') ? null : rec;
         setHint();
         return;

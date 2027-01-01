@@ -276,6 +276,43 @@ def test_keitaro_failure_leaves_generate_usable(response, message):
         browser.close()
 
 
+def test_a_link_in_progress_is_not_shown_under_a_newer_landing():
+    # ACL-3670: Create, close, reopen with a newer ready request: the answer belongs to the first landing.
+    sync_api = pytest.importorskip("playwright.sync_api")
+    first = _run(status="succeeded", result_urls=["https://root.example/first"])
+    newer = _run(rid=str(uuid.uuid4()), status="succeeded", result_urls=["https://root.example/newer"])
+    fake = Fake([first])
+    held = []
+    route = fake.route
+
+    def hold(r):
+        if r.request.url.endswith("/api/keitaro/tracking-link"):
+            return held.append(r)
+        return route(r)
+
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, hold, scripts=PROD, body=_body())
+        _open_kt(page)
+        _settle(page, f"{URLS_BOX} === 'https://root.example/first'")
+        page.fill("[data-keitaro-brand]", "Ecopetrol")
+        _create(page)
+        _settle(page, f"{KT_MSG} === 'Creating…'")
+        page.click("[data-keitaro-close]")
+        fake.rows = [newer, first]
+        with page.expect_response("**/api/limited-qa/requests"):
+            _open_kt(page)
+        page.get_by_role("button", name="Use the URLs of LP duplication request").wait_for()
+        assert page.evaluate(URLS_BOX) == "https://root.example/first"
+        held[0].fulfill(content_type="application/json", body=json.dumps({**LINK, "existing": False, "note": ""}))
+        page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
+        assert page.evaluate(URLS_BOX) == "https://root.example/first"
+        page.get_by_role("button", name="Use the URLs of LP duplication request").click()
+        assert page.evaluate(URLS_BOX) == "https://root.example/newer"
+        assert page.get_by_role("link", name=LINK["tracking_url"]).count() == 0
+        assert not errors, errors
+        browser.close()
+
+
 def test_new_link_fills_only_an_empty_tracking_link_field():
     """R8 [Q5-A, A9]: an empty field is filled (Save is still the buyer's); another link is never overwritten."""
     sync_api = pytest.importorskip("playwright.sync_api")
