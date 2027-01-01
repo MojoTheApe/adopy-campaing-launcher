@@ -462,3 +462,63 @@ def test_source_receipt_canonical_pointer(monkeypatch):
     with pytest.raises(ValueError,match='conflicting'):link.recorded_source(request,CONFIG,M,n)
     rows.pop();canonical['body']='Native merged: '+json.dumps(dict(merged,issues=[101]))
     with pytest.raises(ValueError,match='differs'):link.recorded_source(request,CONFIG,M,n)
+
+
+def test_exact_historical_verification_transfer(monkeypatch):
+    import hashlib
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from src.web import release_signing as signing
+    r=release
+    original={'kind':'delivery-verification','result':'passed','target':link.rules.policy(CONFIG)['delivery_target'],
+              'merge_shas':[r.HISTORICAL_SOURCE], 'release':{'tag':r.HISTORICAL_TAG,'repository':r.PREVIOUS_RELEASES,
+              'installer_sha256':r.HISTORICAL_INSTALLER[3]}}
+    digest=lambda b:hashlib.sha256(b).hexdigest()
+    monkeypatch.setattr(r,'HISTORICAL_RECEIPT_HASH',digest(json.dumps(original,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()))
+    manifest={'tag':r.HISTORICAL_TAG,'commit':r.HISTORICAL_SOURCE,'previous_tag':r.HISTORICAL_PREVIOUS_TAG,
+              'previous_release':{'tag':r.HISTORICAL_PREVIOUS_TAG,'release_id':r.HISTORICAL_PREVIOUS,'repository':r.PREVIOUS_RELEASES},
+              'installer':dict(zip(('name','id','size','sha256'),r.HISTORICAL_INSTALLER)),
+              'fixed':[{'issue':'ACL-1100','pull_requests':[123]}]}
+    key=Ed25519PrivateKey.generate(); key_id,pub=signing.pinned_entry(key)
+    monkeypatch.setattr(signing,'PINNED_PUBLIC_KEYS',{key_id:pub})
+    def assets(manifest, *, valid_signature=True):
+        raw=json.dumps(manifest).encode(); sig=signing.sign_manifest(raw,key if valid_signature else Ed25519PrivateKey.generate())
+        monkeypatch.setattr(r,'HISTORICAL_MANIFEST',('release.json',1,len(raw),digest(raw)))
+        monkeypatch.setattr(r,'HISTORICAL_SIGNATURE',('release.json.sig',2,len(sig),digest(sig)))
+        return raw,sig,[dict(name=a[0],id=a[1],size=a[2],digest='sha256:'+a[3]) for a in (r.HISTORICAL_MANIFEST,r.HISTORICAL_SIGNATURE,r.HISTORICAL_INSTALLER)]
+    raw,sig,metadata=assets(manifest)
+    run={'id':r.HISTORICAL_RUN,'head_sha':r.HISTORICAL_SOURCE,'head_branch':'main','path':'.github/workflows/complete-delivery.yml','event':'workflow_run','status':'completed','conclusion':'success','repository':{'id':link.REPO_ID},'head_repository':{'id':link.REPO_ID},'run_attempt':1}
+    job={'id':r.HISTORICAL_JOB,'run_id':r.HISTORICAL_RUN,'head_sha':r.HISTORICAL_SOURCE,'status':'completed','conclusion':'success'}
+    monkeypatch.setattr(r,'verification_job',lambda *args:(job,1))
+    root='repos/'+r.RELEASES
+    evidence_rows={link.API+f'/actions/runs/{r.HISTORICAL_RUN}':run,
+                  link.API+f'/actions/jobs/{r.HISTORICAL_JOB}/logs':'prefix TRACKER_DELIVERY_RECEIPT '+json.dumps(original),
+                  root+f'/releases/{r.HISTORICAL_RELEASE}':{'id':r.HISTORICAL_RELEASE,'tag_name':r.HISTORICAL_TAG,'draft':False,'prerelease':False,'assets':metadata},
+                  root+f'/releases/{r.HISTORICAL_PREVIOUS}':{'id':r.HISTORICAL_PREVIOUS,'tag_name':r.HISTORICAL_PREVIOUS_TAG,'draft':False,'prerelease':False},
+                  root+'/releases/assets/1':raw,root+'/releases/assets/2':sig,
+                  link.API+'/git/ref/tags/'+r.HISTORICAL_TAG:{'ref':'refs/tags/'+r.HISTORICAL_TAG,'object':{'type':'tag','sha':r.HISTORICAL_TAG_OBJECT}},
+                  link.API+'/git/tags/'+r.HISTORICAL_TAG_OBJECT:{'object':{'type':'commit','sha':r.HISTORICAL_SOURCE}},
+                  'repos/'+link.REPO:{'id':link.REPO_ID},'repos/'+r.github_repos.PREVIOUS_SOURCES[0]:{'id':link.REPO_ID},
+                  'repos/'+r.RELEASES:{'id':r.RELEASES_ID},'repos/'+r.PREVIOUS_RELEASES:{'id':r.RELEASES_ID}}
+    monkeypatch.setattr(link.rules,'tree',lambda *args:r.HISTORICAL_TREE)
+    check=lambda:r.historical_verification_proof(evidence_rows.__getitem__,CONFIG,r.HISTORICAL_RUN)
+    proof,_,_=check();assert proof['fixed_prs']=={'ACL-1100':[123]} and proof['signature']=='valid'
+    with pytest.raises(ValueError,match='recorded original'):
+        r.historical_verification_proof(evidence_rows.__getitem__,CONFIG,42)
+    for path,bad in [
+        ('repos/'+r.PREVIOUS_RELEASES,{'id':9}),
+        (root+f'/releases/{r.HISTORICAL_RELEASE}',{'id':9}),
+        (root+f'/releases/{r.HISTORICAL_PREVIOUS}',{'id':9}),
+        (root+'/releases/assets/1',b'changed'),
+        (link.API+'/git/tags/'+r.HISTORICAL_TAG_OBJECT,{'object':{'type':'commit','sha':MAIN}}),
+        (link.API+f'/actions/jobs/{r.HISTORICAL_JOB}/logs','prefix TRACKER_DELIVERY_RECEIPT '+json.dumps(dict(original,result='failed'))),
+    ]:
+        saved=evidence_rows[path];evidence_rows[path]=bad
+        with pytest.raises(ValueError):check()
+        evidence_rows[path]=saved
+    job['conclusion']='failure'
+    with pytest.raises(ValueError,match='did not pass'):check()
+    job['conclusion']='success'
+    raw,sig,metadata=assets(manifest,valid_signature=False)
+    evidence_rows.update({root+'/releases/assets/1':raw,root+'/releases/assets/2':sig})
+    evidence_rows[root+f'/releases/{r.HISTORICAL_RELEASE}']['assets']=metadata
+    with pytest.raises(ValueError,match='signature is invalid'):check()

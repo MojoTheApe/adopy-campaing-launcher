@@ -153,6 +153,13 @@ change approval. The existing CI job checks native linkage automatically.
   expired/unknown proof, policy mismatch or absent signed manifest coverage stays
   pending. Preserve all old history and existing release/installer controls. This
   recovery path is optional and is never part of ordinary new task delivery.
+  For the already published Dec26 stable release `.2550`, the original verified
+  Windows run `52012117442` is accepted only through this retained-delivery
+  route: exact original successful job and receipt, transferred numeric repository
+  and release IDs, unchanged installer asset digest, and exact signed manifest
+  bytes independently verified against the publisher key. The signed issue/PR
+  mapping and original frozen scope/ancestry remain mandatory. No new installer
+  or repeated Windows test is required for this historical reconciliation.
 
 ## One-time controlled cutover source (not a general workflow exception)
 

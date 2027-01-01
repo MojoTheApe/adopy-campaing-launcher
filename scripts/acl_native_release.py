@@ -140,6 +140,99 @@ def verification_proof(request,config,run_id):
     return proof,run,job
 
 
+# Narrow historical reconciliation: the original, successful Dec26 verifier
+# predates native fixed_prs evidence and the approved repository transfer.
+# These observed immutable identifiers only admit that already published package.
+HISTORICAL_RUN = 52012117442
+HISTORICAL_JOB = 160822789413
+HISTORICAL_SOURCE = '3f27e6869416afeb773b33a15516afb2bc97e2f6'
+HISTORICAL_TREE = 'b64d97086203cc18ab67062528c3ea2b50e7961b'
+HISTORICAL_TAG = 'acl-release-2026-12-26.2550'
+HISTORICAL_TAG_OBJECT = '8fb5c384ba92e461566982d2e02e1149b5391393'
+HISTORICAL_RELEASE = 498896843
+HISTORICAL_PREVIOUS = 489844863
+HISTORICAL_PREVIOUS_TAG = 'acl-release-2026-12-20.2428'
+HISTORICAL_RECEIPT_HASH = '3d8512caec986f01799205b55469250551f2f8f8ffa39c34d494af36de41a83e'
+HISTORICAL_INSTALLER = ('Adopy-Campaign-Launcher-Setup-2026-12-26.2550.exe',948813079,101673198,'74c8df4e612d69304ea1717fbe15d0d63ae5476f83f3b1814f245e5d7589a9ce')
+HISTORICAL_MANIFEST = ('release.json',948813081,6597,'aebbf846c42946376e6b5a06d7bcd63a4551a1506b2438bda16ed354fc33bd84')
+HISTORICAL_SIGNATURE = ('release.json.sig',948813075,177,'f9ade41aa11095221b60cec104c5d9b479f819c3bb924fad1fb2270e34f27242')
+
+
+def historical_verification_proof(request,config,run_id):
+    """Reconcile the exact original official Windows proof; never synthesize a log."""
+    from src.web import release_signing
+    link.need(run_id==HISTORICAL_RUN,'Only the recorded original historical verifier is supported')
+    run=request(link.API+f'/actions/runs/{run_id}')
+    link.need(run.get('id')==run_id and run.get('head_sha')==HISTORICAL_SOURCE
+              and run.get('head_branch')=='main' and run.get('path')=='.github/workflows/complete-delivery.yml'
+              and run.get('event')=='workflow_run' and run.get('status')=='completed' and run.get('conclusion')=='success'
+              and (run.get('repository') or {}).get('id')==link.REPO_ID
+              and (run.get('head_repository') or {}).get('id')==link.REPO_ID,
+              'Original authorized historical verifier identity differs')
+    job,_=verification_job(request,link.REPO,run_id,'Verify published Windows package',run.get('run_attempt'))
+    link.need(job.get('id')==HISTORICAL_JOB and job.get('run_id')==run_id and job.get('head_sha')==HISTORICAL_SOURCE
+              and job.get('status')=='completed' and job.get('conclusion')=='success',
+              'Original exact historical Windows verification did not pass')
+    log=request(link.API+f'/actions/jobs/{HISTORICAL_JOB}/logs')
+    link.need(isinstance(log,str) and len(log.encode())<=8*1024*1024,'Original historical verifier log unavailable')
+    rows=[json.loads(line.split('TRACKER_DELIVERY_RECEIPT ',1)[1],object_pairs_hook=link.unique_object)
+          for line in log.splitlines() if 'TRACKER_DELIVERY_RECEIPT ' in line]
+    link.need(len(rows)==1 and isinstance(rows[0],dict),'Unique original historical receipt required')
+    original=rows[0]; published=original.get('release') or {}
+    link.need(hashlib.sha256(json.dumps(original,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()==HISTORICAL_RECEIPT_HASH
+              and original.get('target')==link.rules.policy(config)['delivery_target']
+              and original.get('merge_shas')==[HISTORICAL_SOURCE] and published.get('tag')==HISTORICAL_TAG
+              and published.get('repository')==PREVIOUS_RELEASES and published.get('installer_sha256')==HISTORICAL_INSTALLER[3],
+              'Original historical receipt differs from the verified package')
+    for repo,ident in ((link.REPO,link.REPO_ID),(github_repos.PREVIOUS_SOURCES[0],link.REPO_ID),
+                       (RELEASES,RELEASES_ID),(PREVIOUS_RELEASES,RELEASES_ID)):
+        link.need(request('repos/'+repo).get('id')==ident,'Transferred repository identity differs')
+    root='repos/'+RELEASES
+    release=request(root+f'/releases/{HISTORICAL_RELEASE}')
+    previous=request(root+f'/releases/{HISTORICAL_PREVIOUS}')
+    for row,ident,tag in ((release,HISTORICAL_RELEASE,HISTORICAL_TAG),(previous,HISTORICAL_PREVIOUS,HISTORICAL_PREVIOUS_TAG)):
+        link.need(row.get('id')==ident and row.get('tag_name')==tag and row.get('draft') is False
+                  and row.get('prerelease') is False,'Original stable release identity differs')
+    def asset(spec, download=False):
+        name,ident,size,digest=spec
+        rows=[a for a in release.get('assets',[]) if a.get('name')==name or a.get('id')==ident]
+        link.need(len(rows)==1 and rows[0].get('name')==name and rows[0].get('id')==ident
+                  and rows[0].get('size')==size and rows[0].get('digest')=='sha256:'+digest,
+                  'Original published asset identity differs: '+name)
+        if download:
+            raw=request(root+f'/releases/assets/{ident}')
+            link.need(isinstance(raw,bytes) and len(raw)==size and hashlib.sha256(raw).hexdigest()==digest,
+                      'Original signed release asset bytes differ: '+name)
+            return raw
+    asset(HISTORICAL_INSTALLER)
+    raw=asset(HISTORICAL_MANIFEST,True); signature=asset(HISTORICAL_SIGNATURE,True)
+    link.need(release_signing.verify_manifest(raw,signature).valid,'Original published manifest signature is invalid')
+    manifest=json.loads(raw,object_pairs_hook=link.unique_object)
+    installer=manifest.get('installer') or {}; baseline=manifest.get('previous_release') or {}
+    link.need(manifest.get('tag')==HISTORICAL_TAG and manifest.get('commit')==HISTORICAL_SOURCE
+              and manifest.get('previous_tag')==HISTORICAL_PREVIOUS_TAG and baseline.get('tag')==HISTORICAL_PREVIOUS_TAG
+              and baseline.get('repository')==PREVIOUS_RELEASES and baseline.get('release_id')==HISTORICAL_PREVIOUS
+              and installer.get('name')==HISTORICAL_INSTALLER[0] and installer.get('size')==HISTORICAL_INSTALLER[2]
+              and installer.get('sha256')==HISTORICAL_INSTALLER[3], 'Original signed manifest package binding differs')
+    link.need(link.rules.tree(request,link.API,HISTORICAL_SOURCE)==HISTORICAL_TREE,'Original package source tree differs')
+    tag=request(link.API+'/git/ref/tags/'+HISTORICAL_TAG)
+    link.need(tag.get('ref')=='refs/tags/'+HISTORICAL_TAG and (tag.get('object') or {}).get('type')=='tag' and (tag.get('object') or {}).get('sha')==HISTORICAL_TAG_OBJECT,
+              'Original immutable release source tag differs')
+    tagged=request(link.API+'/git/tags/'+HISTORICAL_TAG_OBJECT).get('object') or {}
+    link.need(tagged.get('type')=='commit' and tagged.get('sha')==HISTORICAL_SOURCE,'Original source tag points elsewhere')
+    fixed={}
+    for item in manifest.get('fixed',[]):
+        issue=item.get('issue'); prs=item.get('pull_requests')
+        link.need(isinstance(issue,str) and re.fullmatch(r'ACL-[0-9]+[a-z]?',issue) and issue not in fixed
+                  and isinstance(prs,list) and prs and all(type(n) is int and n>0 for n in prs),
+                  'Original signed manifest fixed Issue/PR mapping is malformed')
+        fixed[issue]=prs
+    link.need(bool(fixed),'Original signed manifest has no fixed Issues')
+    # The old job receipt stays intact. The extra validated mapping comes from
+    # the exact independently signature-verified manifest, not from its old log.
+    return dict(original,tree_sha=HISTORICAL_TREE,signature='valid',fixed_issues=sorted(fixed),fixed_prs=fixed),run,job
+
+
 def issue_id(config,n):
     p=config['project']
     return p.get('legacy_task_ids',{}).get(str(n),f'ACL-{n+p["id_offset"]}')
@@ -169,7 +262,8 @@ def retained_delivery(request,config,manifest,numbers,claim_sha,run_id):
     """Complete only individually proven frozen legacy pending receipts; no new PR."""
     link.contract(config,request); link.frozen(request,manifest)
     link.require_integration(request,claim_sha)
-    proof,run,job=verification_proof(request,config,run_id); publication=proof['merge_shas'][0]
+    verifier=historical_verification_proof if run_id==HISTORICAL_RUN else verification_proof
+    proof,run,job=verifier(request,config,run_id); publication=proof['merge_shas'][0]
     current=link.ref(request,'main')
     # The current trusted manual workflow can verify an older actual stable tag;
     # the old package checkout and the verified producer are distinct identities.
@@ -201,13 +295,20 @@ def retained_delivery(request,config,manifest,numbers,claim_sha,run_id):
         results.append(dict(kind='delivery',issue=n,retained_state=manifest['tracker_state'],retained_receipt_sha256=hashlib.sha256(json.dumps(receipt,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()).hexdigest(),prior_sources=[{'pr':x['pr'],'merge_sha':x['merge_sha'],'tree_sha':x['tree_sha']} for x in sources],
                             release_source_sha=publication,release_tag=proof['release']['tag'],verify_run=run_id,verify_job=job['id'],
                             installer_sha256=proof['release']['installer_sha256']))
+    if run_id==HISTORICAL_RUN:
+        for result in results:
+            result.update(verification_source='historical-original-job-and-signed-manifest',
+                          release_id=HISTORICAL_RELEASE,manifest_asset_id=HISTORICAL_MANIFEST[1],
+                          manifest_sha256=HISTORICAL_MANIFEST[3],signature_asset_id=HISTORICAL_SIGNATURE[1])
     link.require_integration(request,claim_sha); link.frozen(request,manifest)
     return results
 
 
 def request(path):
     if path.endswith('/logs'):
-        return subprocess.check_output(['gh','api',path],text=True,timeout=90)
+        return subprocess.check_output(['gh','api','--allow-escape-sequences',path],text=True,timeout=90)
+    if path.startswith('repos/'+RELEASES+'/releases/assets/'):
+        return subprocess.check_output(['gh','api','-H','Accept: application/octet-stream',path],timeout=90)
     return link.github(path)
 
 
