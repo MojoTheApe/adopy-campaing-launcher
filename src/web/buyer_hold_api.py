@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from src.meta_campaign_agent.ad_account_map import same_name_row
 from src.web import buyer_holds, operational_auth, web_child
 
 router = APIRouter()
@@ -71,8 +72,10 @@ def account_state(account: str, team_row: Any = None) -> dict[str, Any]:
 
 def _taken(account: str) -> Any:
     """This person's own hold taken under exactly this name."""
-    return next((h for h in buyer_holds.by_email(web_child.web_user())
-                 if operational_auth.spelled(h.account) == operational_auth.spelled(account)), None)
+    holds = buyer_holds.by_email(web_child.web_user())
+    # ACL-3657: the exact name first; of two holds that differ by spaces only, neither is guessed.
+    name = same_name_row([h.account for h in holds], account)
+    return next((h for h in holds if name and h.account == name), None)
 
 
 def _gone_from_team(grant: Any, account: str, body: dict) -> JSONResponse | None:

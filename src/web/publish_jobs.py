@@ -2601,11 +2601,11 @@ def close_kept_window(account_label: str) -> dict[str, Any]:
     Same stop as `close_profile` (Multilogin API, never kill), refused while any run uses the profile.
     A window the queue does not know as kept is not closed from here.
     """
-    from src.web.operational_auth import spelled
+    from src.meta_campaign_agent.ad_account_map import same_name_row
 
     label = str(account_label or "").strip()
     # ACL-3657: the same comparison as take and return; what follows uses the spelling the window is kept under.
-    kept = next((a for a in _slots.kept_labels() if label and spelled(a) == spelled(label)), "")
+    kept = same_name_row(_slots.kept_labels(), label) if label else ""          # the exact name first, never a guess
     if kept.strip().lower() != label.lower():       # only the spaces differ: the stops below compare them exactly
         label = kept.strip() or label
     if not kept:
