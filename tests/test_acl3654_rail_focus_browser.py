@@ -10,6 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_acl3085_rail_duplicate_browser import _seed, browser, page  # noqa: E402,F401
 
 FOCUSED = """(sel) => document.activeElement === document.querySelector(sel)"""
+# ACL-3722: найти кнопку и сфокусировать её одним действием внутри страницы. Наполнение ящика перерисовывает рейл
+# ещё и позже (наблюдатель формы); между поиском узла и focus() отдельными вызовами он успевал замениться.
+FOCUS = """(sel) => document.querySelector(sel).focus({preventScroll: true})"""
 
 
 @pytest.mark.parametrize("selector", [
@@ -23,7 +26,7 @@ FOCUSED = """(sel) => document.activeElement === document.querySelector(sel)"""
 ])
 def test_focused_rail_button_keeps_focus_after_redraw(page, selector):
     _seed(page, count=2)
-    page.focus(selector)
+    page.evaluate(FOCUS, selector)
     assert page.evaluate(FOCUSED, selector)
     page.evaluate("cbTree.paint()")
     assert page.evaluate(FOCUSED, selector)
@@ -56,7 +59,8 @@ def test_redraws_do_not_move_a_scrolled_rail(page):
       const row = [...document.querySelectorAll('#cbd-body .cbd-camp')].find(c => c.getBoundingClientRect().top > box.top + 40);
       return '#cbd-body .cbd-camp[data-camp="' + row.dataset.camp + '"] .cbd-camp-row';
     }""")
-    page.locator(selector).evaluate("el => el.focus({preventScroll: true})")
+    page.evaluate("cbTree.paint()")     # перерисовка между выбором кнопки и фокусом - как в упавшем прогоне CI
+    page.evaluate(FOCUS, selector)
     for _ in range(6):
         page.evaluate("cbTree.paint()")
         page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -66,37 +70,52 @@ def test_redraws_do_not_move_a_scrolled_rail(page):
 def test_a_label_above_the_visible_rows_does_not_move_them_after_a_redraw(page):
     _seed(page, count=12)
     page.set_viewport_size({"width": 1280, "height": 600})
-    page.locator("#cbd-body .cbd-camp-row").nth(5).focus()
+    page.evaluate("document.querySelectorAll('#cbd-body .cbd-camp-row')[5].focus()")
     page.evaluate("document.getElementById('cbd-body').scrollTop = 300")
-    # Две перерисовки подряд, всё в одном вызове (между вызовами кадры идут сами): первая не снимает запрет
-    # раньше времени, вторая его не оставляет.
-    # Отложенные перерисовки после заполнения (наблюдатель формы) должны пройти: они тоже держат прокрутку.
-    page.wait_for_timeout(1000)
-    seen = page.evaluate("""async () => {
+    # Две перерисовки подряд: первая не снимает запрет раньше времени, вторая его не оставляет. Всё в одном
+    # вызове: кадры считаются от самих перерисовок.
+    held = page.evaluate("""async () => {
       const frame = () => new Promise(done => requestAnimationFrame(done));
-      const value = () => document.getElementById('cbd-body').style.overflowAnchor;
       cbTree.paint();
       await frame();
       cbTree.paint();
       await frame();
-      const held = value();
-      await frame(); await frame();
-      return [held, value()];
+      return document.getElementById('cbd-body').style.overflowAnchor;
     }""")
-    assert seen == ["none", ""]
-    page.wait_for_timeout(500)
+    assert held == "none"
+    page.wait_for_function("document.getElementById('cbd-body').style.overflowAnchor === ''")
     moved = page.evaluate("""async () => {
-      const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-      const box = document.getElementById('cbd-body').getBoundingClientRect();
-      const rows = [...document.querySelectorAll('#cbd-body .cbd-camp')];
-      const above = rows.filter(r => r.getBoundingClientRect().bottom < box.top).pop();
-      const seen = rows.find(r => r.getBoundingClientRect().top > box.top + 40);
-      const before = seen.getBoundingClientRect().top, height = above.getBoundingClientRect().height;
-      const label = above.querySelector('.cbd-camp-pub');
-      label.textContent = 'Published 14:05';
-      label.hidden = false;
-      await frame();
-      return {grew: above.getBoundingClientRect().height - height, moved: seen.getBoundingClientRect().top - before};
+      const frame = () => new Promise(done => requestAnimationFrame(done));
+      const body = document.getElementById('cbd-body');
+      for (;;) {
+        while (body.style.overflowAnchor !== '') await frame();
+        const box = body.getBoundingClientRect();
+        const rows = [...body.querySelectorAll('.cbd-camp')];
+        const above = rows.filter(r => r.getBoundingClientRect().bottom < box.top).pop();
+        const seen = rows.find(r => r.getBoundingClientRect().top > box.top + 40);
+        const before = seen.getBoundingClientRect().top, height = above.getBoundingClientRect().height;
+        const label = above.querySelector('.cbd-camp-pub');
+        label.textContent = 'Published 14:05';
+        label.hidden = false;
+        await frame(); await frame();
+        // Отложенная перерисовка успела заменить строки - мерить нечего, повторить на новых.
+        if (!above.isConnected) continue;
+        return {grew: above.getBoundingClientRect().height - height, moved: seen.getBoundingClientRect().top - before};
+      }
     }""")
     assert moved["grew"] > 10 and abs(moved["moved"]) < 1, moved
+
+
+@pytest.mark.parametrize("order", [
+    "cbTree.paint(); cbTree.paint();",
+    # Перерисовка изнутри перерисовки: вложенная застаёт фокус на body, внешняя всё равно возвращает его.
+    """const count = cbDrawer.setCount; let nested = 0;
+       cbDrawer.setCount = function (n) { count.apply(this, arguments); if (!nested++) cbTree.paint(); };
+       cbTree.paint(); cbDrawer.setCount = count; if (nested < 2) throw new Error('no nested redraw');""",
+], ids=["twice before the frames end", "inside another redraw"])
+def test_redraws_that_overlap_keep_the_focus(page, order):
+    _seed(page, count=2)
+    selector = "#cbd-body .cbd-camp:nth-child(2) .cbd-camp-row"
+    assert page.evaluate("([sel, order]) => { const q = () => document.querySelector(sel); q().focus(); "
+                         "new Function(order)(); return document.activeElement === q(); }", [selector, order])
 
