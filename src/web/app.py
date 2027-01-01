@@ -6103,9 +6103,15 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
     for n in notes:
         if n.get("reason") == "claimed":
             continue
-        if n.get("reason") == "not_moved":
+        if n.get("reason") == "not_moved" and n.get("like"):
+            lines.append(f"{n['account_name']} was not moved to your list: its name differs only in spaces from your "
+                         f"account {n['like']}. Its settings are kept on this computer; an admin can reassign it.")
+        elif n.get("reason") == "not_moved":
             lines.append(f"{n['account_name']} belongs to {n.get('by_name') or 'another buyer'} in the hub, so it was not "
                          "moved to your list. Its settings are kept on this computer; an admin can reassign it.")
+        elif n.get("reason") == "similar_names":
+            lines.append(f"{n['account_name']}: another account name differs from it only in spaces, so ACL could not tell "
+                         "whether they are one account. It moved and removed nothing for this one.")
         elif n.get("reason") == "differs":
             lines.append(f"{n['account_name']} was different on this computer and in the hub ({n.get('error')}). "
                          "ACL uses the hub values and did not change them.")
