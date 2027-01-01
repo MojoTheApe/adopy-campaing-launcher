@@ -163,7 +163,10 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
         except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
             log.warning("Account contents: the build history was not read (%s)", type(exc).__name__)
             state = "unavailable"
-    elif unlisted := [name for name in adsets if name not in matched]:     # all of them without a list of the team
+    # As for an own account: of several saved ad sets of one name the history is not asked. Without a list of the
+    # team nothing is matched, so all of them are asked for.
+    elif unlisted := [name for name in adsets if name not in matched
+                      and not (team is not None and any(a.get("campaign_id") for a in in_team(name)))]:
         try:
             names, whole = _history_names(df, account, _places(rows, unlisted))
             state = "ok" if whole else "incomplete"
