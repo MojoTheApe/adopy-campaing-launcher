@@ -125,8 +125,7 @@ def test_country_block_carries_the_read_button_and_one_tree():
 def test_opening_a_block_reads_nothing_from_meta():
     src = REPORT[REPORT.index("function amapCampaignMount("): REPORT.index("function amapPollSpend(")]
     assert "/campaign-inventory/read" not in src and "method:" not in src and "fetch(" not in src
-    assert "readAll(" in src                      # чтение — только в обработчике кнопки страны
-    assert "readAll" not in src[: src.index("function amapReadCampaigns(")]
+    assert "readAll" not in src and "queueRun" not in TABLE      # ACL-3636: чтение — только Retry аккаунта
 
 
 def _render_table() -> str:

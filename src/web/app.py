@@ -1044,13 +1044,11 @@ def _build_account_map_view(
 
     # Home «таблица как в Google»: состояние каждого аккаунта и счётчики. Только
     # сохранённые данные (статус кабинета, спенд периода) — ни Meta, ни Multilogin
-    # здесь не читаются. `rows` не переставляем (их же рисует Manage), для Home —
-    # отдельный порядок `rows_aov`.
+    # здесь не читаются.
     from src.web import account_state as _astate
 
     _own_view = {} if compare_only else _own_accounts_view(allowed, df, date_from, date_to, span)
     _own_label = _own_view.pop("own_label", None)
-    seen_accounts: dict[str, dict] = {}
     # ACL-2653: a profile held by a Facebook lock is shown from its hold (local file, no Meta call).
     _row_holds = _lock_holds(sorted({r["account"] for mc in countries for r in mc.get("rows") or []
                                      if r.get("account")}))
@@ -1059,8 +1057,6 @@ def _build_account_map_view(
             r["hold"] = _row_holds.get(r.get("account"))
             r["state"] = _astate.account_state(r)
             r["own"] = _own_label is None or _own_label(r["account"])
-            seen_accounts.setdefault(r["account"], r["state"])
-        mc["rows_aov"] = _astate.sort_rows(mc.get("rows") or [])
         mc["state_counts"] = _astate.state_counts(r["state"] for r in mc.get("rows") or [])
         mc["active"] = mc["state_counts"]["active"] > 0 and not mc.get("virtual")
         # ACL-3526: "Remove country" frees only the accounts that stand in no other country.
@@ -1070,9 +1066,6 @@ def _build_account_map_view(
         -float(((mc.get("book") or {}).get("spend") or mc.get("spend") or 0)),
         (mc["country"] or "").casefold(),
     ))
-    state_totals = _astate.state_counts(seen_accounts.values())
-    state_totals["countries_total"] = len(countries)
-    state_totals["countries_active"] = sum(1 for mc in countries if mc["active"])
 
     # ACL-1319: Available accounts — только те, с кем есть смысл работать.
     # `all_known` остаётся прежним: из него строятся выпадающие списки
@@ -1136,7 +1129,6 @@ def _build_account_map_view(
         "source_info": bi_compare.provenance(frame=period if period is not None else df) if df is not None else report.get("source_info"),
         # ACL-1654: строка Totals под странами.
         "totals": _amap_totals(countries, live),
-        "state_totals": state_totals,
         # ACL-1656: «Campaign managers» внизу Home.
         "cm_section": _amap_cm_section(report),
         "available": available,
@@ -1856,21 +1848,26 @@ def _flag_code(name: object) -> str:
 
 
 templates.env.filters["flag_code"] = _flag_code
-# ACL-3554: по этому ключу Home кладёт запуски в строку аккаунта (тот же ключ, что у чисел статистики).
-templates.env.filters["account_key"] = _account_names.account_key
 
 
-def _ct_own_accounts(amap):
-    """ACL-3627: the accounts of the map for the Company traffic feed."""
+def _ct_own_accounts(amap, role: str = ""):
+    """ACL-3627: the accounts of the map for the Company traffic feed.
+
+    ACL-3636: and who the person is, so that the feed shows them before the traffic is read."""
     from src.web import company_traffic
+    from src.web.buyer import default_cm
 
-    return company_traffic.own_accounts(amap)
+    out = company_traffic.own_accounts(amap)
+    me = default_cm()                   # the person, not the buyer picked in the header
+    out["me"] = {"key": me.strip().casefold(), "name": me} if me else None
+    out["lead"] = role == "team_lead"
+    for row in out["items"] + out.get("countries", []):
+        row["slug"] = _anchor_slug(row["country"])     # ACL-3636: the id of the country's Builder block and Manage
+    return out
 
 
 templates.env.filters["ct_own_accounts"] = _ct_own_accounts
 templates.env.globals["flag_codes"] = _FLAG_CODES
-from src.web.account_state import AOV_ROWS_COLLAPSED as _AOV_ROWS_COLLAPSED  # noqa: E402
-templates.env.globals["aov_rows_collapsed"] = _AOV_ROWS_COLLAPSED
 
 
 def _campaign_table_api() -> bool:
@@ -6566,25 +6563,6 @@ async def _best_builds_answer(fn, *args) -> JSONResponse:
         logging.getLogger(__name__).exception("best builds were not read")
         status, data = 500, {"error": "Best builds could not be read. Try again in a minute."}
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
-
-
-# ACL-3252 (T7): a team lead's watched buyers under each country on Home. Read-only proxies to the hub (T5) with the
-# user key; buyers' accounts are never written to the local map.
-@app.get("/api/buyer-groups/overview")
-async def api_buyer_groups_overview(request: Request) -> JSONResponse:
-    from src.web import buyer_groups
-
-    q = request.query_params
-    status, data = await asyncio.to_thread(buyer_groups.read_overview, q.get("from", ""), q.get("to", ""))
-    return JSONResponse(data, status_code=status)
-
-
-@app.get("/api/buyer-groups/campaigns")
-async def api_buyer_groups_campaigns(request: Request) -> JSONResponse:
-    from src.web import buyer_groups
-
-    status, data = await asyncio.to_thread(buyer_groups.read_campaigns, request.query_params.get("user_email", ""))
-    return JSONResponse(data, status_code=status)
 
 
 @app.post("/api/my-buyers/role")

@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from src.analysis_agent import bi_stats, cm_map, connection_settings
+from src.analysis_agent import account_names, bi_stats, cm_map, connection_settings
 from src.analysis_agent.analyze_fb_stats import compute_metrics, enrich_structure
 from src.analysis_agent.morning_report import build_morning_report
 from src.web import cache, company_traffic as ct, goals, my_buyers, user_accounts, web_child
@@ -446,7 +446,7 @@ def test_the_page_matches_accounts_by_the_key_the_statistics_use(env):
     from src.web.app import templates
 
     data = read()[1]
-    assert row(data, "set-1")["account_key"] == templates.env.filters["account_key"]("AccA")
+    assert row(data, "set-1")["account_key"] == account_names.account_key("AccA")
 
 
 # -- ACL-3633: accounts without spend ------------------------------------------
@@ -621,13 +621,13 @@ def test_own_accounts_carry_the_keys_the_traffic_rows_are_matched_by():
                                {"account": "Demo_A2"}))
     # ACL-3630: each item also carries what the actions of an own account need, without ids of profiles or proxies
     actions = {"key": "CR", "note": "", "has_profile": False, "act_id": "", "read_at": "|"}
-    assert got == {"available": True, "choices": [], "empty": False, "other_buyer": False,
-                   "countries": [{"country": "Costa Rica", "code": "CR", "key": "CR", "count": 2, "elsewhere": 0}],
+    assert got == {"available": True, "choices": [], "empty": False, "other_buyer": False, "reading": [],
+                   "countries": [{"country": "Costa Rica", "code": "CR", "market": "Latam", "key": "CR", "count": 2, "elsewhere": 0}],
                    "items": [
         {"country": "Costa Rica", "code": "CR", "market": "Latam", "account": "Demo_A1 CR", "alias": "Demo_B1",
-         "keys": ["demo_a1", "demo_b1"], "state": "issue", "status": "blocked", **actions},
+         "keys": ["demo_a1", "demo_b1"], "state": "issue", "status": "blocked", "why": "blocked", "next": "", "held": False, **actions},
         {"country": "Costa Rica", "code": "CR", "market": "Latam", "account": "Demo_A2", "alias": "",
-         "keys": ["demo_a2", "demo_a2"], "state": "unknown", "status": "", **actions}]}
+         "keys": ["demo_a2", "demo_a2"], "state": "unknown", "status": "", "why": "", "next": "", "held": False, **actions}]}
 
 
 @pytest.mark.parametrize("amap", [None, {"accounts_unavailable": True, "countries": []}])

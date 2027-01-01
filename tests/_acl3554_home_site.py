@@ -153,6 +153,8 @@ class Site:
         if path == "/api/company-traffic":
             self.asked.append(url.query)
             return r.fulfill(status=self.status, json=self.traffic)
+        if path == "/api/team-accounts":                # ACL-3636: a lead's page asks at once
+            return r.fulfill(json={"ok": True, "accounts": []})
         if path == "/warm/state":                       # the web dashboard: profiles can be opened from the page
             return r.fulfill(json={"available": True, "actions": True, "accounts": {}})
         if path == "/goals":

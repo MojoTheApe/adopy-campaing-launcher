@@ -330,7 +330,7 @@ def test_unknown_numbers_are_a_dash_with_a_reason_that_can_be_read_without_hover
     chip.press("Enter")
     expect(row.locator(".ct-why")).to_have_text(why)
     expect(chip).to_have_attribute("aria-expanded", "true")
-    expect(rows_of(box).nth(1).get_by_role("button", name="May be more")).to_be_visible()
+    expect(rows_of(box).last.get_by_role("button", name="May be more")).to_be_visible()             # the second campaign
     if width == 390:
         expect(row.locator(".ct-nums")).to_contain_text("— leads · — FTDs")
     page.evaluate("window.aclCompanyTraffic.takeAccounts(document)")
@@ -361,7 +361,7 @@ def test_own_actions_and_budget_stand_on_the_campaign_of_one_ad_set_and_on_the_a
     page = feed()
     box = opened(page, "Demo_AM01", "Peru")
     first = rows_of(box).first
-    expect(first.get_by_role("button")).to_have_text(["Raise budget", "Stop", "Duplicate"])
+    expect(first.locator("td").last.get_by_role("button")).to_have_text(["Raise budget", "Stop", "Duplicate"])
     expect(first.locator("td").nth(9)).to_have_text("$55")        # the ad set's daily budget
     first.get_by_role("button", name="Stop").click()
     expect(page.locator("dialog[open]")).to_contain_text("Invented refusal.")
@@ -372,7 +372,7 @@ def test_own_actions_and_budget_stand_on_the_campaign_of_one_ad_set_and_on_the_a
     tab(box, "Ads").click()
     expect(rows_of(box).get_by_role("button")).to_have_count(0)
     other = opened(page, "Demo_BO11", "Peru")
-    expect(rows_of(other).first.get_by_role("button")).to_have_text(["Duplicate"])
+    expect(rows_of(other).first.locator("td").last.get_by_role("button")).to_have_text(["Duplicate"])
     assert not [p for p in page.served.writes if "command" in p]
     assert not page.errors, page.errors
 
@@ -612,7 +612,7 @@ def test_different_goals_of_one_ad_set_give_no_goal(feed, goals, shown):
         return lambda data: {**data, "adsets": [{**a, "goal": goal} for a in data["adsets"]]}
     page.served.answers = {name: with_goal(goal) for name, goal in zip(names, goals)}
     page.evaluate("""() => { const real = window.aclFeedManage.panel;
-      window.aclFeedManage.panel = (...a) => { window.__data = a[2]; return real(...a); }; }""")
+      window.aclFeedManage.panel = (...a) => { window.__data = a[1]; return real(...a); }; }""")
     expect(rows_of(opened(page, "Demo_AM01", "Peru"))).to_have_count(1)
     assert len(page.served.contents) == 3
     assert page.evaluate("window.__data.adsets.map(a => a.goal)") == [shown]
@@ -736,7 +736,7 @@ def test_the_real_server_answer_is_drawn(feed, monkeypatch):
     page.served.made = real
     box = opened(page, "Demo_AM01", "Peru")
     expect(box.get_by_role("tab")).to_have_text(["Campaigns 1", "Ad sets 2", "Ads 2"])
-    expect(rows_of(box).locator("b")).to_have_text(["Campaign name not known"])
+    expect(rows_of(box).locator("b")).to_have_text(["Campaign name not known", "PE_Demo_Offer_1", "PE_Demo_Offer_2"])
     assert rows_of(box).locator("td").all_inner_texts()[1:4] == ["$620", "84", "9"]
     tab(box, "Ad sets").click()
     expect(rows_of(box).get_by_role("button", name="Stop")).to_have_count(2)

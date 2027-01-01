@@ -96,7 +96,8 @@ class Stand(managed.Stand):
                 return r.fulfill(status=409, json={"ok": False, "code": "window_open", "error": TAKE_WINDOW_OPEN})
             assert r.request.post_data_json["team"] is True          # never an own account of a similar name
             self.taken.append(r.request.post_data_json["account"])
-            return r.fulfill(json={"ok": True, "hold": {"held": True, "by": "Lead", "until": "18:00"}, "profile": {"account": TEAM}})
+            self.hold = {"known": True, "held": True, "mine": True, "by": "Lead", "until": "18:00"}     # the page asks again after it
+            return r.fulfill(json={"ok": True, "hold": self.hold, "profile": {"account": TEAM}})
         if path == "/warm/job/j1":
             return r.fulfill(json={"state": "done", "results": {TEAM: {
                 "ok": True, "state": "ok", "code": "", "status_read": "skipped", "status_reason": "team",

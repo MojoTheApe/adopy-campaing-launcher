@@ -145,8 +145,6 @@
       if (avail && typeof window.amapAvailApplyInactive === 'function') window.amapAvailApplyInactive(avail);
       if (typeof window.amapWatchOpen === 'function') window.amapWatchOpen();
       if (typeof window.amapSearchApply === 'function') window.amapSearchApply();
-      // ACL-3554: новые блоки пришли без фильтра, кнопок Open и строк запусков — дорисовать их.
-      if (typeof window.aovApply === 'function') window.aovApply();
       if (window.aclWarmHome) window.aclWarmHome.paint();
       document.dispatchEvent(new CustomEvent('acl:home-swapped'));
       return drawn || true;

@@ -26,8 +26,6 @@ ISSUE_STATUSES = frozenset({"restricted", "blocked", "review"})
 DEAD_STATUSES = frozenset({"disabled"})
 # ACL-2668 (решение 25): одно правило свежести статуса — STATUS_FRESH_HOURS (24 ч)
 # из status_resolve; своего порога в сутках здесь больше нет.
-#: Строк в блоке страны до «Show N more» (Expanded).
-AOV_ROWS_COLLAPSED = 15
 
 
 def _parse_day(value: str) -> date | None:
@@ -294,14 +292,3 @@ def state_counts(states) -> dict:
         out[s["key"]] += 1
     out["all"] = sum(out[k] for k in STATE_ORDER)
     return out
-
-
-def sort_rows(rows: list[dict]) -> list[dict]:
-    """Active → Issue → Dead → New → Unknown, внутри — по спенду убыв."""
-    def key(r):
-        try:
-            sp = float(r.get("spend") or 0)
-        except (TypeError, ValueError):
-            sp = 0.0
-        return (STATE_ORDER.index(r["state"]["key"]), -sp, str(r.get("account") or "").casefold())
-    return sorted(rows, key=key)

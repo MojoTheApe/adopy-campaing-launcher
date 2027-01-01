@@ -113,18 +113,6 @@
     P.ticked = true;
     if (first) P.ticks.add(fold(first.name));
   }
-  /* The Builder block of this account, of the campaign's country when the account stands there. */
-  function builderBlock(account, country) {
-    var found = Array.from(document.querySelectorAll('#aov .aov-block')).filter(function (block) {
-      return Array.from(block.querySelectorAll('tr.aov-row .aov-nm')).some(function (n) { return fold(n.textContent) === fold(account); });
-    });
-    var same = found.filter(function (block) {
-      var table = block.querySelector('table');
-      return table && fold(table.getAttribute('data-country-name')) === fold(country);
-    })[0] || found[0];
-    return same ? same.getAttribute('data-aov-slug') : '';
-  }
-
   /* -- campaigns and cards ------------------------------------------------- */
 
   function markOf(item) { return (item.got && item.got.campaign) || item.key; }
@@ -193,7 +181,7 @@
         item.got = got;
         throw Object.assign(new Error('changed'), { changed: true });
       }
-      var cid = builderBlock(name, item.row.country);
+      var cid = window.aclCompanyTraffic.builderSlug(name, item.row.country);
       if (!cid) throw new Error('The Builder block of ' + name + ' could not be opened. Try again.');
       return window.aclAddBuild(cid, name, got).then(function () {
         panel.made += 1;

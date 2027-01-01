@@ -52,31 +52,24 @@
     return d;
   }
 
-  function accountRow(label) {
-    return Array.from(document.querySelectorAll('#aov tr.aov-row')).filter(function (tr) {
-      var n = tr.querySelector('.aov-nm');
-      return n && fold(n.textContent) === fold(label);
-    })[0] || null;
-  }
-  /* "Open account": the country's Accounts page, where its profile is opened and refreshed. */
-  function openAccount(label) {
-    var tr = accountRow(label), block = tr && tr.closest('.aov-block'), go = block && block.querySelector('[data-aov-go]');
-    if (go) return go.click();
+  /* "Open account": its row in Company traffic, where its profile is opened; else the Accounts page. */
+  function openAccount(label, country) {
+    if (window.aclCompanyTraffic && window.aclCompanyTraffic.openAccount(label, country)) return;
     var link = document.querySelector('.sidebar-link[data-view="accounts"]');
     if (link) link.click();
   }
-  function explain(text, account, team) {
+  function explain(text, account, team, country) {
     dialog('Nothing was changed', function (d, button) {
       d.appendChild(el('p', text));
       button('Close');
-      if (account && !team) button('Open account', 'ha-pri', function () { openAccount(account); });
+      if (account && !team) button('Open account', 'ha-pri', function () { openAccount(account, country); });
     });
   }
 
   /* -- raise budget and stop ----------------------------------------------- */
 
   function say(row, text, tone, account) {
-    if (text) said[id(row)] = { text: text, tone: tone, account: account }; else delete said[id(row)];
+    if (text) said[id(row)] = { text: text, tone: tone, account: account, country: row.country }; else delete said[id(row)];
     document.querySelectorAll('.ct-actions').forEach(function (box) {
       if (box._haId === id(row)) paintSaid(box);
     });
@@ -85,14 +78,14 @@
     var s = said[box._haId], line = box.querySelector('.ha-said');
     if (line) line.remove();
     box.querySelectorAll('button[data-ha="raise"], button[data-ha="stop"]').forEach(function (b) { b.disabled = !!s && s.tone === 'busy'; });
-    if (!s) return;
+    if (!s || box.dataset.quiet) return;
     line = el('span', s.text, 'ha-said ha-' + s.tone);
     line.setAttribute('role', 'status');
     line.title = s.text;
     if (s.account) {
       var go = el('button', 'Open account', 'ha-b');
       go.type = 'button';
-      go.onclick = function () { openAccount(s.account); };
+      go.onclick = function () { openAccount(s.account, s.country); };
       line.append(' ', go);
     }
     box.appendChild(line);
@@ -178,13 +171,13 @@
       return read('/api/company-traffic/target', row, row.team ? { ref: row.team.assignment_ref } : null);
     }).then(function (got) {
       account = got.account || account;
-      if (!got.ok) { say(row, ''); return explain(got.reason, account, row.team); }
+      if (!got.ok) { say(row, ''); return explain(got.reason, account, row.team, row.country); }
       if (kind === 'stop') {
-        if (!got.stop.running) { say(row, ''); return explain('This campaign is already stopped.', account, row.team); }
+        if (!got.stop.running) { say(row, ''); return explain('This campaign is already stopped.', account, row.team, row.country); }
         return command(row, got, { command: 'set_status', value: 'PAUSED', targets: [{ level: got.stop.level, id: got.stop.id }] }, got.stop);
       }
       var b = got.budget;
-      if (!b) { say(row, ''); return explain('The budget of this campaign was not read. ' + (row.team ? 'It appears after the buyer refreshes the account.' : 'Open the account and refresh it.'), account, row.team); }
+      if (!b) { say(row, ''); return explain('The budget of this campaign was not read. ' + (row.team ? 'It appears after the buyer refreshes the account.' : 'Open the account and refresh it.'), account, row.team, row.country); }
       var what = b.kind === 'lifetime' ? 'lifetime budget' : 'daily budget';
       return window.acmCommands.home.editValue({
         title: 'Raise budget', label: 'New ' + what, currency: got.currency, value: '',
@@ -208,7 +201,7 @@
     window.aclDuplicatePanel.open([box ? Object.assign({}, row, { ad_sets: Number(box.dataset.sets) }) : row], button);
   }
 
-  /* -- one state for both parts ------------------------------------------- */
+  /* -- one state for the page --------------------------------------------- */
 
   /* The saved list of an account changed (a command here or in the campaign tree, a read, an answer of the queue):
      the statistics rows are drawn from it too. */
@@ -237,7 +230,7 @@
       var b = el('button', text, 'ha-b' + (cls ? ' ' + cls : ''));
       b.type = 'button';
       b.setAttribute('data-ha', kind);
-      b.setAttribute('data-f', 'ha:' + (box.closest('#aov') ? 'aov:' : '') + kind + ':' + box._haId);   // keeps the focus over redraws
+      b.setAttribute('data-f', 'ha:' + kind + ':' + box._haId + (box.dataset.place || ''));   // keeps the focus over redraws
       b.addEventListener('click', function () { action(row, b); });
       if (kind === 'stop') { b.title = stopsWhat(row); b.setAttribute('aria-label', 'Stop: ' + stopsWhat(row)); }
       box.appendChild(b);
@@ -251,34 +244,25 @@
       add('raise', 'Raise budget', row.advice === 'raise' ? 'ha-go' : '', function (r) { act(r, 'raise'); });
       add('stop', 'Stop', row.advice === 'stop' ? 'ha-no' : '', function (r) { act(r, 'stop'); });
     }
-    var line = box.closest('#aov tr.ct-launch');
-    if (line && phone.matches && box.parentNode !== line.cells[0]) line.cells[0].appendChild(box);
     add('duplicate', 'Duplicate', !managed && row.advice === 'raise' ? 'ha-go' : '', duplicate);
     // A row the statistics could not match to an ad set names nothing to act on.
     if (!row.matched) box.querySelectorAll('[data-ha="raise"], [data-ha="stop"]').forEach(function (b) { b.remove(); });
     paintSaid(box);
   }
 
-  /* On a phone the account table scrolls sideways; its actions go under the campaign name. */
-  var phone = window.matchMedia('(max-width: 600px)');
-  phone.addEventListener('change', function () { if (window.aclCompanyTraffic) window.aclCompanyTraffic.reload(); });
-
   var css = el('style');
   css.textContent =
     /* Three buttons stay on the one line of their row. */
-    '#ct-root td > .ct-actions, #aov td > .ct-actions { gap: 4px; }'
-    + '#ct-root td:has(> .ct-actions):not(.ct-in), #aov td:has(> .ct-actions):not(.ct-in) { padding-left: 2px; padding-right: 6px; }'
-    + '#ct-root td .ha-b, #aov td .ha-b { padding-left: 6px; padding-right: 6px; font-size: 12.5px; white-space: nowrap; }'
-    + '#ct-root .ha-b, #aov .ha-b { font: inherit; font-size: 13px; cursor: pointer; background: var(--adopy-surface); color: var(--adopy-text);'
+    '#ct-root td > .ct-actions { gap: 4px; }'
+    + '#ct-root td:has(> .ct-actions):not(.ct-in) { padding-left: 2px; padding-right: 6px; }'
+    + '#ct-root td .ha-b { padding-left: 6px; padding-right: 6px; font-size: 12.5px; white-space: nowrap; }'
+    + '#ct-root .ha-b { font: inherit; font-size: 13px; cursor: pointer; background: var(--adopy-surface); color: var(--adopy-text);'
     + ' border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 3px 9px; min-height: 30px; }'
-    + '#ct-root .ha-b.ha-go, #aov .ha-b.ha-go { background: var(--adopy-success); border-color: var(--adopy-success); color: var(--adopy-surface); }'
-    + '#ct-root .ha-b.ha-no, #aov .ha-b.ha-no { background: var(--adopy-danger); border-color: var(--adopy-danger); color: var(--adopy-surface); }'
-    + '#ct-root .ha-b:disabled, #aov .ha-b:disabled { opacity: .55; cursor: default; }'
+    + '#ct-root .ha-b.ha-go { background: var(--adopy-success); border-color: var(--adopy-success); color: var(--adopy-surface); }'
+    + '#ct-root .ha-b.ha-no { background: var(--adopy-danger); border-color: var(--adopy-danger); color: var(--adopy-surface); }'
+    + '#ct-root .ha-b:disabled { opacity: .55; cursor: default; }'
     + '.ha-said { flex-basis: 100%; text-align: right; white-space: normal; font-size: 12.5px; color: var(--adopy-text-muted); }'
     + '.ha-said.ha-bad { color: var(--adopy-danger); }'
-    + '@media (max-width: 600px) { #aov tr.ct-launch td.ct-in { white-space: normal; }'
-    + ' #aov tr.ct-launch td.ct-in .ct-actions { justify-content: flex-start; margin-top: 4px; max-width: 70vw; }'
-    + ' #aov tr.ct-launch td.ct-in .ha-said { text-align: left; } }'
     + '.ha-muted { color: var(--adopy-text-muted); font-size: 13px; }'
     + '.ha-dialog { border: 1px solid var(--adopy-border); border-radius: 10px; padding: 22px; width: min(470px, 92vw); background: var(--adopy-surface); color: var(--adopy-text); }'
     + '.ha-dialog h2 { margin: 0 0 8px; font-size: 1.05rem; } .ha-dialog p .ha-muted { display: block; }'

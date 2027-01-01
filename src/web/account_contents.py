@@ -107,6 +107,7 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     from src.web.app import resolve_period
     from src.web.buyer import default_cm
 
+    built = cache.cache_built_at()
     df = cache.loaded_statistics()
     date_from, date_to = resolve_period(df, date_from, date_to, span)
     available = df is not None and not df.empty
@@ -225,7 +226,9 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     read_at = [t for t in (getattr(s, "finished_at_utc", "") or getattr(s, "finished_at", "") for s in saved) if t]
     return {"period": {"from": date_from, "to": date_to}, "account": account, "buyer": buyer, "mine": mine,
             "team": team is not None, "team_error": team_error,
-            "stats_available": available, "currency": currency, "totals": _numbers(rows, available),
+            "stats_available": available,
+            # which report the numbers are of, as in the feed; "changed" when it did while they were being read
+            "stats_time": None if df is None else built if built == cache.cache_built_at() else "changed", "currency": currency, "totals": _numbers(rows, available),
             "names": state, "saved_at": min(read_at, default=None),
             "saved_partial": any(getattr(s, "state", "") == "partial" for s in saved),
             "campaigns": finish(tree.campaigns), "adsets": finish(tree.adsets), "ads": finish(tree.ads)}
