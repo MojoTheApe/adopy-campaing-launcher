@@ -118,20 +118,28 @@
     return '';
   }
 
-  function refuse(op, why) {
+  /* The ordinary confirmation; `note` says what it will do, `why` refuses it. */
+  function ask(op, note, why) {
     return new Promise(function (resolve) {
       var built = window.acmCommands.buildConfirmDialog(op), d = built.dialog;
-      built.confirmButton.disabled = true;
-      var note = el('p', why, 'acm-warn');
-      note.setAttribute('role', 'alert');
-      d.insertBefore(note, built.cancelButton.parentNode);
-      function done() { d.close(); d.remove(); resolve(false); }
-      built.cancelButton.addEventListener('click', done);
-      d.addEventListener('cancel', done);
+      function line(text, cls, role) {
+        if (!text) return;
+        var p = el('p', text, cls);
+        if (role) p.setAttribute('role', role);
+        d.insertBefore(p, built.cancelButton.parentNode);
+      }
+      line(note, 'acm-note');
+      line(why, 'acm-warn', 'alert');
+      if (why) built.confirmButton.disabled = true;
+      function done(yes) { d.close(); d.remove(); resolve(yes); }
+      built.confirmButton.addEventListener('click', function () { done(true); });
+      built.cancelButton.addEventListener('click', function () { done(false); });
+      d.addEventListener('cancel', function () { done(false); });
       document.body.appendChild(d);
       d.showModal();
     });
   }
+  window.aclHomeActions = { ask: ask };          // ACL-3631: the opened account of the feed asks the same way
 
   function command(row, got, request, target) {
     var home = window.acmCommands.home;
@@ -139,7 +147,7 @@
       onState: function (text) { say(row, text, 'busy'); },
       confirm: function (op) {
         var why = refusal(op, request, target);
-        return why ? refuse(op, why) : window.acmCommands.confirm(op);
+        return ask(op, request.command === 'set_status' ? stopsWhat(row) + '. The campaign itself is not switched.' : '', why);
       }
     }).then(function (res) {
       if (res.kind === 'cancelled') return say(row, '');
@@ -156,6 +164,9 @@
       return window.aclCompanyTraffic.reload();
     });
   }
+
+  /* «Stop» pauses the ad set, also on a campaign of one ad set: the button and the confirmation say so (ACL-3631). */
+  function stopsWhat(row) { return 'Stops the ad set ' + row.adset; }
 
   function act(row, kind) {
     if (said[id(row)] && said[id(row)].tone === 'busy') return;
@@ -292,10 +303,13 @@
       b.setAttribute('data-ha', kind);
       b.setAttribute('data-f', 'ha:' + (box.closest('#aov') ? 'aov:' : '') + kind + ':' + box._haId);   // keeps the focus over redraws
       b.addEventListener('click', function () { action(row); });
+      if (kind === 'stop') { b.title = stopsWhat(row); b.setAttribute('aria-label', 'Stop: ' + stopsWhat(row)); }
       box.appendChild(b);
     }
-    if (row.mine && row.stopped) box.appendChild(el('span', 'Stopped', 'ha-muted'));
-    else if (row.mine) {
+    // ACL-3631: a row of an opened account with a saved id has its own Raise budget and Stop, by that id.
+    var duplicateOnly = box.getAttribute('data-only') === 'duplicate';
+    if (row.mine && !duplicateOnly && row.stopped) box.appendChild(el('span', 'Stopped', 'ha-muted'));
+    else if (row.mine && !duplicateOnly) {
       add('raise', 'Raise budget', row.advice === 'raise' ? 'ha-go' : '', function (r) { act(r, 'raise'); });
       add('stop', 'Stop', row.advice === 'stop' ? 'ha-no' : '', function (r) { act(r, 'stop'); });
     }

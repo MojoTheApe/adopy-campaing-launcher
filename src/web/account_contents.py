@@ -179,6 +179,7 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
                       and {r["currency"] for r in own_rows} == {bi_compare.DEFAULT_SOURCE_CURRENCY})
             used = {r["currency"] for r in own_rows}
             out.append({**item, "currency": currency if not used else "" if len(used) > 1 else used.pop(), **numbers,
+                        "goal": target if judged else None,         # ACL-3631: the suggested raise is decided by it
                         "vs_goal_pct": round((numbers["cpa"] - target) * 100 / target, 1) if judged else None})
         # The most spend first, what has no name last.
         return sorted(out, key=lambda i: (i["name"] is None, -(i["spend"] or 0), str(i["name"]).casefold(), i["key"]))
@@ -268,7 +269,7 @@ def _parent_of(snap: Any, obj: dict) -> Optional[dict]:
 def _saved_campaign(tree: _Tree, snap: Any, obj: dict) -> dict:
     item = tree._put(tree.campaigns, f"c:{obj.get('id')}", None, str(obj.get("name") or "") or None,  # noqa: SLF001
                      unknown=False, budget=_money(snap, obj, "campaign", None))
-    item.update(_fields(obj))
+    item.update(_fields(obj), account=snap.account)
     return item
 
 
@@ -276,13 +277,13 @@ def _saved_adset(tree: _Tree, snap: Any, obj: dict) -> dict:
     parent = _parent_of(snap, obj)
     campaign = tree.campaign(None) if parent is None else _saved_campaign(tree, snap, parent)
     item = tree.adset(campaign, f"s:{obj.get('id')}", str(obj.get("name") or "") or None)
-    item.update(_fields(obj), budget=_money(snap, obj, "adset", parent))
+    item.update(_fields(obj), account=snap.account, budget=_money(snap, obj, "adset", parent))
     return item
 
 
 def _saved_ad(tree: _Tree, adset: dict, obj: dict) -> dict:
     item = tree._put(tree.ads, f"a:{obj.get('id')}", adset["key"], str(obj.get("name") or "") or None)  # noqa: SLF001
-    item.update(_fields(obj))
+    item.update(_fields(obj), account=adset["account"])         # ACL-3631: commands go to this saved list
     return item
 
 
