@@ -19,7 +19,7 @@ from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_builder_per_account import _render  # noqa: E402
-from test_drawer_review_browser import OFFLINE_FILES, add  # noqa: E402
+from test_drawer_review_browser import OFFLINE_FILES, add, wait_for_drawer  # noqa: E402
 
 REPORT = Path(__file__).resolve().parents[1] / "src/web/templates/report.html"
 
@@ -97,8 +97,8 @@ def _rail(p):
 
 
 def _settle(p):
-    """Ящик перерисовывается по наблюдателю формы через ~120 мс."""
-    p.wait_for_timeout(300)
+    """Ждём конца перерисовок ящика: по наблюдателю формы и после ответа проверки карточек."""
+    wait_for_drawer(p)
 
 
 def _dup_in_rail(p, n=0):

@@ -1,5 +1,88 @@
 # System history
 
+## ACL-3651 — A country removed from an account does not come back — 2026-12-31
+
+The company account list and the team list of the Hub showed the country of the assignment also after the buyer had
+removed it in ACM. Now it is left out for that buyer until the country is added again or the account is assigned again;
+"Mexico" and "MX" are one country. The assignment and the other buyers of the account do not change. The app now tells
+the Hub about a country it has just placed at once, so a removal right after the assignment reaches the Hub too.
+A second computer of the same person does not put the country back either.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2651).
+
+## ACL-3601 — Remove really removes; no hidden accounts — 2026-12-30
+
+An account is added or removed; there is no hidden state, counter or Hide/Unhide action. Remove on Accounts,
+Home and Available accounts takes the account out of every country and asset and removes the person's own
+assignment in the Hub (`POST /v1/my-accounts/remove`, soft, logged); while the Hub does not answer, the removal
+waits in a queue and the page says so. Removing accounts from a country in the Builder takes them out of that
+country on every computer. An account known only from the shared sheet or statistics is offered under Add.
+Old hidden marks change nothing by themselves; `scripts/acl_hidden_conversion.py` (dry run by default, saved copy,
+rollback) turns them into removals once, after the owner's approval. Order: Hub and migration 0023, conversion,
+site, app. [Task](https://github.com/maragents/adopy-campaing-launcher/issues/2601).
+
+The conversion keeps an account the person took into use again after the mark (assigned or added again, put into a
+country, or dates that cannot be compared), says why for each, and its rollback also restores the marks it cleared
+from kept accounts; adding through the new Hub voids an old mark. A removal needs a signed-in
+person. An account removed in an old Desktop version after the conversion comes back after the update and is removed
+again by the person.
+
+## ACL-3551 — A build refresh no longer runs before the page has loaded — 2026-12-29
+
+A build event that arrived while the page was still loading could call `cbFormKey` before it existed: a page error
+and one lost refresh of the build locks. The refresh is now kept and applied when the page is ready.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2551).
+
+## ACL-3255 — The builder rail shows the link state of each country — 2026-12-29
+
+An account with builder blocks in several countries showed one combined state in every country row. Each row now
+uses the tracking link of its own country, with the same wording and marks. One-country accounts look as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2255).
+
+## ACL-3640 — Shared limits for the direct JCloudFront search — 2026-12-30
+
+All employees search through one JCloudFront service account, so its limits now apply to the whole
+Hub. After HTTP 429 nobody calls the API until the pause ends, and one employee can start a limited
+number of calls per 10 minutes; saved answers are still served and an interrupted search continues.
+"Load more" survives a reload of unchanged data, internal errors leave a fixed line in the log, and
+a password or client secret shorter than 8 characters keeps the search off. Adds migration 0024.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2640).
+
+## ACL-3638 — Five more browser tests no longer fail at random — 2026-12-30
+
+One product fix: saved publish jobs coming from the server while the page was still loading raised
+"cbFormKey is not defined"; they are now taken up once the page is whole. In the tests: the drawer helper
+also waits for the card check and the redraw it causes, the publish button test waits for that check before
+it disables the button, and the Home duplicate test waits for the answer to its request.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2638).
+
+## ACL-3633 — Company traffic lists the accounts without spend — 2026-12-30
+
+Company traffic knew other buyers' accounts only from spend. The Hub has a new read-only route,
+`GET /v1/company-accounts`: every active signed-in person gets the assigned accounts with their country, without
+addresses, roles or profile data. `GET /api/company-traffic` adds `accounts_without_spend`: the accounts that have
+no traffic in the chosen period, once per buyer and with the countries set in ACM. An old or silent Hub gives `available: false` and changes nothing else.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2633).
+
+## ACL-3628 — Read the campaigns, ad sets and ads of one account — 2026-12-30
+
+`GET /api/company-traffic/account` returns the contents of any account of the company feed as three flat lists whose
+numbers add up to the account. The own account is joined with the saved campaign list (budgets, on/off); for another
+buyer the campaign names come from the Hub build history, and an ad set with no certain campaign has no name.
+When the Hub cut its list, `names` is "incomplete" and only names proven by the campaign id of the statistics are
+given. An own saved item that can have traffic not shown on it is `unsure`: without traffic of its own its numbers are
+unknown, not 0. Read-only: no Meta call and no profile. The screen does not use it yet.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2628).
+
+## ACL-3626 — Home: Check instead of Too early and Keep — 2026-12-30
+
+Company traffic marks a campaign Raise, Stop or Check, or not at all. Check is new: neither Raise nor Stop, and CPL
+above the country's `max_cpl` in `config/benchmarks.json`. It needs no CPA goal, and the Board card says why, for
+example "CPL $31 is above the $25 limit". Raise and Stop keep their limits. A campaign the saved list shows as stopped
+has no mark. The Board has a Check column, a second click on a pressed button shows all campaigns, and My campaigns
+below reads as before. `GET /api/company-traffic` now returns `max_cpl` for every country and `judged` and `early` for
+every row.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2626).
+
 ## ACL-3623 — Hub searches JCloudFront landings through the direct API — 2026-12-30
 
 ACM Hub reads stocks, landings and landing cards from the JCloudFront API itself and no longer calls

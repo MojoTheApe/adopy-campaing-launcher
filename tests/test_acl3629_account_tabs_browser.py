@@ -760,6 +760,19 @@ def test_the_opened_account_fits(feed, width, theme, font):
     assert not page.errors, page.errors
 
 
+def test_the_opened_account_fits_in_a_wider_font(feed):
+    """The font of a Linux computer is wider than each one here, so the letters are spread."""
+    page = feed(width=1366, font=FONTS[-1])
+    page.add_style_tag(content="#ct-root b, #ct-root .ct-under, #ct-root th, #ct-root .ct-tabs button { letter-spacing: .8px; }")
+    box = opened(page, "Demo_AM01", "Peru")
+    for name in ("Campaigns", "Ad sets", "Ads"):
+        tab(box, name).click()
+        assert rows_of(box).count()
+        assert box.locator(".ct-items").evaluate("""t => [...t.querySelectorAll('th, td')]
+          .filter(e => e.scrollWidth > e.clientWidth + 1 && !e.querySelector('.ct-sr')).map(e => e.innerText)""") == [], name
+    assert page.locator("#ct-body .ct-scroll").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+
+
 @pytest.mark.parametrize("font", FONTS)
 @pytest.mark.parametrize("width", [1600, 1366])
 def test_a_large_cpl_or_cpa_stays_one_number_in_the_tabs(feed, width, font):

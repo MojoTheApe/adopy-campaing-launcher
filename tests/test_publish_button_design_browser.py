@@ -72,6 +72,8 @@ def test_unavailable_and_running_controls_keep_readable_states(ui):
     add(p)
     ready(p)
     open_card(p, 0)
+    # Opening the card starts its check again, and the answer enables the button: let it arrive first.
+    ready(p)
     # Real preview invalidation disables the individual publishing control.
     p.evaluate("cbInvalidatePreview(document.querySelector('.cb-in-drawer'))")
     b = p.locator('.cb-in-drawer .cb-publish-btn')
