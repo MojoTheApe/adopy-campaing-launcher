@@ -782,13 +782,15 @@ def _now() -> str:
 
 
 def _entry_for(account: str):
-    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map, same_name_row
 
     entries = load_ad_account_map(paths.get_ad_account_map_path())
     from src.web import operational_auth
 
     # ACL-3635: аккаунт команды — из назначения Hub; карта могла ответить похожим именем
-    return operational_auth.entry_for(account, entries[account] if account in entries else None)
+    # ACL-3657: своя строка узнаётся так же, как при взятии профиля: без учёта регистра и числа пробелов
+    row = account if account in entries else same_name_row(entries, account)     # `in` also knows the name rules
+    return operational_auth.entry_for(account, entries[row] if row else None)
 
 
 class ProfileNotAttachable(RuntimeError):
