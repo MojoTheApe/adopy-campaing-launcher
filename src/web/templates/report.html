@@ -3119,7 +3119,8 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     .cbd-close:hover { color: var(--bad); border-color: var(--bad); }
     .cbd-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-    .cbd-body { flex: 1; overflow-y: auto; padding: var(--space-md); }
+    /* ACL-3654: без overflow-anchor перерисовка с фокусом на кнопке каждый раз чуть сдвигала список. */
+    .cbd-body { flex: 1; overflow-y: auto; overflow-anchor: none; padding: var(--space-md); }
     .cbd-empty {
       color: var(--muted); font-size: var(--adopy-text-table); line-height: 1.6;
       text-align: center; padding: var(--space-xl) var(--space-sm);
