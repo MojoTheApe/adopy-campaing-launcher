@@ -76,4 +76,9 @@ def is_visible(label: str, selected: str | None = None, tag_map: dict[str, str] 
 
     chosen = get_selected_cm() if selected is None else selected
     owner = owner_of(label, tag_map)
-    return owner is None or _key(owner) == _key(chosen)
+    if owner is None or _key(owner) == _key(chosen):
+        return True
+    # ACL-3620: строка с именем вошедшего — тоже своя в виде по умолчанию (второй человек на компьютере).
+    from src.web.buyer import default_cm, viewer_cm
+
+    return _key(chosen) == _key(default_cm()) and _key(owner) == _key(viewer_cm())
