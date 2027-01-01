@@ -154,3 +154,20 @@ def test_reuse_of_a_build_without_a_saved_card_keeps_target_cpa(restored):
     form, missing = best._composed(launch, "Asset")
     assert (form["fields"]["bid_strategy"], form["fields"]["target_cpa"]) == (TARGET_CPA, "20.5")
     assert "target_cpa" not in missing
+
+
+@pytest.mark.parametrize("currency,amounts,expected", [
+    ("USD", ["2050", "2050"], "20.5"), ("JPY", ["2050"], "2050"),
+    ("USD", ["2050", "3000"], ""), ("", ["2050"], ""), ("USD", [None], ""),
+])
+def test_reuse_of_a_collected_campaign_reads_meta_minor_units(currency, amounts, expected):
+    from types import SimpleNamespace
+    from src.web import best_builds as best
+
+    data = {"campaign": {"bid_strategy": TARGET_CPA, "target_cpa": amounts[0],
+                         "budget": {"type": "daily", "amount": 50, "currency": currency}}}
+    adsets = [SimpleNamespace(data={"sent": {"bid_amount": a}}, ads=[], name="x") for a in amounts]
+    launch = SimpleNamespace(data=data, restored=False, collected=True, adsets=adsets, name="x")
+    form, missing = best._composed(launch, "Asset")
+    assert form["fields"]["target_cpa"] == expected
+    assert ("target_cpa" in missing) is (expected == "")
