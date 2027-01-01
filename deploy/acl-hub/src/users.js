@@ -1,6 +1,7 @@
 // Юзеры и их аккаунты (ACL-2898): вход через Google, ключ юзера, «мои аккаунты», назначения админом.
 // Токен Google нигде не хранится и не логируется: он живёт только внутри handleSession.
 import { shareRows } from "./self_assign.js";
+import { linksForPerson } from "./countries.js";
 import { json } from "./respond.js";
 import { bearer, isOwner, sameSecret, sha256hex } from "./auth.js";
 import { verifyAccessJwt } from "./cf_access.js";
@@ -180,7 +181,11 @@ export async function handleMySettings(request, env) {
   const links = (await env.DB.prepare(
     "SELECT account_name, kind, value, removed_at, updated_at FROM user_links WHERE user_email = ? "
     + "ORDER BY account_name, kind, value").bind(user.email).all()).results;
-  const body = JSON.stringify({ hidden, links });
+  // ACL-3660: only this person's assignments decide what is sent about this person's countries.
+  const assignments = (await env.DB.prepare(
+    "SELECT account_name, country, assigned_at FROM account_assignments WHERE user_email = ? AND removed_at IS NULL "
+    + "ORDER BY account_name").bind(user.email).all()).results;
+  const body = JSON.stringify({ hidden, ...linksForPerson(links, assignments) });
   const etag = `"${(await sha256hex(body)).slice(0, 32)}"`;
   if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers: { etag } });
   return new Response(body, { headers: { "content-type": "application/json", etag } });
