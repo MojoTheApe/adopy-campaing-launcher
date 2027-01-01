@@ -437,3 +437,69 @@ test("adding a KLD account voids the old marks of both of its spellings", async 
   assert.deepEqual(await marked(ME), ["FacebookMKTOBFLJ600"]);
   assert.deepEqual(await marked(OTHER), ["KLD_BFL_J60"]);
 });
+
+test("ACL-3720: a new name that differs from an existing one only by spaces is refused and nothing is written", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "Acc  Mine");
+  await assignRow(env, OTHER, "Acc  Taken");
+  await assignRow(env, ME, "Acc  Gone", { removed: "2026-02-01" });
+  await assignRow(env, ME, "Acc Gone", { removed: "2026-02-01" });
+  const before = await allRows(env);
+  const out = await (await add(env, key, { rows: [ROW("Acc Mine"), ROW("acc taken")] })).json();
+  assert.deepEqual(out.results, [
+    { account_name: "Acc Mine", status: "taken", by_name: "Buyer One", similar_to: "Acc  Mine" },
+    { account_name: "acc taken", status: "taken", by_name: "Buyer Two", similar_to: "Acc  Taken" },
+  ]);
+  assert.deepEqual(await allRows(env), before);
+  // Their own stored row comes back, and another spelling by letter case is the same account as before.
+  const again = await (await add(env, key, { rows: [ROW("Acc Gone"), ROW("acc  mine")] })).json();
+  assert.deepEqual(again.results.map((r) => r.status), ["added", "already_mine"]);
+});
+
+test("ACL-3720: an admin cannot assign a twin name; Web still shares an account under another spacing", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, OTHER, "Acc  Taken");
+  const assign = (rows, share) => worker.fetch(new Request("https://hub/api/assignments", { method: "POST",
+    headers: { Authorization: `Bearer ${OWNER}` }, body: JSON.stringify({ user_email: ME, rows, ...(share ? { share } : {}) }) }), env);
+  const refused = await assign([{ account_name: "Acc Taken" }]);
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /"Acc {2}Taken" already exists/);
+  assert.equal((await rowsOf(env, ME)).length, 0);
+  const shared = await (await add(env, key, { share: true, rows: [{ account_name: "Acc Taken" }] })).json();
+  assert.equal(shared.results[0].status, "added");
+});
+
+test("ACL-3726: a twin by letter case only makes no second row", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, OTHER, "Acc Taken");
+  await assignRow(env, ME, "Acc Mine");
+  const before = await allRows(env);
+  const out = await (await add(env, key, { rows: [ROW("ACC TAKEN"), ROW("ACC MINE")] })).json();
+  assert.deepEqual(out.results, [
+    { account_name: "ACC TAKEN", status: "taken", by_name: "Buyer Two" },
+    { account_name: "ACC MINE", status: "already_mine" },
+  ]);
+  assert.deepEqual(await allRows(env), before);
+});
+
+test("ACL-3726: pairs that already exist can still be assigned, edited and removed", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "Acc  Pair");
+  await assignRow(env, ME, "Acc Pair");
+  const post = (path, body, token = key) => worker.fetch(new Request("https://hub" + path,
+    { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(body) }), env);
+
+  const again = await (await add(env, key, { rows: [ROW("Acc Pair"), ROW("Acc  Pair")] })).json();
+  assert.deepEqual(again.results.map((r) => r.status), ["already_mine", "already_mine"]);
+  const assigned = await post("/api/assignments", { user_email: ME, rows: [{ account_name: "Acc Pair" }] }, OWNER);
+  assert.equal(assigned.status, 200);
+
+  const edited = await post("/v1/my-accounts/binding", { account_name: "Acc  Pair", fields: { page_id: "p1" } });
+  assert.equal(edited.status, 200);
+  assert.deepEqual((await rowsOf(env, ME)).map((r) => [r.account_name, r.page_id]), [["Acc  Pair", "p1"], ["Acc Pair", null]]);
+
+  const removed = await post("/v1/my-accounts/remove", { account_names: ["Acc Pair"] });
+  assert.deepEqual((await removed.json()).removed, ["Acc Pair"]);
+  const left = (await rowsOf(env, ME)).filter((r) => !r.removed_at).map((r) => r.account_name);
+  assert.deepEqual(left, ["Acc  Pair"]);
+});

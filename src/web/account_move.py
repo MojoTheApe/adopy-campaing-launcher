@@ -346,6 +346,8 @@ def _offer(http: ua.Http, rows: list[dict]) -> tuple:
             got = answer["results"].get(ua._name_key(row["account_name"])) or {}
             if got.get("status") in ("added", "already_mine"):
                 added.append(row)
+            elif got.get("similar_to"):         # ACL-3720: a new twin name; the row stays on this computer
+                refused.append((row, ua.similar_refusal(got["similar_to"])))
             elif got.get("status") == "taken":
                 taken.append((row, got.get("by_name")))
             else:
