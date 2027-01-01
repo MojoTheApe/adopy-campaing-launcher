@@ -362,7 +362,7 @@ def add_own_budgets(rows: list[dict]) -> None:
     if not mine:
         return
     try:
-        saved = ci.saved_accounts()
+        saved = saved_here()
     except Exception:  # noqa: BLE001 - the numbers are still worth showing
         log.warning("Company traffic: the saved campaign lists were not read", exc_info=True)
         saved = []
@@ -386,6 +386,21 @@ def add_own_budgets(rows: list[dict]) -> None:
         r["stopped"] = _saved_stopped(snap, r)
         if r["stopped"]:
             r["advice"] = None
+
+
+def saved_here() -> list[str]:
+    """Accounts with a saved campaign list that the person looking may see.
+
+    ACL-3620: the lists are one file for the whole Desktop computer, so a second person who signs in sees only those of
+    the accounts on their own map."""
+    from config import signed_in
+    from src.analysis_agent import campaign_inventory as ci
+
+    saved = ci.saved_accounts()
+    if not signed_in.current() or not signed_in.tag():      # Web, signed out, or the computer's own person
+        return saved
+    own = {name.casefold() for name in _own_names()}
+    return [name for name in saved if name.casefold() in own]
 
 
 def _own_names() -> list[str]:
@@ -510,9 +525,14 @@ def _refusal(who: Optional[dict] = None) -> Optional[tuple[int, dict]]:
 
 
 def _viewer_goals(viewer: str) -> Optional[list[dict]]:
+    from config import signed_in
     from src.web import goals
+    from src.web.buyer import default_cm
 
     try:
+        # ACL-3620: в своей папке второй человек мог сохранить цели под именем компьютера («Logged as» по умолчанию).
+        if viewer and signed_in.tag() and not goals.has_stored(viewer) and goals.has_stored(default_cm()):
+            viewer = default_cm()
         return goals.for_cm(viewer, [])
     except Exception:  # noqa: BLE001 - the numbers are still worth showing
         log.warning("Company traffic: the viewer's goals were not read", exc_info=True)
@@ -537,11 +557,11 @@ def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, d
         from src.analysis_agent import account_names, cm_map
         from src.web import cache, company_teams, web_child
         from src.web.app import _filter_by_period, resolve_period
-        from src.web.buyer import default_cm
+        from src.web.buyer import viewer_cm
 
         df = cache.loaded_statistics()
         date_from, date_to = resolve_period(df, date_from, date_to, span)
-        viewer = default_cm()  # the person, not the buyer picked in the header
+        viewer = viewer_cm()  # the person, not the buyer picked in the header
         answer = build(_filter_by_period(df, date_from, date_to), _viewer_goals(viewer),
                        cm_map.load_cm_map().values(), viewer)
         join_teams(answer, company_teams.read())

@@ -77,7 +77,7 @@ def duplicate(country: str, account: str, adset: str, to: str) -> tuple[int, dic
 def _row(country: str, account: str, adset: str) -> dict:
     """The statistics of one launch: whose it is now, and its asset."""
     from src.web import cache
-    from src.web.buyer import default_cm
+    from src.web.buyer import viewer_cm
 
     df = cache.loaded_statistics()
     if df is None or df.empty or not adset.strip():
@@ -93,7 +93,7 @@ def _row(country: str, account: str, adset: str) -> dict:
     if "Date" in part.columns:
         part = part.sort_values("Date", kind="stable")
     last = part.iloc[-1]
-    viewer = (default_cm() or "").strip().casefold()
+    viewer = (viewer_cm() or "").strip().casefold()
     offer = last.get("Offer")
     title = ""
     if "Ad Title" in part.columns:
@@ -125,9 +125,7 @@ def _require_own_account(label: str) -> None:
 # -- the saved campaign list --------------------------------------------------
 
 def _saved(account: str, adset: str) -> tuple[list[str], list[str], list]:
-    from src.analysis_agent import campaign_inventory as ci
-
-    return ct.saved_for(account, adset, list(ci.saved_accounts()))
+    return ct.saved_for(account, adset, ct.saved_here())
 
 
 def _team_saved(ref: str, account: str, adset: str) -> tuple[list[str], list[str], list]:

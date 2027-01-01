@@ -146,6 +146,23 @@ def buyer_keys(emails, http=None) -> dict[str, str]:
         return {}
 
 
+def name_of(email: str, http=None) -> str:
+    """ACL-3620: the name the statistics use for the signed-in person, by the rules of the feed; "" = no name."""
+    try:
+        labels, match = _statistics_names(), _match(email)
+        if match in labels:
+            return labels[match]
+        key = user_accounts.load_key()
+        if user_accounts._email_of(key) != email:  # noqa: SLF001
+            return ""
+        data = _hub_answer(http or my_buyers._transport(), key, "/v1/company-teams", ("teams", "buyers"))
+        row = next((r for r in (data or {}).get("buyers") or [] if isinstance(r, dict) and r.get("match") == match), None)
+        return _buyer_name(row, labels, _claimed(labels)) if row else ""
+    except Exception as exc:  # noqa: BLE001 - without a name nothing is marked as the person's
+        log.warning("The signed-in buyer was not named: %s", type(exc).__name__)
+        return ""
+
+
 def read_accounts(http=None) -> dict:
     return _read(http, "/v1/company-accounts", ("accounts",), _accounts_result,
                  {"available": False, "accounts": [], "mapped_names": []}, "Company accounts")
