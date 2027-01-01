@@ -44,7 +44,7 @@
     /* ACL-3629: `openAccounts` and, under an advice, `shut` / `reopened` say how an account is open; `got` keeps the
        answers of one data set, `queue` and `busy` limit the reading, `tab` is the chosen tab of an account. */
     got: new Map(), queue: [], busy: 0, tab: new Map(), refocus: '',   // focus inside an account that is loading again
-    tree: new Map(),                    // account -> its opened campaigns and ad sets (ACL-3682)
+    tree: new Map(),                    // account -> its campaigns and ad sets opened (true) or closed (false) by hand (ACL-3682)
     own: '', accounts: [], island: null, ownMap: { available: true, items: [] },
     why: new Set(),                     // campaigns whose Check reason is open (ACL-3627)
     q: [],                              // words of the account search (ACL-3630)
@@ -430,8 +430,9 @@
 
   /* `sets`: how many ad sets the campaign has, of which this row is one (ACL-3632). `place`: the item under an opened
      campaign: the row can stand on the campaign too, and the focus tells the two apart. */
-  function actions(row, only, sets, place) {
-    return '<div class="ct-actions"' + (place ? ' data-place="' + esc(place) + '"' : '') + (only ? ' data-only="' + only + '"' : '') + (sets > 1 ? ' data-sets="' + sets + '"' : '') + ' data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
+  /* `quiet`: the box of a campaign with the row of one of its ad sets; what is said about that ad set stands at the ad set. */
+  function actions(row, only, sets, place, quiet) {
+    return '<div class="ct-actions"' + (place ? ' data-place="' + esc(place) + '"' : '') + (quiet ? ' data-quiet="1"' : '') + (only ? ' data-only="' + only + '"' : '') + (sets > 1 ? ' data-sets="' + sets + '"' : '') + ' data-i="' + S.data.rows.indexOf(row) + '" data-account="' + esc(row.account) + '" data-adset="' + esc(row.adset) +
       '" data-country="' + esc(row.country) + '" data-mine="' + (row.mine ? '1' : '0') + '" data-advice="' + esc(row.advice || '') + '"></div>';
   }
   function launchName(row) { return row.matched ? row.adset : 'Not matched to an ad set'; }
@@ -1196,9 +1197,10 @@
   }
 
   /* ACL-3682: the rows of a tab from top to bottom. On Campaigns an opened campaign is followed by its ad sets and an
-     opened ad set by its ads, found by the key of the parent; `rest` is the button for more of them. */
+     opened ad set by its ads, found by the key of the parent; `rest` is the button for more of them.
+     A campaign without a known name says nothing by itself, so it starts opened: the names of its ad sets are seen at once. */
   function rowsOf(e, kind, data) {
-    var out = [], tree = kind === 'campaigns', open = S.tree.get(e.key) || new Set(), under = new Map();
+    var out = [], tree = kind === 'campaigns', hand = S.tree.get(e.key) || new Map(), under = new Map();
     if (tree) data.adsets.concat(data.ads).forEach(function (x) {
       if (under.has(x.parent)) under.get(x.parent).push(x); else under.set(x.parent, [x]);
     });
@@ -1206,7 +1208,8 @@
       var shown = S.more[more] || ROWS;
       items.slice(0, shown).forEach(function (x) {
         var kids = tree && level !== 'ads' ? under.get(x.key) || [] : null;
-        var node = { kind: level, x: x, depth: depth, kids: kids && kids.length, open: !!(kids && kids.length) && open.has(x.key) };
+        var node = { kind: level, x: x, depth: depth, kids: kids && kids.length, open: !!(kids && kids.length) &&
+          (hand.has(x.key) ? hand.get(x.key) : level === 'campaigns' && x.name == null) };
         out.push(node);
         if (node.open) add(level === 'campaigns' ? 'adsets' : 'ads', kids, depth + 1, 'in:' + e.key + x.key);
       });
@@ -1254,7 +1257,7 @@
       // under an opened campaign its ad sets stand with their buttons
       end = (node.open ? '' : '<button type="button" class="ct-link" data-ct-tab="adsets" data-ct-of="' + esc(e.key) + '" data-f="to:' + esc(e.key + x.key) + '">' +
         (counts(elsewhere, true) || 'Actions') + ' <span class="ct-muted">on Ad sets</span></button>') +
-        (mixed ? '' : actions(elsewhere[0], 'duplicate', many));              // Raise and Stop stay on Ad sets
+        (mixed ? '' : actions(elsewhere[0], 'duplicate', many, '', true));              // Raise and Stop stay on Ad sets
     }
     if (manage) { end = manage.actions(x, rows.concat(elsewhere)) + end; budgetCell = manage.budget(x, budgetCell); }
     var name = x.name == null ? UNNAMED[kind] : x.name, under = underName(kind, x, data, node.depth);
@@ -1798,8 +1801,8 @@
         return;
       }
       else if (d.ctTree) {
-        if (!S.tree.has(d.ctOf)) S.tree.set(d.ctOf, new Set());
-        flip(S.tree.get(d.ctOf), d.ctTree);
+        if (!S.tree.has(d.ctOf)) S.tree.set(d.ctOf, new Map());
+        S.tree.get(d.ctOf).set(d.ctTree, t.getAttribute('aria-expanded') !== 'true');
       }
       else if (d.ctTab) { chooseTab(d.ctOf, d.ctTab); return; }
       else if (d.ctItems) {

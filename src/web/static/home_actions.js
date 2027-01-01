@@ -78,7 +78,7 @@
     var s = said[box._haId], line = box.querySelector('.ha-said');
     if (line) line.remove();
     box.querySelectorAll('button[data-ha="raise"], button[data-ha="stop"]').forEach(function (b) { b.disabled = !!s && s.tone === 'busy'; });
-    if (!s) return;
+    if (!s || box.dataset.quiet) return;
     line = el('span', s.text, 'ha-said ha-' + s.tone);
     line.setAttribute('role', 'status');
     line.title = s.text;

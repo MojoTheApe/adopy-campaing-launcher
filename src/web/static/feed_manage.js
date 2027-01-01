@@ -166,7 +166,7 @@
         if (!n) html += items.some(function (x) { return own(entry, x); }) ? '<span class="ct-muted">Tick rows to change several at once</span>' : '';
         else {
           var copies = withTraffic(entry, picked).length;
-          html += '<span class="ct-muted" role="status">' + n + ' ticked</span>' + act('on', 'Turn on') + act('off', 'Turn off') +
+          html += '<span class="ct-muted" role="status">' + n + ' ticked' + (waiting === entry ? '. Still being changed: wait for the result' : '') + '</span>' + act('on', 'Turn on') + act('off', 'Turn off') +
             (ads === n ? '' : act('bulkraise', 'Raise budget')) + (sets ? act('bid', 'Set bid') : '') +
             (ads === n ? '' : act('duplicate', 'Duplicate', copies ? '' : 'The ticked rows have no traffic to copy'));
         }
@@ -217,6 +217,13 @@
     rows.forEach(function (r) { [r.key, 'id:' + r.id].forEach(function (k) { if (yes) busy.add(k); else busy.delete(k); }); });
   }
   function taken(r) { return busy.has(r.key) || busy.has('id:' + r.id); }
+  /* Every ticked row is being changed already: the bar says so until a result comes or the ticks change. */
+  var waiting = '';
+  function wait(entry) { waiting = entry; feed.redraw(); }
+  function raising(entry, x) {
+    var o = owner(x, shown[entry].kinds[x.key], shown[entry].data);
+    return busy.has(id(entry, x.key)) || !!(o && busy.has('id:' + o.x.id));
+  }
 
   /* Only what Meta confirmed changes on the screen. */
   function apply(res) {
@@ -252,6 +259,7 @@
   }
   function done(rows, results) {
     hold(rows, false);
+    if (waiting === firstOf(rows)[0]) waiting = '';
     if (results.some(function (r) { return r && r.applied.length; }) && window.aclAccountRefresh) window.aclAccountRefresh.load();
     feed.redraw();
   }
@@ -259,6 +267,7 @@
   /* One command of one account: `note` says in the confirmation what it does. */
   function command(rows, request, note) {
     var home = window.acmCommands.home;
+    if (rows.length && rows.every(taken)) { wait(firstOf(rows)[0]); return; }
     rows = rows.filter(function (r) { return !taken(r); });
     if (!rows.length) return;
     var at = firstOf(rows), refocus = focusOf(at[0], at[1]), sent = false;
@@ -465,6 +474,7 @@
   function openBulkRaise(entry, anchorKey) {
     var s = shown[entry], picked = ticked(entry), node = box();
     if (!picked.length) return;
+    if (picked.every(function (x) { return raising(entry, x); })) { wait(entry); return; }
     start(node, { entry: entry, anchor: anchorKey }, 'Raise budget of the ticked rows');
     node.appendChild(el('div', 'Raise the budget of ' + picked.length + ' ticked by', 'ct-fm-what'));
     var percent = field('Raise in percent', 'ct-fm-pct'), go;
@@ -485,9 +495,8 @@
       var p = Number(percent.value), jobs = new Map(), shared = [];
       close(true);
       picked.forEach(function (x) {
-        if (busy.has(id(entry, x.key))) return;          // its own command is still running
+        if (raising(entry, x)) return;                   // a command for it or for its budget is still running
         var o = owner(x, s.kinds[x.key], s.data);
-        if (o && busy.has('id:' + o.x.id)) return;
         if (!o) { say([{ key: id(entry, x.key) }], 'Skipped: no budget to raise here', 'warn'); return; }
         var r = row(entry, o, x), had = jobs.get(r.id);
         if (o.shared && shared.indexOf(name(o.x)) === -1) shared.push(name(o.x));
@@ -577,6 +586,7 @@
   }
   function bid(entry) {
     var picked = ofKind(entry, ticked(entry), 'adsets'), rows = picked.map(function (x) { return row(entry, { x: x, level: 'adset' }, x); });
+    if (rows.length && rows.every(taken)) { wait(entry); return; }
     var currency = (picked.find(function (x) { return x.budget; }) || {}).budget;
     window.acmCommands.home.editValue({ title: 'Set bid', label: 'New bid', currency: (currency && currency.currency) || picked[0].currency || 'USD',
       value: '', hint: rows.length + ' ad sets. Ad sets without a manual bid are skipped.' }).then(function (v) {
@@ -603,6 +613,7 @@
     var x = key && itemOf(entry, key), s = shown[entry];
     if (x && what !== 'tick' && !own(entry, x)) { feed.redraw(); return; }      // drawn before the line got another account
     if (what === 'tick') {
+      waiting = '';
       if (t.checked) ticks.add(id(entry, key)); else ticks.delete(id(entry, key));
       feed.redraw();
     } else if (what === 'switch' && x) {

@@ -261,7 +261,9 @@
   .ct-table td.ct-cell { padding: 8px 8px 10px; }
   .ct-items, .ct-items tbody { display: block; width: 100%; }
   .ct-table .ct-items td { background: transparent; }
-  .ct-table .ct-items .ct-d1 td { padding-left: 22px; } .ct-table .ct-items .ct-d2 td { padding-left: 34px; }
+  #ct-root .ct-items .ct-it td:not(:first-child) { padding-left: 10px; } #ct-root .ct-items .ct-d1 td:not(:first-child) { padding-left: 22px; } #ct-root .ct-items .ct-d2 td:not(:first-child) { padding-left: 34px; }
+  /* A finger gets more room around the arrow than it takes in the row. */
+  #ct-root .ct-branch { position: relative; } .ct-branch::after { content: ""; position: absolute; inset: -9px -3px -9px -7px; }
   .ct-items .ct-actions { justify-content: flex-start; }
   .ct-left .ct-actions { margin-left: 0; }
   .ct-cline { grid-template-columns: minmax(0, 1fr); gap: 6px; }

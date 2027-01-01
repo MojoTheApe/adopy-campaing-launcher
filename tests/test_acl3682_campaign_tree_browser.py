@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 
 from tests import test_acl3629_account_tabs_browser as tabs
 from tests import test_acl3635_team_feed_browser as team
+from tests import test_acl3636_one_feed_browser as one
 from tests.test_acl3554_home_browser import FONTS
 from tests.test_acl3629_account_tabs_browser import inside, opened, rows_of, tab
 from tests.test_acl3630_account_actions_browser import acts
@@ -21,7 +22,7 @@ SHOTS = os.environ.get("ACL_SHOTS", "")
 OVER = "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
 ALPHA, BETA, S1, S2, S3, OLD = "c:100001", "c:100002", "s:200001", "s:200002", "s:200003", "s:name:Demo_Old"
 
-other_feed, team_feed = tabs.feed, team.feed
+other_feed, team_feed, stand = tabs.feed, team.feed, one.stand
 
 
 def arrow(box, key):
@@ -108,17 +109,97 @@ def test_campaigns_and_ad_sets_of_one_name_are_not_mixed(feed):
     expect(switch(box, S1)).to_have_attribute("aria-checked", "true")
 
 
-def test_ad_sets_of_an_unknown_campaign_open_under_it(feed):
-    def adjust(served):
-        served.data["campaigns"][1].update(name=None, id=None, budget=None)
-    page = feed(adjust=adjust)
+def nameless(served):
+    served.data["campaigns"][1].update(name=None, id=None, budget=None)
+
+
+def test_a_campaign_without_a_known_name_starts_opened(feed):
+    page = feed(adjust=nameless)
     box = own(page)
-    expect(row(box, BETA)).to_contain_text("Campaign name not known")
+    asked = len(page.served.contents)
+    expect(row(box, BETA).locator("b")).to_have_text("Campaign name not known")
+    expect(row(box, BETA).locator(".ct-kids")).to_have_text("3 ad sets")
+    expect(arrow(box, BETA)).to_have_attribute("aria-expanded", "true")
     expect(arrow(box, BETA)).to_have_attribute("aria-label", "Ad sets of the campaign Campaign name not known")
-    open_(box, BETA)
-    assert keys(box) == [ALPHA, BETA, S2, S3, OLD]
+    assert keys(box) == [ALPHA, BETA, S2, S3, OLD]                             # a campaign with a name starts closed
+    expect(row(box, S2).locator("b")).to_have_text(SET2)
     expect(switch(box, BETA)).to_have_count(0)
     expect(switch(box, S2)).to_be_visible()
+    assert len(page.served.contents) == asked
+
+
+def test_a_closed_campaign_without_a_name_stays_closed(feed):
+    page = feed(adjust=nameless)
+    box = own(page)
+    arrow(box, BETA).press("Enter")
+    expect(arrow(box, BETA)).to_have_attribute("aria-expanded", "false")
+    expect(arrow(box, BETA)).to_be_focused()
+    reread(page)
+    page.wait_for_timeout(300)
+    assert keys(box) == [ALPHA, BETA]
+    tab(box, "Ad sets").click()
+    tab(box, "Campaigns").click()
+    assert keys(box) == [ALPHA, BETA]
+    tabs.account(page, ACC, "Peru").click()
+    expect(rows_of(box)).to_have_count(0)
+    assert keys(own(page)) == [ALPHA, BETA]
+    open_(box, BETA)
+    reread(page)
+    page.wait_for_timeout(300)
+    assert keys(box) == [ALPHA, BETA, S2, S3, OLD]
+    assert not page.errors, page.errors
+
+
+def test_the_ad_sets_of_a_campaign_without_a_name_come_in_portions(feed):
+    def adjust(served):
+        nameless(served)
+        served.data["adsets"] += [saved(f"s:{i}", BETA, f"Demo set {i}", str(i)) for i in range(400000, 400040)]
+    page = feed(adjust=adjust)
+    box = own(page)
+    expect(row(box, BETA).locator(".ct-kids")).to_have_text("43 ad sets")
+    assert len(keys(box)) == 2 + 25
+    box.get_by_role("button", name="Show 18 more").click()
+    assert len(keys(box)) == 2 + 43
+    reread(page)
+    page.wait_for_timeout(300)
+    assert len(keys(box)) == 2 + 43
+
+
+def test_another_buyers_campaign_without_a_name_starts_opened(other_feed):
+    page = other_feed()
+
+    def unknown(data):
+        return {**data, "campaigns": [{**c, "name": None} for c in data["campaigns"]]}
+    page.served.answers = {"Demo_BO11": unknown}
+    box = opened(page, "Demo_BO11", "Peru")
+    first = rows_of(box).first.get_attribute("data-key")
+    expect(arrow(box, first)).to_have_attribute("aria-expanded", "true")
+    expect(row(box, "s:name:" + first[2:])).to_be_visible()
+    expect(box.locator('[role="switch"], [data-fm], input, [data-ha="raise"], [data-ha="stop"]')).to_have_count(0)
+
+
+def test_the_teams_campaign_without_a_name_starts_opened(team_feed):
+    page = team_feed(adjust=nameless)
+    acts(page, team.TEAM, "Peru")
+    box = opened(page, team.TEAM, "Peru")
+    assert keys(box) == [ALPHA, BETA, S2, S3, OLD]
+
+
+@pytest.mark.parametrize("width", [1600, 390])
+def test_a_stopped_account_shows_its_ad_set_name_at_once(feed, width):
+    def adjust(served):
+        served.data["campaigns"] = [{**served.data["campaigns"][1], "name": None, "id": None, "budget": None}]
+        served.data["adsets"] = [{**served.data["adsets"][0], "parent": BETA, "status": "PAUSED", "effective_status": "PAUSED"}]
+        served.data["ads"] = []
+    page = feed(width=width, adjust=adjust)
+    box = own(page)
+    expect(row(box, BETA).locator(".ct-kids")).to_have_text("1 ad set")
+    expect(row(box, S1).locator("b")).to_have_text(SET1)
+    assert page.evaluate(OVER) <= 0
+    if SHOTS:
+        page.mouse.move(0, 0)
+        page.locator("#ct-body tr.ct-acct").filter(has_text=ACC).first.evaluate("e => window.scrollTo(0, e.getBoundingClientRect().top + scrollY - 80)")
+        page.screenshot(path=os.path.join(SHOTS, f"no-name-{width}.png"))
 
 
 def test_many_ad_sets_are_shown_in_portions_under_their_campaign(feed):
@@ -273,6 +354,67 @@ def test_what_a_campaign_is_changing_cannot_be_sent_again_from_its_ad_set(feed):
     assert not page.errors, page.errors
 
 
+def test_ticked_rows_that_are_all_being_changed_say_so(feed):
+    page = feed()
+    held = []
+    page.route("**/campaign-commands/execute", lambda r: held.append(r))
+    box = own(page)
+    open_(box, ALPHA)
+    row(box, ALPHA).get_by_role("button", name="Stop").click()                # stops its only ad set
+    confirm(page)
+    tick(box, S1)
+    words = "1 ticked. Still being changed: wait for the result"
+    for name in ("Turn off", "Raise budget", "Set bid"):
+        row(box, S1).get_by_role("checkbox").uncheck()
+        tick(box, S1)
+        expect(bar(box).get_by_role("status")).to_have_text("1 ticked")
+        bar(box).get_by_role("button", name=name).click()
+        expect(bar(box).get_by_role("status")).to_have_text(words)
+    expect(window(page)).to_be_hidden()
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    assert len(sent(page)) == 1
+    page.wait_for_timeout(100)
+    held[0].fallback()
+    expect(bar(box).get_by_role("status")).to_have_text("1 ticked")
+    assert not page.errors, page.errors
+
+
+def test_a_campaign_budget_that_is_being_raised_is_left_out_of_a_bulk_raise(feed):
+    page = feed()
+    held = []
+    page.route("**/campaign-commands/execute", lambda r: held.append(r) if not held else r.fallback())
+    box = own(page)
+    open_(box, ALPHA, BETA)
+    row(box, S2).get_by_role("button", name="Raise budget").click()           # the budget of its campaign
+    window(page).get_by_role("button", name="+10%").click()
+    save(page).click()
+    confirm(page)
+    expect(budget(box, BETA)).to_have_attribute("aria-busy", "true")
+    tick(box, BETA)
+    tick(box, S1)
+    bar(box).get_by_role("button", name="Raise budget").click()
+    window(page).get_by_role("button", name="+10%").click()
+    save(page).click()
+    expect(dialog(page).locator("table.acm-diff tr")).to_have_count(1)
+    confirm(page)
+    expect(budget(box, S1)).to_have_text("$77 ✎")
+    assert [p[2] for p in sent(page)] == [[("campaign", "100002")], [("adset", "200001")]]
+
+
+def test_what_is_said_about_a_nested_ad_set_is_not_said_at_its_campaign(other_feed):
+    page = other_feed()                                                       # own rows without saved ids: the buttons of the statistics
+    page.served.answers["Demo_AM01"] = tabs.two_ad_sets
+    box = opened(page, "Demo_AM01", "Peru")
+    campaign = rows_of(box).first.get_attribute("data-key")
+    open_(box, campaign)
+    page.route("**/api/company-traffic/target*", lambda r: None)
+    nested = rows_of(box).nth(1)
+    nested.get_by_role("button", name="Stop").click()
+    expect(nested.locator(".ha-said")).to_have_text("Checking…")
+    expect(box.locator(".ha-said")).to_have_count(1)
+    expect(row(box, campaign).get_by_role("button", name="Duplicate")).to_be_visible()
+
+
 # -- staying open, the keyboard ------------------------------------------------------
 
 def test_open_rows_and_the_focus_survive_a_refresh_and_another_tab(feed):
@@ -339,9 +481,36 @@ def test_the_lead_manages_a_nested_ad_set_of_the_team(team_feed):
     assert not page.errors, page.errors
 
 
+def test_a_teams_opened_rows_go_with_the_account_to_its_country(stand):
+    page = stand(cls=team.Stand, held=True, lead=True)
+    one.country(page, "Team accounts")
+    one.account_line(page, team.TEAM).locator("[data-ct-account]").click()
+    box = inside(page, team.TEAM)
+    open_(box, ALPHA, S1)
+    page.release()
+    expect(page.locator('#ct-body [data-ct-country="Team accounts"]')).to_have_count(0)
+    box = inside(page, team.TEAM)
+    expect(arrow(box, S1)).to_have_attribute("aria-expanded", "true")
+    expect(row(box, "a:300001")).to_be_visible()
+    expect(arrow(box, BETA)).to_have_attribute("aria-expanded", "false")
+    assert not page.errors, page.errors
+
+
 # -- the look --------------------------------------------------------------------------
 
 LONG = "PE_Demo_Offer_with_a_long_name_Broad_25-65_Men_Android_Feed_Reels_2026-12-28_copy_2"
+
+
+# The arrow answers a finger 5 px outside it on the left and 7 px above and below; the checkbox and the switch keep their own places.
+TOUCH = """r => {
+  const a = r.querySelector('.ct-branch'), b = a.getBoundingClientRect(), mid = (b.left + b.right) / 2;
+  const at = (x, y) => document.elementFromPoint(x, y);
+  a.scrollIntoView({block: 'center'});
+  const n = a.getBoundingClientRect();
+  const tick = r.querySelector('[type=checkbox]'), sw = r.querySelector('[role=switch]'), t = tick.getBoundingClientRect(), s = sw.getBoundingClientRect();
+  return [at(n.left - 5, n.top + n.height / 2) === a && at(mid, n.top - 7) === a && at(mid, n.bottom + 7) === a,
+    at(t.right - 1, t.top + t.height / 2) === tick, at(s.left + 2, s.top + s.height / 2) === sw];
+}"""
 
 
 @pytest.mark.parametrize("width, theme", [(1600, ""), (1440, ""), (1366, "dark"), (390, "")])
@@ -363,6 +532,10 @@ def test_the_tree_fits_without_sideways_scroll(feed, width, theme, font):
     else:
         expect(row(box, "a:300001").locator(".ct-nums")).to_be_visible()
         expect(row(box, S1).get_by_role("button", name="Raise budget")).to_be_visible()
+        assert row(box, S1).evaluate(TOUCH) == [True, True, True]
+        for key in (ALPHA, S1, BETA, S2):                                     # the buttons stand under the numbers of their row
+            edges = row(box, key).evaluate("r => ['.ct-nums', 'button.ct-fm-bud', '.ct-last button'].map(s => r.querySelector(s)).filter(n => n).map(n => Math.round(n.getBoundingClientRect().left))")
+            assert len(edges) > 1 and len(set(edges)) == 1, (key, edges)
     left = [row(box, key).locator("b").first.evaluate(
         "b => { const r = document.createRange(); r.selectNodeContents(b); return r.getClientRects()[0].left; }") for key in (ALPHA, S1)]
     assert left[1] > left[0], "an ad set stands further in than its campaign"
