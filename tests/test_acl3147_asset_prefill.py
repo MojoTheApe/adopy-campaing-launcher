@@ -20,6 +20,7 @@ pytestmark = pytest.mark.usefixtures("generic_cm_map")
 
 BRAND = "document.querySelector('[data-keitaro-brand]').value"
 NOTE = "document.querySelector('[data-keitaro-brand-note]').textContent"
+PICKED = "From the account’s picked landing."
 
 
 # ---------------------------------------------------------------- server --
@@ -132,6 +133,10 @@ def _reopen(page):
 def test_the_landing_wins_over_the_last_used_asset(panel):
     page = panel(Hints(landings=[_landing("https://lp.example/a", "AssetOne"),
                                  _landing("https://lp.example/b", "assetone ", 2)], last="AssetOld"))
+    _shows(page, "AssetOne", PICKED)
+    page.fill("[data-keitaro-urls]", "https://lp.typed.example/other")   # typed by hand: not "the landing"
+    _shows(page, "AssetOne", PICKED)
+    page.fill("[data-keitaro-urls]", "https://lp.example/a")
     _shows(page, "AssetOne", "From the landing.")
 
 
@@ -177,7 +182,7 @@ def test_the_landing_used_by_the_lp_duplication_request_decides(panel):
 def test_what_the_person_typed_or_cleared_is_never_overwritten(panel, typed):
     fake = Hints(landings=[_landing("https://lp.example/a", "AssetOne")])
     page = panel(fake)
-    _shows(page, "AssetOne", "From the landing.")
+    _shows(page, "AssetOne", PICKED)
     page.fill("[data-keitaro-brand]", typed)
     fake.landings = [_landing("https://lp.example/a", "AssetNew")]
     _reopen(page)
@@ -185,10 +190,38 @@ def test_what_the_person_typed_or_cleared_is_never_overwritten(panel, typed):
     assert page.evaluate(BRAND) == typed and page.evaluate(NOTE) == ""
 
 
+def test_an_older_answer_does_not_replace_a_newer_one(panel):
+    # ACL-3670: closed and opened again before the first read of the landings answered.
+    held = []
+
+    class Slow(Hints):
+        def route(self, r):
+            if "/api/account-landings" in r.request.url and not held:
+                return held.append(r)
+            return super().route(r)
+
+    page = panel(Slow(landings=[_landing("https://lp.example/a", "AssetNew")]))
+    _reopen(page)
+    _shows(page, "AssetNew", PICKED)
+    held[0].fulfill(content_type="application/json",
+                    body=json.dumps({"ok": True, "landings": [_landing("https://lp.example/a", "AssetStale")]}))
+    page.wait_for_timeout(200)
+    assert page.evaluate(BRAND) == "AssetNew"
+
+
+def test_an_older_link_made_with_another_asset_is_not_remembered(cfg, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(keitaro, "create_tracking_link", FakeKeitaro())
+    keitaro_links.create_link(_data())
+    keitaro_links.create_link(_data(brand="AssetTwo", landing_urls=["https://lp.root.example/b"]))
+    got = keitaro_links.create_link(_data(brand="AssetThree"))   # the link made with AssetOne is returned
+    assert got["existing"] and got["note"]
+    assert _hint() == "AssetTwo"
+
+
 def test_the_prefilled_asset_is_sent_and_a_failed_read_changes_nothing(panel):
     fake = Hints(landings=[_landing("https://lp.example/a", "AssetOne")])
     page = panel(fake)
-    _shows(page, "AssetOne", "From the landing.")
+    _shows(page, "AssetOne", PICKED)
     fake.landings = None  # the next answer has no list
     _reopen(page)
     assert page.evaluate(BRAND) == "AssetOne"

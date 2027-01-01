@@ -10618,6 +10618,7 @@ window.cbTree = (function () {
   var REMOVE_UNDO_MS = 10000, HIDE_WAIT_MS = 15000;
   var SKIP_BUSY = 'being built now — wait for the run or press Stop';
   var removing = false, removeEntry = null, removeToastEl = null, removeToastTimer = 0;
+  var removeText = '';   /* ACL-3670: сообщение внизу рейла переживает перерисовку подвала */
 
   /* Аккаунт отмечен целиком: все его кампании отмечены. Аккаунт без кампаний
      в рейле не рисуется (см. paint), поэтому отметить его здесь нечем. */
@@ -10677,6 +10678,7 @@ window.cbTree = (function () {
   }
 
   function removeMsg(text) {
+    removeText = text || '';
     var msg = foot.querySelector('.cbd-remove-msg');
     if (!msg) return;
     msg.textContent = text || '';
@@ -10841,14 +10843,22 @@ window.cbTree = (function () {
       var list = byCountry[country];
       var names = list.map(function (a) { return a.account; });
       function takeRows() {
-        var building = [];
+        var building = [], drafts = [];
+        /* ACL-3670: черновик, добавленный только что, сохраняем до того, как строка уйдёт (автосохранение
+           через 400 мс уже не увидело бы его); открытую из этой строки форму сначала возвращаем в неё. */
+        if (BORROWED && list.some(function (a) { return a.form === BORROWED.form; })) closeCampaign();
+        keepTicks();
         list.forEach(function (a) {
           if (!a.row.isConnected) return;
           if (tickLocked({ form: a.form })) { building.push(a.account); return; }
+          /* ACL-3670: кампанию добавили, пока ждали ответа: черновик остаётся сохранённым, и это говорим. */
+          if (a.form.querySelector('.cb-slot')) drafts.push(a.account);
           entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
                                 country: a.country, account: a.account });
           a.row.remove();
         });
+        if (drafts.length) removeMsg(drafts.join(', ') + ' left the country. The new draft is kept: '
+          + 'put the account into the country again on Home to see it.');
         if (building.length) keepShown(building);
       }
       /* ACL-3195: сборка началась, пока hide ждал ответа. Строка остаётся на экране, значит и на
@@ -10872,20 +10882,28 @@ window.cbTree = (function () {
          снимаем ещё раз: первый unhide мог обогнать этот hide. */
       function late() {
         if (entry.used) {
-          answered(postPutBack(country, names)).catch(function (err) { unhideFailed(names, err); });
+          answered(postPutBack(country, names)).then(function () { if (!entry.running) removeMsg(''); },
+            function (err) { unhideFailed(names, err); });
           return;
         }
         removeMsg('');
         takeRows();
         paint();
       }
+      /* ACL-3670: пока hide не ответил, Undo не окончателен (reload потерял бы второй unhide). */
+      entry.running = (entry.running || 0) + 1;
+      function settled(then) {
+        return function (value) { entry.running -= 1; return then(value); };
+      }
       return window.cbBuilderHidden.send('hide', country, names, HIDE_WAIT_MS)
-      .then(function () {
+      .then(settled(function () {
         if (!entry.used) takeRows();   /* Undo нажали раньше ответа: строки не снимаем */
         return true;
-      }, function (err) {
-        if (!err.late) return failed(err);
-        err.late.then(late, failed);
+      }), function (err) {
+        if (!err.late) return settled(failed)(err);
+        err.late.then(settled(late), settled(function (e) {
+          if (entry.used) { if (!entry.running) removeMsg(''); } else failed(e);
+        }));
         removeMsg('No answer yet about removing ' + names.join(', ') + ' from the country. The builder updates when it arrives.');
         return false;
       });
@@ -10984,7 +11002,7 @@ window.cbTree = (function () {
       removeToast(campText, null, { warn: notes.length > 0, notes: notes });
       return Promise.resolve(true);
     }
-    removeToast(campText, null, { notes: ['Bringing the accounts back…'] });
+    removeToast(campText, null, { notes: ['Bringing the accounts back… Keep this page open until it finishes.'] });
     var waitHide = Promise.race([
       entry.hidePromise.then(function () { return null; }, function () { return null; }),
       new Promise(function (res) { setTimeout(res, HIDE_WAIT_MS); })
@@ -11023,6 +11041,11 @@ window.cbTree = (function () {
       });
       if (late.length) settleForms(late, entry, notes);
       if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
+      if (entry.running) {
+        var notFinal = 'Not final yet: the removal is still running. Keep this page open, or the account may stay removed.';
+        notes.push(notFinal);
+        removeMsg(notFinal);
+      }
       var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
       removeToast(entry.emptyAccount ? (shown.length ? 'Restored 1 account' : waiting ? 'Restoring the account' : 'Could not restore the account') : 'Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
         + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),
@@ -11560,6 +11583,7 @@ window.cbTree = (function () {
     if (landedMsg || (afterConnect && afterConnect.account)) footAdd = true;
     showFootAdd();
     showArchiveMessage();
+    removeMsg(removeText);
     var landed = landedMsg && foot.querySelector('.cbd-new-msg');
     if (landed && !landed.textContent) { landed.className = 'cbd-new-msg'; landed.textContent = landedMsg; }
     if (window.CB_QUEUE && window.CB_QUEUE.progress) showQueue(window.CB_QUEUE.progress);
@@ -17942,7 +17966,7 @@ async function amapUnlink(account, kind, value, anchor, onOk, shown) {
   /* ACL-142: «×» убирает аккаунт из ОДНОЙ страны, а выглядит как «удалить».
      Спрашиваем и говорим, что останется; удаление из ACL — отдельная кнопка. */
   if (!await aclConfirm('Take ' + account + ' out of ' + (shown || value) + '?' + String.fromCharCode(10, 10)
-    + 'The ' + kind + ' stays. The account stays in ACL with its Multilogin profile, proxy, '
+    + 'The ' + kind + ' stays. The account stays in ACM with its Multilogin profile, proxy, '
     + 'history and campaigns, and moves to Available accounts.', { okLabel: 'Take out', danger: true })) return;
   if (anchor) anchor.disabled = true;
   aclInlineError(anchor, '');
@@ -17960,10 +17984,10 @@ function aclRefusal(data, fallback) {
 }
 
 /* ACL-3601: что сказать, когда хаб не ответил: убрано здесь, уйдёт на хаб позже. */
-function aclRemovalWaits(names) {
+function aclRemovalWaits(names, app) {
   return 'Removed here. The ACL Hub did not answer, so it does not have '
     + (names.length === 1 ? 'this removal' : 'these ' + names.length + ' removals')
-    + ' yet. ACL sends it again on the next sync.';
+    + ' yet. ' + (app || 'ACL') + ' sends it again on the next sync.';
 }
 
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL. */
@@ -17985,7 +18009,7 @@ async function amapRemoveFromAcl(account, anchor, feed) {
     });
     var d = null; try { d = await r.json(); } catch (e) {}
     if (!d || !d.ok) { aclInlineError(anchor, aclRefusal(d, 'Could not remove the account')); return; }
-    if (d.waiting && d.waiting.length) await aclAlert(aclRemovalWaits(d.waiting));
+    if (d.waiting && d.waiting.length) await aclAlert(aclRemovalWaits(d.waiting, app));
     location.reload();
   } catch (e) { aclInlineError(anchor, String(e && e.message || e)); }
   finally {
@@ -27276,8 +27300,9 @@ function _doCbPublish(form) {
       + (r.acl ? 'It looks like an earlier attempt from ACL, so publishing makes a duplicate.'
                : 'It has no ACL tag.');
   }
-  /* One plain answer: can Publish create duplicates now. items: [{checked, reason, existing}] */
-  function rvDupVerdict(items) {
+  /* One plain answer: can Publish create duplicates now. items: [{checked, reason, existing}].
+     twins (ACL-3670): two cards of this publish had one name, so the later one goes out as «copy N». */
+  function rvDupVerdict(items, twins) {
     var acl = 0, other = 0, unchecked = 0, reused = 0;
     items.forEach(function (x) {
       if (!x.checked) unchecked++;
@@ -27288,6 +27313,7 @@ function _doCbPublish(form) {
       + ' like an earlier ACL attempt. Safe choice: Cancel and check Ads Manager first.' };
     if (unchecked) return { bad: false, text: 'Not every campaign was checked with Meta, so duplicates cannot be ruled out.' };
     if (other) return { bad: false, text: 'Some names are already taken on the account; publishing adds separate “copy” campaigns.' };
+    if (twins) return { bad: false, text: 'Two cards had the same name: publishing adds a separate “copy” campaign for the later one.' };
     if (reused) return { bad: false, text: 'Publishing now creates no duplicates: it reuses '
       + (reused === 1 ? 'a campaign' : reused + ' campaigns') + ' already on the account.' };
     return { bad: false, text: 'Publishing now creates no duplicates: Meta shows no other campaign with these names.' };
@@ -27651,13 +27677,28 @@ function _doCbPublish(form) {
       + esc(model.stale.join(', ')) + '.</strong> <button type="button" class="rv-btn" data-rv-again="1">Review again</button>'
       + lines + '<div>Nothing was sent. Review again shows the current values before you publish.</div></div>';
   }
+  /* ACL-3670: a card numbered because of its twin (`.cb-twin-n`, or still the same name) next to that twin. */
+  function twinsInPublish() {
+    return model.entries.some(function (e) {
+      var live = e.camps.filter(function (c) { return c._willCreate; });
+      return live.some(function (c) {
+        if (c.twin && !c.rep) return true;
+        var get = function (sel) { return (c.slot.querySelector(sel) || {}).value || ''; };
+        var tail = ' copy ' + get('.cb-twin-n'), was = get('.cb-twin-was');
+        if (c.name.slice(-tail.length) !== tail) return false;
+        /* двойник копии ⧉: прежнее имя было «X copy k», номер k запомнен в `.cb-twin-was` */
+        var base = c.name.slice(0, -tail.length) + (was ? ' copy ' + was : '');
+        return live.some(function (o) { return o !== c && o.name === base; });
+      });
+    });
+  }
   function dupHtml(ev) {
     if (model.checking || !ev.create.length) return '';
     var v = rvDupVerdict(ev.create.map(function (x) {
       var hit = hitOf(x.c), sum = summaryOf(x.c);
       return { checked: checkedOk(x.c), reason: hit && hit.result && hit.result.name_reason,
         existing: !!(sum && sum.existing) };
-    }));
+    }), twinsInPublish());
     return '<div class="pc-note rv-dup' + (v.bad ? ' pc-block' : '') + '">' + esc(v.text) + '</div>';
   }
 

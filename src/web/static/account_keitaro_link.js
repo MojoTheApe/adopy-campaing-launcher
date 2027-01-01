@@ -137,6 +137,7 @@
     var autoUrls = null;      // the text this script put in the box; anything else was typed
     // ACL-3147: the account's picked landings and this person's last used asset; null until read
     var picked = null, lastAsset = '';
+    var assetRequest = 0;     // ACL-3670: only the newest read counts (a quick close and reopen)
     var brandTouched = false;  // typed, picked or cleared by the person: nothing writes the field again
     var shown = null;         // the link shown in the result, with the inputs it was made from
     var sending = false, sentManager = '';
@@ -333,9 +334,9 @@
       ktSay('Copy failed. Select the link and copy it.', true);
     }
     // ACL-3177 [Q5-A, A9]: the row's Tracking link is filled only when empty; the buyer still presses Save there.
-    function offerToField(url) {
-      var field = trackingField();
-      if (!field || !url) return '';
+    // ACL-3670: `field` is the one the buyer was in when Create was pressed, never one chosen since.
+    function offerToField(url, field) {
+      if (!field || !field.isConnected || !url) return '';
       var now = field.value.trim();
       if (!now) {
         field.value = url;
@@ -420,7 +421,8 @@
         }
         return;
       }
-      if (typed) {  // never replace typed URLs silently: offer them with a button
+      // ACL-3670: while a link is being made the URLs stay its own; typed ones are never replaced silently either.
+      if (typed || sending) {
         offered = (rec.result_urls || []).join('\n') === lines(ktUrls.value).join('\n') ? null : rec;
         setHint();
         return;
@@ -463,14 +465,17 @@
       }
       if (ktBrandNote) {
         ktBrandNote.textContent = differ ? 'The landings have different assets (' + assets.join(', ') + '). Choose one.'
-          : !value ? '' : assets.length ? 'From the landing.' : 'Last used by you for this account.';
+          : !value ? '' : !assets.length ? 'Last used by you for this account.'
+          : matched.length ? 'From the landing.' : 'From the account’s picked landing.';
         ktBrandNote.classList.toggle('cb-lqa-bad', differ);
       }
       syncGo();
     }
     function readAsset() {
       var body = new FormData(); body.append('account_label', account); if (revision) body.append('workspace_revision', revision); body.append('op', 'get');
+      var mine = ++assetRequest;
       fetch('/api/account-landings', {method: 'POST', body: body}).then(readJson).then(function (x) {
+        if (mine !== assetRequest) return;
         if (!x[0] || !Array.isArray(x[1].landings)) throw new Error('HTTP ' + x[2]);
         picked = x[1].landings;
         lastAsset = text(x[1].last_asset);
@@ -548,7 +553,7 @@
                   domain_id: String(match.id), requester_id: ktCode(), source: record ? 'generated' : 'manual'};
       if (record) body.request_id = record.request_id;
       if (force) body.force = true;
-      var made = current();
+      var made = current(), target = trackingField();
       sentManager = ktManager.value;
       sending = true; lock(true); ktSay('Creating…');
       if (revision) body.workspace_revision = revision;
@@ -561,7 +566,7 @@
             var url = showLink(x[1]);
             shown.inputs = made;
             var said = x[1].existing ? (text(x[1].note) || 'This link was created earlier.') : 'Tracking link created.';
-            ktSay(said + offerToField(url), !!text(x[1].note));
+            ktSay(said + offerToField(url, target), !!text(x[1].note));
             syncGo();
             return;
           }
