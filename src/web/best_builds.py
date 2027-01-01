@@ -357,6 +357,16 @@ def _find(files: Library, x: bb.Launch, ad: bb.Ad | None, ref: tuple[str, str, s
     return files.find(*ref)
 
 
+def _collected_target(x: bb.Launch) -> Any:
+    """ACL-3316: a collected record (ACL-3559) holds Meta's bid_amount, in minor units of the account currency.
+    Ad sets with different amounts, or an unknown currency, leave the field open."""
+    from src.web.meta_compositions import _money
+
+    amounts = {(s.data.get("sent") or {}).get("bid_amount") for s in x.adsets}
+    budget = (x.data.get("campaign") or {}).get("budget") or {}
+    return _money(amounts.pop(), str(budget.get("currency") or "")) if len(amounts) == 1 else None
+
+
 def _composed(x: bb.Launch, asset: str) -> tuple[dict, list[str]]:
     """Карточка из состава кампании: у старых кампаний формы нет, у слишком больших записей она не сохранена."""
     spec = x.data.get("spec") if x.restored else None
@@ -370,7 +380,8 @@ def _composed(x: bb.Launch, asset: str) -> tuple[dict, list[str]]:
         lifetime, amount = budget.get("type") == "lifetime", budget.get("amount")
     bidding = spec if spec is not None else x.data.get("campaign") or {}
     if bidding.get("bid_strategy") == "COST_CAP":
-        fields.update(bid_strategy="COST_CAP", target_cpa=str(bidding.get("target_cpa") or ""))
+        target = _collected_target(x) if getattr(x, "collected", False) else bidding.get("target_cpa")
+        fields.update(bid_strategy="COST_CAP", target_cpa=str(target or ""))
         missing += [] if fields["target_cpa"] else ["target_cpa"]
     fields["budget_type"] = "lifetime" if lifetime else "daily"
     fields["budget"] = _number(amount) if amount else ""
