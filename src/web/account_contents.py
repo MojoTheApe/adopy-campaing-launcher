@@ -4,7 +4,7 @@ The numbers are the statistics rows the feed sums for this buyer and account (``
 also split by ad title, so every level adds up to the account. The viewer's own account is joined with the campaign
 list saved earlier; for another buyer only campaign names are taken from the Hub build history, chosen by the rules of
 Home's Duplicate. A name that is not certain is not given: the ad set goes to the campaign without a name. ``names`` says
-"incomplete" when the Hub cut its list: only names the statistics prove by campaign id are given then.
+"incomplete" when a part of the Hub's list was not loaded: only names the statistics prove by campaign id are given then.
 ``unsure`` marks an own saved item that can have more traffic than it shows; with no traffic of its own its numbers are
 None, not 0. Traffic without an ad set or ad name stays in the unknown item and makes no other item ``unsure``.
 Only saved data is read: nothing goes to Meta, no profile is opened and nothing is written.
@@ -12,12 +12,13 @@ Only saved data is read: nothing goes to Meta, no profile is opened and nothing 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import threading
 import time
 from datetime import date
-from typing import Any, Optional
-from urllib.parse import urlencode
+from typing import Any, Iterable, Optional
+from urllib.parse import quote, urlencode
 
 from src.analysis_agent import account_names, bi_compare, campaign_inventory as ci, metric_columns
 from src.analysis_agent import best_builds as bb
@@ -37,14 +38,20 @@ _GONE = ("DELETED", "ARCHIVED")
 HISTORY_S = 60.0            # accounts of a country are opened one after another; its history can be megabytes
 HISTORY_FAILED_S = 5.0
 HISTORY_KEPT = 4
+HISTORY_PARTS = 10          # the Hub gives a large history in parts (ACL-3653); no more parts and no new one after
+HISTORY_PARTS_S = 20.0      # this time: what was read is shown, and the answer says that the rest is not loaded
+HISTORY_CHARS = 32_000_000  # JSON of all kept histories together; in memory it takes about 4 times as much
 _history_lock = threading.Lock()        # of the dictionary only
-_history: dict[str, tuple[float, Any]] = {}     # session and path -> (until, answer or None = not read), the oldest first
+_history: dict[str, tuple[float, Any, int]] = {}    # session and path -> (until, answer or None = not read, its size), the oldest first
 _reading = [threading.Lock() for _ in range(16)]        # one answer is asked once; other countries do not wait for it
 
 
 def read(account: str, buyer: str, country: str = "", date_from: str = "", date_to: str = "",
-         span: str = "") -> tuple[int, dict]:
-    """(HTTP status, JSON). Blocking: call it outside the event loop."""
+         span: str = "", also: Iterable[str] = ()) -> tuple[int, dict]:
+    """(HTTP status, JSON). Blocking: call it outside the event loop.
+
+    ``also``: other names of the account the page reads beside this one and adds up; their traffic of this buyer
+    makes nothing ``unsure`` where that answer certainly shows it on the same ad set."""
     try:
         refusal = ct._refusal()  # noqa: SLF001 - the same sign-in rule as the feed
         if refusal is not None:
@@ -59,7 +66,7 @@ def read(account: str, buyer: str, country: str = "", date_from: str = "", date_
                     date.fromisoformat(value)
         except ValueError:
             return 400, {"error": ct.BAD_PERIOD}
-        return 200, _answer(account, buyer, country, date_from, date_to, span)
+        return 200, _answer(account, buyer, country, date_from, date_to, span, {a.strip() for a in also})
     except Exception:  # noqa: BLE001 - a short line for the person, the reason goes to the log
         log.exception("Account contents were not read")
         return 500, {"error": FAILED}
@@ -69,9 +76,10 @@ def _known(name: str) -> bool:
     return name.casefold() not in ("", UNKNOWN.casefold())  # as ``matched`` of a feed row
 
 
-def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: str) -> tuple[list[dict], set[tuple[str, str]]]:
-    """(the feed's sums of this buyer and account, split by ad title; (account, ad set) of the traffic beside them: of other
-    buyers, or under another name that can be this account)."""
+def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: str,
+          also: set[str]) -> tuple[list[dict], set[tuple[str, str, bool]]]:
+    """(the feed's sums of this buyer and account, split by ad title; (account, ad set, read beside this one) of the
+    traffic beside them: of other buyers, or under another name that can be this account)."""
     from src.web.app import _filter_by_period
 
     if df is None or df.empty:
@@ -85,11 +93,12 @@ def _rows(df, account: str, buyer: str, country: str, date_from: str, date_to: s
     rows = [r for r in ct._launches(df, by_ad=True).to_dict("records")  # noqa: SLF001
             if not country or r["country"].strip() == country]
     shown = [r for r in rows if r["buyer"] == buyer and r["account"] == account]
-    return shown, {(r["account"], r["adset"]) for r in rows if (r["buyer"] != buyer or r["account"] != account)
+    return shown, {(r["account"], r["adset"], r["buyer"] == buyer and r["account"] in also) for r in rows
+                   if (r["buyer"] != buyer or r["account"] != account)
                    and _known(r["adset"]) and any(r[k] for k in ct._SUMS.values())}  # noqa: SLF001
 
 
-def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str, span: str) -> dict:
+def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str, span: str, also: set[str]) -> dict:
     from src.web import cache
     from src.web.app import resolve_period
     from src.web.buyer import default_cm
@@ -97,7 +106,7 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     df = cache.loaded_statistics()
     date_from, date_to = resolve_period(df, date_from, date_to, span)
     available = df is not None and not df.empty
-    rows, others = _rows(df, account, buyer, country, date_from, date_to)
+    rows, others = _rows(df, account, buyer, country, date_from, date_to, also)
     viewer = default_cm()  # the person, not the buyer picked in the header
     mine = buyer == (viewer or "").strip().casefold()
     adsets = dict.fromkeys(r["adset"] for r in rows if _known(r["adset"]))
@@ -117,8 +126,10 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
                 matched[name] = (found[0][1], found[0][2])
             else:
                 unsure += [obj for _label, _snap, obj in found]
-        for alias, name in others if saved else ():
-            unsure += [obj for _label, _snap, obj in ct.saved_for(alias, name, listed, snapshots, own)[2]]
+        for alias, name, beside in others if saved else ():
+            _labels, missing, found = ct.saved_for(alias, name, listed, snapshots, own)
+            if not beside or missing or len(found) != 1:    # else the answer for that name shows it on this item
+                unsure += [obj for _label, _snap, obj in found]
     elif adsets:
         places = {name: {r["country"] for r in rows if r["adset"] == name} for name in adsets}
         try:
@@ -296,24 +307,54 @@ def forget() -> None:
         _history.clear()
 
 
+def _size(answer: dict) -> int:
+    return len(json.dumps(answer, ensure_ascii=False))
+
+
+def _in_parts(path: str, key: str) -> tuple[dict, bool, int]:
+    """(the Hub answer with the lists of all its parts, whether a part failed, its size as JSON).
+    ``path`` ends with an empty ``cursor``;
+    a Hub that does not know it gives one part. ``truncated`` stays true when a part is missing."""
+    until = time.monotonic() + HISTORY_PARTS_S
+    data = dict(ha._hub(path, key))  # noqa: SLF001
+    size = _size(data)
+    place = data.pop("next", None)
+    for _ in range(HISTORY_PARTS - 1):
+        if not place or size >= HISTORY_CHARS or time.monotonic() >= until:
+            break
+        try:
+            part = ha._hub(path + quote(str(place), safe=""), key)  # noqa: SLF001
+        except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
+            log.warning("Account contents: a part of the build history did not answer (%s)", type(exc).__name__)
+            return {**data, "truncated": True}, True, size
+        size += _size(part)
+        for name in ("records", "specs"):
+            data[name] = [*(data.get(name) or []), *(part.get(name) or [])]
+        data["truncated"], place = part.get("truncated"), part.get("next")
+    if place:
+        log.warning("Account contents: the build history is longer than what is read at once")
+    return data, False, size
+
+
 def _country_history(path: str, key: str) -> dict:
     """The Hub answer, kept for a minute. Requests of one country wait for each other, so opening all accounts asks once."""
     kept = hashlib.sha256(f"{key}\n{path}".encode("utf-8")).hexdigest()
     with _reading[int(kept[:8], 16) % len(_reading)]:
         with _history_lock:
-            until, data = _history.get(kept, (0.0, None))
+            until, data, _kept_size = _history.get(kept, (0.0, None, 0))
         if time.monotonic() >= until:
+            cut, size = False, 0
             try:
-                data = ha._hub(path, key)  # noqa: SLF001
+                data, cut, size = _in_parts(path, key)
             except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
                 log.warning("Account contents: the build history did not answer (%s)", type(exc).__name__)
                 data = None
             now = time.monotonic()
             with _history_lock:
-                for old in [k for k, (end, _data) in _history.items() if k == kept or end <= now]:
+                for old in [k for k, (end, _data, _old_size) in _history.items() if k == kept or end <= now]:
                     del _history[old]
-                _history[kept] = (now + (HISTORY_S if data is not None else HISTORY_FAILED_S), data)
-                while len(_history) > HISTORY_KEPT:
+                _history[kept] = (now + (HISTORY_S if data is not None and not cut else HISTORY_FAILED_S), data, size)
+                while len(_history) > HISTORY_KEPT or len(_history) > 1 and sum(s for _t, _d, s in _history.values()) > HISTORY_CHARS:
                     del _history[next(iter(_history))]
     if data is None:
         raise ha._Unread("/v1/build-history")  # noqa: SLF001
@@ -338,7 +379,7 @@ def _history_names(df, account: str, places: dict[str, set[str]]) -> tuple[dict[
     for code, country in {link_country_key(c): c.strip() for found in places.values() for c in sorted(found)}.items():
         data = _country_history("/v1/build-history?" + urlencode(
             [("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
-            + [("from", "2024-01-01"), ("to", "2099-12-31")]), key)
+            + [("from", "2024-01-01"), ("to", "2099-12-31"), ("cursor", "")]), key)
         launches = page._launches(data, local, email, code)  # noqa: SLF001
         # Only rows that can decide: of this account, or with the id of one of these campaigns.
         keep = of_account if ids is None else of_account | df[ids].astype(str).isin({x.campaign_id for x in launches})

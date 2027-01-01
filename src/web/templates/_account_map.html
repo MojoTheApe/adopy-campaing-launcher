@@ -6,6 +6,8 @@
      открытая вчера страна ещё без расходов должна быть видна, а закрытая —
      исчезнуть, даже пока в файле лежат прошлонедельные числа. #}
   <div class="amap">
+    {#- ACL-3627: the viewer's accounts and states for the Company traffic feed above; outside every branch below. -#}
+    <script type="application/json" id="ct-own-accounts">{{ amap | ct_own_accounts | tojson }}</script>
     {#- ACL-3526: Hub не ответил — одно состояние с повтором; ни нулей, ни «not covered», ни форм записи. -#}
     {% if amap.accounts_unavailable %}
     <div class="amap-state" id="amap-unavailable" role="alert">

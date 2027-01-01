@@ -283,16 +283,68 @@ def test_identical_vertical_copy_in_a_two_ad_set_publishes_as_labelled_feed(tmp_
     assert "is_dynamic_creative" not in _objs(meta, "adset")[0]
 
 
-def test_identical_vertical_copy_of_a_single_ad_is_still_refused(tmp_path):
+def _single_ad_with_vertical(tmp_path, *, main_salt="same", vert_salt="same"):
+    """ACL-3214: one Website ad with several texts and a Stories / Reels file under its own path."""
     d = _two_ads(tmp_path)
     d.ad_sets[0].ads.pop()
     ad = d.ad_sets[0].ads[0]
-    Path(ad.creative_path).write_bytes(png(1080, 1080, salt="same"))
-    copy_file = tmp_path / "1000_story.png"
-    copy_file.write_bytes(png(1080, 1080, salt="same"))
-    ad.vertical_filename, ad.vertical_path = copy_file.name, str(copy_file)
+    Path(ad.creative_path).write_bytes(png(1080, 1080, salt=main_salt))
+    other = tmp_path / "1000_story.png"
+    other.write_bytes(png(1080, 1080, salt=vert_salt))
+    ad.vertical_filename, ad.vertical_path = other.name, str(other)
+    return d
+
+
+def test_identical_vertical_copy_of_a_single_ad_publishes_as_one_labelled_file(tmp_path):
+    meta = FakeMeta()
+    out, _ = _run(meta, _single_ad_with_vertical(tmp_path))
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    assert any("it will be used once as the main file" in w for w in out.warnings)
+    assert "is_dynamic_creative" not in _objs(meta, "adset")[0]
+    fs = next(c for c in _objs(meta, "creative") if "asset_feed_spec" in c)["asset_feed_spec"]
+    assert fs["optimization_type"] == "PLACEMENT"
+    assert len(fs["images"]) == 1 and _labels(fs["images"][0]) == [MAIN, VERT]
+
+
+def test_identical_vertical_copy_of_a_single_ad_page_and_server_agree(tmp_path):
+    from tests.test_acl1819_preflight import _harness
+    d = _single_ad_with_vertical(tmp_path)
+    inp = {"objective": "leads", "link": "https://example.invalid/l?utm_source=x", "country": "US", "budget": 20,
+           "ad_sets": [{"name": "S", "destination": "website", "age_min": 25, "age_max": 55, "ads": [
+               {"name": "A1", "file": "a.png", "vertical_file": "a_story.png", "bodies": ["a", "b"], "body": "a",
+                "headline": "H", "headlines": ["H"], "cta": "LEARN_MORE"}]}]}
+    verdicts = pf.evaluate_client(inp)
+    assert not [v for v in verdicts if v["status"] == "error"], verdicts
+    assert _harness("--evaluate", {"x": inp})["x"] == verdicts
     out, _ = _run(FakeMeta(), d)
-    assert "run as Dynamic Creative" in out.error
+    assert out.error == "", out.error
+
+
+def test_single_ad_with_a_different_vertical_file_still_publishes_both_files(tmp_path):
+    """Same size, different bytes: an ordinary pair, as before."""
+    d = _single_ad_with_vertical(tmp_path, main_salt="aaaa", vert_salt="bbbb")
+    ad = d.ad_sets[0].ads[0]
+    assert Path(ad.creative_path).stat().st_size == Path(ad.vertical_path).stat().st_size
+    assert Path(ad.creative_path).read_bytes() != Path(ad.vertical_path).read_bytes()
+    meta = FakeMeta()
+    out, _ = _run(meta, d)
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    assert not any("used once" in w for w in out.warnings)
+    fs = next(c for c in _objs(meta, "creative") if "asset_feed_spec" in c)["asset_feed_spec"]
+    assert [_labels(x) for x in fs["images"]] == [[MAIN], [VERT]]
+    assert fs["images"][0]["hash"] != fs["images"][1]["hash"]
+
+
+def test_unreadable_vertical_file_is_not_treated_as_identical(tmp_path):
+    d = _single_ad_with_vertical(tmp_path)
+    story = Path(d.ad_sets[0].ads[0].vertical_path)
+    story.unlink()
+    story.mkdir()  # exists under that path, but reading it raises OSError
+    meta = FakeMeta()
+    out, _ = _run(meta, d)
+    assert "Stories / Reels file cannot be read" in out.error
+    assert not meta.objects or not _objs(meta, "creative")
+    assert not any("used once" in w for w in out.warnings)
 
 
 # ───────────────────────── review follow-ups ─────────────────────────
