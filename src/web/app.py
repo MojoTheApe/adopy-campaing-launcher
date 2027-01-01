@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Dict
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Query, Request, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
@@ -625,6 +625,27 @@ def _same_account(allowed):
     return lambda name: who[allowed._find(_opauth.account_key(name)) or name]
 
 
+def _own_accounts_view(allowed, *period) -> dict:
+    """ACL-3627: what tells the signed-in person's own accounts on the map, for «Me» in Company traffic.
+
+    Web: ``own_label``, whether an account is assigned to the person (a lead and an admin see more accounts).
+    Desktop: the map follows the Workspace buyer; with another one chosen the person's own countries are read here."""
+    if allowed is not None:
+        if _opauth.unavailable(allowed):
+            return {}
+        who = _same_account(allowed)
+        own = {who(key) for key in getattr(allowed, "own", set(allowed))}
+        return {"own_label": lambda label: who(label) in own}
+    from src.web.account_buyer import _key
+    from src.web.buyer import default_cm, get_selected_cm, rendering_cm
+
+    person = default_cm()
+    if _key(person) == _key(get_selected_cm()):
+        return {}
+    with rendering_cm(person):
+        return {"own_countries": _build_account_map_view({"countries": []}, *period, compare_only=True)["countries"]}
+
+
 def _build_account_map_view(
     report: dict,
     df=None,
@@ -1027,6 +1048,8 @@ def _build_account_map_view(
     # отдельный порядок `rows_aov`.
     from src.web import account_state as _astate
 
+    _own_view = {} if compare_only else _own_accounts_view(allowed, df, date_from, date_to, span)
+    _own_label = _own_view.pop("own_label", None)
     seen_accounts: dict[str, dict] = {}
     # ACL-2653: a profile held by a Facebook lock is shown from its hold (local file, no Meta call).
     _row_holds = _lock_holds(sorted({r["account"] for mc in countries for r in mc.get("rows") or []
@@ -1035,6 +1058,7 @@ def _build_account_map_view(
         for r in mc.get("rows") or []:
             r["hold"] = _row_holds.get(r.get("account"))
             r["state"] = _astate.account_state(r)
+            r["own"] = _own_label is None or _own_label(r["account"])
             seen_accounts.setdefault(r["account"], r["state"])
         mc["rows_aov"] = _astate.sort_rows(mc.get("rows") or [])
         mc["state_counts"] = _astate.state_counts(r["state"] for r in mc.get("rows") or [])
@@ -1104,6 +1128,7 @@ def _build_account_map_view(
 
     return {
         "countries": countries,
+        **_own_view,
         "accounts_revision": accounts_revision,
         # ACL-3526: Hub не ответил — это не «аккаунтов нет»; страница показывает разное.
         "accounts_unavailable": _opauth.unavailable(allowed),
@@ -1833,6 +1858,16 @@ def _flag_code(name: object) -> str:
 templates.env.filters["flag_code"] = _flag_code
 # ACL-3554: по этому ключу Home кладёт запуски в строку аккаунта (тот же ключ, что у чисел статистики).
 templates.env.filters["account_key"] = _account_names.account_key
+
+
+def _ct_own_accounts(amap):
+    """ACL-3627: the accounts of the map for the Company traffic feed."""
+    from src.web import company_traffic
+
+    return company_traffic.own_accounts(amap)
+
+
+templates.env.filters["ct_own_accounts"] = _ct_own_accounts
 templates.env.globals["flag_codes"] = _FLAG_CODES
 from src.web.account_state import AOV_ROWS_COLLAPSED as _AOV_ROWS_COLLAPSED  # noqa: E402
 templates.env.globals["aov_rows_collapsed"] = _AOV_ROWS_COLLAPSED
@@ -7468,7 +7503,11 @@ async def api_builder_hidden_edit(request: Request) -> JSONResponse:
             changed = await _in_report_pool(builder_hidden.unhide, buyer, country, accounts)
             for label in changed:
                 account_links.place(label, country, buyer=buyer)
-    except (OSError, TimeoutError, ValueError) as exc:
+    except (OSError, TimeoutError):
+        logging.getLogger(__name__).warning("ACL-3195: country of these accounts not saved", exc_info=True)
+        return JSONResponse({"ok": False, "error": "Could not save the country of these accounts. Try again."},
+                            status_code=500)
+    except ValueError as exc:
         return JSONResponse({"ok": False, "error": f"Could not save the country of these accounts: {exc}"},
                             status_code=500)
     return JSONResponse({"ok": True, "action": action, "changed": changed})
@@ -8702,10 +8741,10 @@ async def api_company_traffic(date_from: str = "", date_to: str = "", span: str 
 # ACL-3628: campaigns, ad sets and ads of one account of Home (src/web/account_contents.py).
 @app.get("/api/company-traffic/account")
 async def api_company_traffic_account(account: str = "", buyer: str = "", country: str = "", date_from: str = "",
-                                      date_to: str = "", span: str = "") -> JSONResponse:
+                                      date_to: str = "", span: str = "", also: list[str] = Query(default=[])) -> JSONResponse:
     from src.web import account_contents
 
-    status, data = await _in_report_pool(account_contents.read, account, buyer, country, date_from, date_to, span)
+    status, data = await _in_report_pool(account_contents.read, account, buyer, country, date_from, date_to, span, also)
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 

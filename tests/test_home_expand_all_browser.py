@@ -11,8 +11,13 @@ from tests.test_builder_duplicate_buttons import browser  # noqa: F401
 SHOWN = "#aov tr.ct-launch:visible"
 
 
+def fold_button(page, name):
+    """Of My campaigns: Company traffic has a pair with the same names (ACL-3629)."""
+    return page.locator("button[data-aov-fold]").filter(has_text=name)
+
+
 def fold(page, name):
-    page.get_by_role("button", name=name, exact=True).click()
+    fold_button(page, name).click()
 
 
 def test_collapse_all_hides_every_campaign_and_expand_all_shows_them_again(home):
@@ -68,18 +73,18 @@ def test_neither_button_asks_for_an_account_read_and_collapse_closes_the_ads_lis
 def test_compact_view_has_no_fold_buttons(home):
     page = home()
     page.locator('[data-aov-view="compact"]').click()
-    expect(page.get_by_role("button", name="Collapse all", exact=True)).to_be_hidden()
+    expect(fold_button(page, "Collapse all")).to_be_hidden()
 
 
 def test_the_buttons_work_from_the_keyboard_and_keep_the_focus(home):
     page = home()
-    button = page.get_by_role("button", name="Collapse all", exact=True)
+    button = fold_button(page, "Collapse all")
     button.focus()
     page.keyboard.press("Enter")
     expect(page.locator(SHOWN)).to_have_count(0)
     expect(button).to_be_focused()
     page.keyboard.press("Shift+Tab")
-    expect(page.get_by_role("button", name="Expand all", exact=True)).to_be_focused()
+    expect(fold_button(page, "Expand all")).to_be_focused()
     page.keyboard.press("Space")
     expect(page.locator(SHOWN).first).to_be_visible()
 
@@ -89,7 +94,7 @@ def test_on_a_phone_the_buttons_fit_and_work(home):
     fold(page, "Collapse all")
     expect(page.locator(SHOWN)).to_have_count(0)
     for name in ("Expand all", "Collapse all"):
-        box = page.get_by_role("button", name=name, exact=True).bounding_box()
+        box = fold_button(page, name).bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= 390
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 

@@ -81,16 +81,19 @@ def key(country: str, account: str) -> str:
     return f"{_country_key(country)}|{_account_key(account)}"
 
 
-def _read_all() -> dict[str, dict[str, str]]:
+def _read_all(*, for_write: bool = False) -> dict[str, dict[str, str]]:
     """Unreadable or missing file → nothing hidden: showing every account beats
-    losing accounts to a broken view setting."""
+    losing accounts to a broken view setting. ``for_write`` (ACL-3195): a file that
+    exists but cannot be read raises, so it is never replaced by an empty list."""
     path = get_builder_hidden_path()
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if for_write and isinstance(exc, OSError):
+            raise
         _log.warning("ACL-3178: %s is unreadable; nothing is hidden in the builder", path, exc_info=True)
         return {}
     buyers = data.get("buyers") if isinstance(data, dict) else None
@@ -116,7 +119,7 @@ def _keep_broken_copy() -> None:
             return
     except FileNotFoundError:
         return
-    except (OSError, ValueError):
+    except ValueError:  # an OSError propagates: a file that cannot be read is left alone
         pass
     try:
         os.replace(path, f"{path}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
@@ -156,7 +159,7 @@ def hide(buyer: str | None, country: str, accounts: Iterable[str]) -> list[str]:
     if not _norm(country) or not labels:
         return []
     with _transaction():
-        all_buyers = _read_all()
+        all_buyers = _read_all(for_write=True)
         bkey = _buyer_key(buyer)
         current = dict(all_buyers.get(bkey, {}))
         changed = []
@@ -177,7 +180,7 @@ def unhide(buyer: str | None, country: str, accounts: Iterable[str]) -> list[str
     if not _norm(country) or not labels:
         return []
     with _transaction():
-        all_buyers = _read_all()
+        all_buyers = _read_all(for_write=True)
         bkey = _buyer_key(buyer)
         current = dict(all_buyers.get(bkey, {}))
         changed = []

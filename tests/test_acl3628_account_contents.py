@@ -27,7 +27,7 @@ def _no_kept_history():
 
 def read(account="AccA", buyer="Ann", country="", **kw):
     return ac.read(account, buyer, country, kw.get("date_from", "2026-03-01"), kw.get("date_to", "2026-03-31"),
-                   kw.get("span", ""))
+                   kw.get("span", ""), kw.get("also", ()))
 
 
 def ok(*args, **kw):
@@ -135,7 +135,7 @@ def test_without_a_saved_list_everything_own_is_under_the_unknown_campaign(world
     assert data["saved_at"] is None and [c["name"] for c in data["campaigns"]] == [None]
     assert set(by_name(data["adsets"])) == {"set-1", None}
     assert_sums(data)
-    assert world["hub"] == []
+    assert [p.split("?")[0] for p in world["hub"]] == ["/v1/build-history"]     # ACL-3652: as Duplicate does
 
 
 def test_a_campaign_with_known_and_unsure_traffic_keeps_its_number_and_says_so(world):  # noqa: F811
@@ -310,6 +310,51 @@ def test_traffic_under_another_name_of_the_account_is_not_shown_as_zero(world, o
     assert data["totals"]["spend"] == 20.0 and by_name(data["adsets"])["set-1"]["spend"] == 20.0
     assert (south["spend"], south["unsure"]) == ((0, False) if own_pe_list else (None, True))
     assert_sums(data)
+
+
+def test_a_name_read_beside_this_one_makes_nothing_unsure(world):  # noqa: F811
+    more = [_raw("2026-03-03", "1", "AccA MX", "set-1", "Mexico", 20.0, 1, 0),
+            _raw("2026-03-03", "1", "AccA PE", "south", "Mexico", 77.0, 1, 0)]
+    rows(world, *more, base=())
+    own_list(world, adset(), adset("12", "2", "south"), campaigns=[campaign(), campaign("2", "Camp two")])
+    south = by_name(ok("AccA MX", "Ann", also=["AccA PE"])["adsets"])["south"]
+    assert (south["spend"], south["unsure"]) == (0, False)
+    south = by_name(ok("AccA PE", "Ann", also=["AccA MX"])["adsets"])["south"]
+    assert (south["spend"], south["unsure"]) == (77.0, False)
+    # the same name of another buyer is not on the screen of this account
+    rows(world, *more, _raw("2026-03-03", "2", "AccA PE", "south", "Mexico", 5.0, 1, 0), base=())
+    assert by_name(ok("AccA MX", "Ann", also=["AccA PE"])["adsets"])["south"]["unsure"] is True
+
+
+def test_a_name_read_beside_that_fits_two_accounts_stays_unsure(world, monkeypatch):  # noqa: F811
+    """"AccA" can be "AccA PE" too, whose list is not read: its answer has the money under an unknown campaign."""
+    rows(world, _raw("2026-03-03", "1", "AccA SA", "set-1", "Mexico", 20.0, 1, 0),
+         _raw("2026-03-03", "1", "AccA", "south", "Mexico", 60.0, 1, 0), base=())
+    monkeypatch.setattr(ct, "_own_names", lambda: ["AccA SA", "AccA PE"])
+    own_list(world, adset(), adset("12", "2", "south"), campaigns=[campaign(), campaign("2", "Camp two")], account="AccA SA")
+    south = by_name(ok("AccA SA", "Ann", also=["AccA"])["adsets"])["south"]
+    assert (south["spend"], south["unsure"]) == (None, True)
+    beside = by_name(ok("AccA", "Ann", also=["AccA SA"])["adsets"])["south"]
+    assert beside["spend"] == 60.0 and beside["key"] != south["key"]
+
+
+def test_two_saved_ad_sets_of_the_name_read_beside_stay_unsure(world):  # noqa: F811
+    """The answer for the other name cannot say which of the two has the money, so neither gets a sure number here."""
+    rows(world, _raw("2026-03-03", "1", "AccA MX", "set-1", "Mexico", 20.0, 1, 0),
+         _raw("2026-03-03", "1", "AccA PE", "south", "Mexico", 77.0, 1, 0), base=())
+    own_list(world, adset(), adset("12", "2", "south"), adset("13", "3", "south"),
+             campaigns=[campaign(), campaign("2", "Camp two"), campaign("3", "Camp three")])
+    south = [a for a in ok("AccA MX", "Ann", also=["AccA PE"])["adsets"] if a["name"] == "south"]
+    assert [(a["spend"], a["unsure"]) for a in south] == [(None, True)] * 2
+
+
+def test_the_route_passes_the_names_read_beside(monkeypatch):
+    from src.web import app as web
+
+    got = []
+    monkeypatch.setattr(ac, "read", lambda *args: (got.append(args), (200, {}))[1])
+    TestClient(web.app, base_url="http://127.0.0.1").get("/api/company-traffic/account", params={"account": "AccA", "buyer": "Ann", "also": ["AccA PE", "AccA MX"]})
+    assert got == [("AccA", "Ann", "", "", "", "", ["AccA PE", "AccA MX"])]
 
 
 def test_two_campaigns_of_the_name_give_no_name(world):  # noqa: F811

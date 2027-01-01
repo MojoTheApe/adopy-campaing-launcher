@@ -606,3 +606,100 @@ def test_the_request_carries_accounts_without_an_address_or_hash(env, monkeypatc
     assert status == 200 and _listed(data) == [("bob", "AccZ")]
     text = json.dumps(data)
     assert "@" not in text and "b" * 64 not in text and "match\"" not in text
+
+
+# -- ACL-3627: the accounts of the feed ----------------------------------------
+
+def _map(*rows, **amap):
+    return {"countries": [{"country": "Costa Rica", "key": "CR", "rows": list(rows)},
+                          {"country": "France", "key": "", "virtual": True, "rows": []}], **amap}
+
+
+def test_own_accounts_carry_the_keys_the_traffic_rows_are_matched_by():
+    got = ct.own_accounts(_map({"account": "Demo_A1 CR", "workbook_alias": "Demo_B1",
+                                "state": {"key": "issue", "status_line": "blocked", "status_tip": "tip"}},
+                               {"account": "Demo_A2"}))
+    # ACL-3630: each item also carries what the actions of an own account need, without ids of profiles or proxies
+    actions = {"key": "CR", "note": "", "has_profile": False, "act_id": "", "read_at": "|"}
+    assert got == {"available": True, "choices": [], "empty": False, "other_buyer": False,
+                   "countries": [{"country": "Costa Rica", "code": "CR", "key": "CR", "count": 2, "elsewhere": 0}],
+                   "items": [
+        {"country": "Costa Rica", "code": "CR", "market": "Latam", "account": "Demo_A1 CR", "alias": "Demo_B1",
+         "keys": ["demo_a1", "demo_b1"], "state": "issue", "status": "blocked", **actions},
+        {"country": "Costa Rica", "code": "CR", "market": "Latam", "account": "Demo_A2", "alias": "",
+         "keys": ["demo_a2", "demo_a2"], "state": "unknown", "status": "", **actions}]}
+
+
+@pytest.mark.parametrize("amap", [None, {"accounts_unavailable": True, "countries": []}])
+def test_accounts_that_could_not_be_loaded_are_not_an_empty_list(amap):
+    assert ct.own_accounts(amap) == {"available": False, "items": []}
+
+
+@pytest.mark.parametrize("role", ["buyer", "team_lead", "admin"])
+def test_on_web_only_the_persons_accounts_are_own_whoever_else_is_on_the_map(monkeypatch, tmp_path, role):
+    from src.web import account_links as links, app as web
+    from tests import test_web_home as home
+
+    monkeypatch.setenv("ACL_WEB_USER", home.EMAIL)
+    home._hub_scope(monkeypatch, tmp_path)
+    for module in (links, web):
+        monkeypatch.setattr(module, "get_ad_account_map_path", lambda: str(tmp_path / "synthetic.csv"))
+    monkeypatch.setattr(links, "get_local_config_dir", lambda: str(tmp_path))
+    real = home.auth.my_buyers._call
+
+    def call(*args, **kw):
+        status, data = real(*args, **kw)
+        own = data["accounts"][0]
+        data["actor"]["role"] = role
+        data["accounts"] += [
+            {**own, "account_name": "Member account", "user_email": "member@example.test", "canonical_id": "102",
+             "ad_account_id": "act_102", "assignment_ref": "2" * 64},
+            # an own account shared with a colleague, and placed under a longer name
+            {**own, "account_name": "Demo77", "user_email": "member@example.test", "canonical_id": "103",
+             "ad_account_id": "act_103", "assignment_ref": "3" * 64},
+            {**own, "account_name": "Demo77", "canonical_id": "103", "ad_account_id": "act_103", "assignment_ref": "4" * 64}]
+        return status, data
+
+    monkeypatch.setattr(home.auth.my_buyers, "_call", call)
+    for name in ("Own account", "Member account", "Demo77 MX"):
+        links.link(name, "country", "Mexico")
+    view = web._build_account_map_view({"countries": []}, None)
+    assert {r["account"] for c in view["countries"] for r in c["rows"]} == {"Own account", "Member account", "Demo77 MX"}
+    assert {i["account"] for i in ct.own_accounts(view)["items"]} == {"Own account", "Demo77 MX"}
+
+
+@pytest.mark.parametrize("chosen", ["Ann", "Bob"])
+def test_on_desktop_own_accounts_do_not_follow_the_workspace_buyer(monkeypatch, tmp_path, chosen):
+    from src.web import account_buyer, account_links as links, app as web, buyer
+
+    monkeypatch.delenv("ACL_WEB_USER", raising=False)
+    monkeypatch.setenv("ACL_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MY_CM_NAME", "Ann")
+    path = tmp_path / "synthetic.csv"
+    path.write_text("account_name,ad_account_id,profile_id,buyer\nDemo_Ann,act_1,p1,\nDemo_Bob,act_2,p2,Bob\n", encoding="utf-8")
+    for module in (links, web, account_buyer):
+        monkeypatch.setattr(module, "get_ad_account_map_path", lambda: str(path))
+    monkeypatch.setattr(links, "get_local_config_dir", lambda: str(tmp_path))
+    links.link("Demo_Ann", "country", "Peru")
+    links.link("Demo_Bob", "country", "Chile")
+    monkeypatch.setattr(buyer, "_saved_selected_cm", lambda: chosen)
+    view = web._build_account_map_view({"countries": []}, None)
+    assert [r["account"] for c in view["countries"] for r in c["rows"]] == [f"Demo_{chosen}"], "the map itself is unchanged"
+    items = ct.own_accounts(view)["items"]
+    assert [(i["country"], i["account"]) for i in items] == [("Peru", "Demo_Ann")]
+    assert buyer.get_selected_cm() == chosen
+
+
+def test_after_another_person_signs_in_own_rows_and_me_are_theirs(env, monkeypatch):
+    from src.web import company_teams
+
+    monkeypatch.setattr(company_teams, "read_accounts", lambda: {"available": True, "accounts": [
+        {"buyer": "Ann", "account": "IdleA", "country": "Mexico"}, {"buyer": "Bob", "account": "IdleB", "country": "Mexico"}]})
+    for name, mine, idle in (("Ann", {"set-1", "Unknown"}, "IdleA"), ("Bob", {"set-2", "set-3"}, "IdleB")):
+        monkeypatch.setenv("MY_CM_NAME", name)
+        env["email"] = f"{name.lower()}@example.test"
+        status, data = read()
+        assert status == 200
+        assert {r["adset"] for r in data["rows"] if r["mine"]} == mine
+        assert [b["name"] for b in data["buyers"] if b["me"]] == [name]
+        assert [i["account"] for i in data["accounts_without_spend"]["items"] if i["mine"]] == [idle]
