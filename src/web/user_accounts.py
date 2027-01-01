@@ -373,24 +373,31 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
         if col not in columns:
             columns.append(col)
 
-    by_name = {}
+    # ACL-3710: a row is its own only by `same_name_row`; rows that differ by spaces are other accounts.
+    by_name: dict[str, dict] = {}
     for row in rows:
-        by_name.setdefault(_name_key(row.get("account_name")), row)
+        by_name.setdefault(str(row.get("account_name") or "").strip(), row)
+    own_names = list(by_name)
+    spaced = {_name_key(n) for n in own_names}
+    assigned = {str(a.get("account_name") or "").strip() for a in accounts if not a.get("removed_at")}
     # ACL-3062: the hub may call an account by its other name under an explicit rule (`FacebookMKTOBFM…` for
     # `KLD_BFM_…`). It is the same row, never a second one.
-    from src.meta_campaign_agent.ad_account_map import map_name_for
+    from src.meta_campaign_agent.ad_account_map import map_name_for, same_name_row
 
     row_names = [str(r.get("account_name") or "").strip() for r in rows]
 
     def _resolve(name: str):
         """(row, via_rule): the row of ``name`` — its own, else the single rule-equal one."""
-        own = by_name.get(_name_key(name))
-        if own is not None:
-            return own, False
+        own = same_name_row(own_names, name)
+        if own:
+            # A row the Hub list names exactly is that account's, not the one of a differently spaced name.
+            return (None, False) if own != name and own in assigned else (by_name[own], False)
+        if _name_key(name) in spaced:
+            return None, False
         if _web_child() and not _rule_split(name):
             return None, False      # ACL-3498: in Web "Elf191 PE" may be another account than "Elf191": a row of its own
         alias = map_name_for(row_names, name)
-        return (by_name.get(_name_key(alias)), True) if alias else (None, False)
+        return (by_name.get(alias), True) if alias else (None, False)
 
     known = {_name_key(n) for n in state_names}
     known |= {_name_key(r.get("account_name")) for n in state_names for r in [_resolve(n)[0]] if r is not None}
@@ -414,6 +421,9 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
             if not names_of_row & kept:
                 gone.extend([name] + ([row.get("account_name")] if row is not None else []))
             continue
+        if row is None and _name_key(name) in spaced and not same_name_row(own_names, name):
+            log.warning("ACL-3710: hub account %s matches more than one map row; nothing was written", name)
+            continue
         if row is None and _rule_split(name) and any(_rule_split(n) == _rule_split(name) for n in row_names):
             log.warning("ACL-3062: hub account %s matches more than one map row; it was not added", name)
             continue
@@ -427,7 +437,9 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
             row = {c: "" for c in columns}
             row["account_name"] = name
             rows.append(row)
-            by_name[key] = row
+            by_name[name] = row
+            own_names.append(name)
+            spaced.add(key)
             changed = True
         for field in SERVER_FIELDS:
             val = str(acc.get(field) or "").strip()
