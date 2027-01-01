@@ -16092,6 +16092,7 @@ function amapRefreshCountryLines(per) {
       if (count) count.textContent = (map.querySelectorAll('details.amap-country[data-country]').length || map.querySelectorAll('.aov-block').length) + ' countries · numbers from ' + AMAP_SOURCE;
       if (typeof amapWatchOpen === 'function') amapWatchOpen();
       if (typeof amapSearchApply === 'function') amapSearchApply();
+      if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627
     });
 }
 
