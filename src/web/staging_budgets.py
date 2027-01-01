@@ -56,7 +56,8 @@ class BudgetClient:
                     raise commands.CommandRefused("Invalid budget from Meta. Review again.", status=409)
                 fields.add(key)
         if len(fields) != 1 or (self.allowed and fields != set(self.allowed.get(path, {}))):
-            raise commands.CommandRefused("Budget type changed or unclear. Review again.",
+            named = f' of "{raw["name"]}"' if isinstance(raw, dict) and raw.get("name") else ""
+            raise commands.CommandRefused(f"Budget type{named} changed or unclear. Review again.",
                                           status=409, code="stale")
         return raw
 
@@ -171,13 +172,15 @@ def preview(body, bulk):
         op = commands.preview(commands.get_store(), sessions(grant), command="set_budget",
                               value=value, targets=targets, **options)
     check(grant)
-    require(not op["skipped"] and len(op["affected"]) == len(ids))
+    # ACL-3631: what cannot be changed is named in the preview with its reason; only the rest can be written.
+    require(bulk or len(op["affected"]) + len(op["skipped"]) == len(ids))
     allowed = {}
     for item in op["affected"]:
         require(item["id"] in ids and item["field"] in ("daily_budget", "lifetime_budget"))
         allowed["/" + item["id"]] = {item["field"]: str(item["after"])}
-    require(len(allowed) == len(ids))
-    _remember(op, grant, allowed)
+    require(len(allowed) == len(op["affected"]))
+    if allowed:
+        _remember(op, grant, allowed)
     return op, 200
 
 
@@ -203,7 +206,10 @@ def dispatch(action, body):
         if allowed is None:
             return api.run_execute(body, sessions=command_sessions(grant))
         op = commands.execute(commands.get_store(), sessions(grant, allowed.copy()), revision_id=key,
-                              idempotency_key=str(body.get("idempotency_key") or ""))
+                              idempotency_key=str(body.get("idempotency_key") or ""),
+                              # ACL-3631: the saved list gets the new budget, as after the other commands
+                              after_write=api._refresh_after_write, on_stale=api._refresh_stale,
+                              after_release=api._refresh_after_release)
         return op, 202 if op["state"] in (commands.RUNNING, commands.VERIFYING) else 200
     except auth.Denied as exc:
         return {"error": str(exc)}, exc.status

@@ -47,7 +47,7 @@ def test_amap_send_reloads_unless_the_caller_repaints():
     assert "location.reload(); return true;" in send               # Manage остаётся как был
     assert "return amapSend(body, msgEl, errorAnchor, onOk);" in send   # подтверждение «тратил сегодня» не теряет onOk
     unlink = REPORT[REPORT.index("async function amapUnlink"): REPORT.index("async function amapRemoveFromAcl")]
-    assert "Take ' + account + ' out of ' + value + '?'" in unlink
+    assert "Take ' + account + ' out of ' + (shown || value) + '?'" in unlink
     assert "anchor, onOk)" in unlink
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -12,7 +12,10 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 import best_builds_double as bb  # noqa: E402
 from test_drawer_review_browser import browser  # noqa: E402,F401
 
-TODAY = date.today().strftime("%d.%m")
+# ACL-3650: the page names new cards after its own clock. That clock is fixed one second before midnight, so
+# the expected date cannot drift from the page's date when a real run crosses midnight.
+NOW = datetime(2026, 12, 24, 23, 59, 59)
+TODAY = NOW.strftime("%d.%m")
 PEMEX, ARAMCO = "https://pemex.example/lp", "https://aramco.example/lp"
 SLOTS = "Array.from(document.querySelectorAll('form.open-account-form')).map(f => [f.querySelector('[name=\"account_label\"]').value, Array.from(f.querySelectorAll('.cb-slot')).map(s => cbKeep.readSlot(s).fields)])"
 
@@ -31,7 +34,7 @@ def ui(browser, html):  # noqa: F811
         for k in ("status", "data", "form_status", "form", "templates"):
             if k in kw:
                 setattr(double, k, kw.pop(k))
-        page = bb.open_page(browser, double, **kw)
+        page = bb.open_page(browser, double, now=NOW, **kw)
         page.double = double
         made.append(page)
         return page

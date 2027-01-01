@@ -468,6 +468,8 @@
     return { slot: slot, missing: missing };
   }
 
+  window.aclKeepsBudget = function (currency, account) { return keepsBudget({ budget: { currency: currency } }, account); };
+  window.aclMissingWords = missingWords;
   /* ACL-3555: a duplicate from Home goes into a new card of one account, the way a best build does.
      got: {form, missing, check, source, currency}. Resolves to the new card. */
   window.aclAddBuild = function (cid, account, got) {

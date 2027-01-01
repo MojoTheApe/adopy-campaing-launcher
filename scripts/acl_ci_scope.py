@@ -10,12 +10,20 @@ import subprocess
 
 try:
     from scripts import acl_ci_reuse as reuse
+    from scripts import fold_changelog
 except ImportError:  # запуск как python3 scripts/acl_ci_scope.py
     import acl_ci_reuse as reuse
+    import fold_changelog
 
 ROOT_DOCS = {"README.md", "AGENTS.md", "CLAUDE.md", "AGENT_CONTEXT.md", "CHANGELOG.md"}
 # ACL-3209: tracker/config.json and tracker/engine.json are NOT documentation: tests read them
 # (repository id, master adoption), so a change to them runs the test shards.
+# ACL-3227: tests read these Markdown files, so they are not documentation either; a test in
+# tests/test_acl_ci_scope.py fails when a test names a docs file that is not classified.
+TEST_READ_DOCS = {
+    "docs/ACL-103-bi-field-mapping.md", "docs/SETUP-MAC.md", "docs/runtime/DELIVERY.md",
+    "docs/runtime/REPO_MOVE.md", "docs/system/CHANGELOG.md", "docs/system/ROUTINE_SENTRY_PROMPT.md",
+}
 
 # ACL-1581: PR проверяется на одной версии Python, полный набор — push-прогоны
 # (stage/main/master) и ручной запуск, они же доказательство для ACL-1565 и релиза.
@@ -33,6 +41,7 @@ INSTALLER_FILES = {
     "src/web/acl_update.py", "src/web/machine_paths.py", "src/web/release_signing.py",
     "src/web/release_updates.py", "scripts/acl_runtime_manager.py",   # скрытый импорт пакета (acl_windows.spec)
     "src/github_repos.py",   # ACL-3138: имена репозиториев для гейта обновлений и значка
+    "docs/SETUP-NEW-PC.md",   # ACL-3227: установщик кладёт его в поставку, тесты packaging/windows его читают
 }
 # Данные, которые acl_windows.spec кладёт в пакет. Правка содержимого установщик не ломает (путь в main
 # всё равно проверяет его целиком), но добавление, удаление или переименование такого файла меняет
@@ -96,7 +105,22 @@ def python_versions(paths, event_name, base_ref=None, branch=None):
 
 
 def is_documentation(name):
+    if name in TEST_READ_DOCS:
+        return False
     return name in ROOT_DOCS or name.startswith("docs/") and name.endswith(".md")
+
+
+def has_broken_fragment(root, paths):
+    """ACL-3227: a changed changelog fragment that the fold would refuse. Tests check the fragments, so such a change
+    is not documentation; the folder is not listed in TEST_READ_DOCS, so a valid fragment keeps the fast path."""
+    prefix = fold_changelog.FRAGMENTS.as_posix() + "/"
+    if not any(name.startswith(prefix) for name in paths):
+        return False
+    try:
+        fold_changelog.read_fragments(Path(root) / fold_changelog.FRAGMENTS)
+    except (ValueError, OSError):
+        return True
+    return False
 
 
 def classify(paths, event_name, base_ref=None, branch=None):
@@ -318,7 +342,11 @@ def select(root, event_name, event, *, ref="", workflow="ci.yml"):
         if classifier is classify_installer:
             structural = event_structural(root, event_name, event) if light else []
             return classifier(paths, event_name, base_ref, branch, structural)
-        return classifier(paths, event_name, base_ref, branch)
+        result = classifier(paths, event_name, base_ref, branch)
+        if result["reason"] == "documentation-only" and has_broken_fragment(root, paths):
+            return {"windows": True, "linux": True, "reason": "invalid-changelog-fragment",
+                    "python": python_versions(paths, event_name, base_ref, branch)}
+        return result
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, subprocess.SubprocessError):
         return {"windows": True, "linux": workflow != "windows-installer.yml",
                 "reason": "classification-unavailable-run-full", "python": list(reuse.FULL_PYTHON_VERSIONS)}
