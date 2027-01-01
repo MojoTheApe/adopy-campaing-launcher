@@ -149,10 +149,71 @@ def linked(request, config, manifest, number, *, merged=False):
     return {'pr':pr,'items':items,'numbers':numbers,'batch':candidate}
 
 
+def native_source_refs(body,config):
+    """Explicit ACL opt-in, separate from Tracker's ordinary delivery `needs:`."""
+    result=[]
+    for line in body.splitlines():
+        if line.strip().lower().startswith('requires-source:'):
+            match=re.fullmatch(r'requires-source:\s*(ACL-[0-9]+[a-z]?)\s*',line.strip(),re.I)
+            need(match is not None, 'Expected one local ACL ID per requires-source line')
+            target,=links.linked_numbers('Tracker issues: '+match.group(1),config)
+            need(target not in result,'Duplicate requires-source dependency')
+            result.append(target)
+    return result
+
+
+def recorded_source(request,config,manifest,n):
+    """Read unique genuine coordinator evidence; never infer a receipt from a label."""
+    if __package__:
+        from . import acl_native_release as release
+    else:
+        import acl_native_release as release
+    claims=[]
+    for page in range(1,101):
+        rows=request(API+f'/issues/{n}/comments?per_page=100&page={page}')
+        need(isinstance(rows,list),f'#{n}: native source comments unavailable')
+        claims.extend(row['id'] for row in rows if re.search(r'^Native merged:',row.get('body') or '',re.M))
+        if len(rows)<100: break
+    else:
+        raise ValueError(f'#{n}: incomplete native source comments')
+    if not claims:
+        return False
+    need(len(claims)==1,f'#{n}: expected one actual Native merged receipt')
+    value,_=comment(request,n,claims[0],'merged')
+    pr=value.get('pr'); admission=value.get('admission_comment')
+    need(type(pr) is int and pr>0 and type(admission) is int and admission>0,
+         f'#{n}: invalid native source receipt')
+    actual=release.merged_context(request,config,manifest,pr,admission,issues=[n])
+    need(value==actual and n in value['issues'],f'#{n}: native source receipt differs from actual admitted integration')
+    return True
+
+
+def retained_source(request,config,manifest,n,item,old):
+    """Verify actual frozen pending source ancestry without asserting delivery."""
+    receipt=old.get('delivery_workflow',{}).get('tasks',{}).get(str(n),{})
+    summary=rules.completion_assessment(item,config,receipt,activated=rules.completion_state(old,config))
+    sources=receipt.get('sources',[])
+    need(receipt.get('state')=='pending' and receipt.get('policy')==rules.fingerprint(config)
+         and receipt.get('scope_provenance') and rules.scope_matches(item,receipt.get('scope'),config)
+         and summary['admitted'] and summary['delivery_required'] and not summary['complete'] and sources,
+         f'#{n}: original pending receipt/current accepted scope not proven')
+    current=ref(request,'main')
+    for source in sources:
+        number=source.get('pr');sha=source.get('merge_sha','');tree=source.get('tree_sha','')
+        need(type(number) is int and number>0 and rules.SHA.fullmatch(sha) and rules.SHA.fullmatch(tree),
+             f'#{n}: malformed retained source proof')
+        pr=pr_row(request,number,merged=True)
+        need(pr.get('merge_commit_sha')==sha and n in links.linked_numbers(pr.get('body'),config)
+             and rules.tree(request,API,sha)==tree and (sha==current or request(API+'/compare/'+sha+'...'+current).get('status')=='ahead'),
+             f'#{n}: original admitted source PR/tree not integrated on actual main')
+    frozen(request,manifest)
+
+
 def dependencies(request,config,manifest,items):
     old=None; historical=set(manifest['historical_issues'])
     for n,item in items.items():
-        for dep in rules.dependencies(item.get('body') or '',REPO,rules.accepted_names(config)[1:]):
+        body=item.get('body') or ''
+        for dep in rules.dependencies(body,REPO,rules.accepted_names(config)[1:]):
             k,=links.linked_numbers('Tracker issues: '+dep,config)
             target,phase=issue(request,config,k,phases={'merged'},open_only=False)
             if k in historical:
@@ -163,6 +224,21 @@ def dependencies(request,config,manifest,items):
                      f'#{n}: historical dependency {dep} not proven complete')
             else:
                 need(target.get('state')=='closed' and target.get('state_reason')=='completed', f'#{n}: dependency {dep} not delivered')
+        for k in native_source_refs(body,config):
+            need(k!=n,f'#{n}: source dependency cannot reference itself')
+            target,phase=issue(request,config,k,phases={'merged'},open_only=False)
+            if k in historical:
+                if old is None: old=old_state(request,config,manifest)
+                receipt=old.get('delivery_workflow',{}).get('tasks',{}).get(str(k),{})
+                need(rules.completion_assessment(target,config,receipt,activated=rules.completion_state(old,config))['complete'],
+                     f'#{n}: historical source dependency #{k} not proven complete')
+            elif target.get('state')=='closed' and target.get('state_reason')=='completed':
+                continue  # already meets the stricter ordinary dependency contract
+            else:
+                need(target.get('state')=='open',f'#{k}: source dependency is not active or completed')
+                if not recorded_source(request,config,manifest,k):
+                    if old is None: old=old_state(request,config,manifest)
+                    retained_source(request,config,manifest,k,target,old)
 
 
 def approval(request,config,manifest,linked,*,retained_state=None):
@@ -304,11 +380,15 @@ def revalidate_admission(request,config,manifest,rows,scopes,claims,integration_
     """One final readback of the mutable inputs after potentially long CI reads."""
     for number,original in rows.items():
         need(pr_binding(pr_row(request,number))==original,'Actual candidate/source PR changed during admission')
+    current_items={}
     for n,scope in scopes.items():
         item,_=issue(request,config,n,phases={'approved'})
+        current_items[n]=item
         need(rules.task_scope(item,config)==scope,'Actual Issue scope changed during admission')
         claim=claims[n]
         require_issue(request,n,claim['claim_sha'],actor=claim['actor'],session=claim['session'])
+    # Revalidate dependencies after any long CI/evidence reads.
+    dependencies(request,config,manifest,current_items)
     require_integration(request,integration_claim,actor=owner['actor'],session=owner['session'])
     need(ref(request,'main')==current,'Main moved during admission')
     frozen(request,manifest)

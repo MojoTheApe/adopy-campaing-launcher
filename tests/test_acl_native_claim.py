@@ -210,3 +210,19 @@ class ReadOnlyAdmissionTests(unittest.TestCase):
 
 
 if __name__=='__main__': unittest.main()
+
+
+def test_explicit_source_dependency_checked_before_claim(monkeypatch):
+    import pytest
+    from scripts import acl_native_link as link
+    from scripts import acl_native_claim as claim
+    n=100; item={'number':n,'repository_url':'https://api.github.com/'+claim.ROOT,'state':'open',
+                 'body':'requires-source: ACL-1101','labels':[{'name':'status:todo'}]}
+    calls=[]
+    monkeypatch.setattr(link,'dependencies',lambda req,c,m,items:calls.append(items))
+    claim.eligible(lambda _:item,{'historical_issues':[]},'issue-100')
+    assert calls==[{100:item}]
+    def reject(*args):raise ValueError('Source prerequisite not integrated')
+    monkeypatch.setattr(link,'dependencies',reject)
+    with pytest.raises(ValueError,match='not integrated'):
+        claim.eligible(lambda _:item,{'historical_issues':[]},'issue-100')

@@ -22,6 +22,14 @@ AGENTS, Tracker commands and release flow remain authoritative.
    independent review, Approved is ready for integration. A hold or pause never
    makes work complete. `flag:paused` preserves an actual explicit pause and
    prevents new reservation/admission until the genuine resume; it is not blocked. A stopped agent's reservation is not automatically stolen.
+   A runtime prerequisite remains `needs: ACL-N` (actual completed delivery).
+   For a prerequisite whose code alone is needed, explicitly use one
+   `requires-source: ACL-N` line per Issue. Do not silently convert an existing
+   delivery prerequisite or remove the human specification. The native claim
+   and integration gates verify real integrated source ancestry, the recorded
+   exact native admission or original retained legacy receipt, and current
+   scope. Paused/blocked/incomplete source work cannot qualify. New code does
+   not start merely because another Issue has an Approved or Merged label.
 2. Use an isolated worktree and one task branch / source PR, preserving current
    naming and `Tracker issues:` linkage. Keep requirements, classifications and
    dependency links. Start automated tests and a different reviewing agent in
@@ -44,10 +52,12 @@ AGENTS, Tracker commands and release flow remain authoritative.
    route without rewriting its PR). Do not fill a batch to an arbitrary number.
    Keep the exact source tips and clean integration; genuinely independent review
    of the combined scope is still needed for a multi-source candidate. Main merge
-   must use the exact admitted head/base/tree and real applicable hosted checks;
-   unrelated source work and review can continue. Keep the reservation until
-   actual main/release disposition is known. A stale claim or an uncertain result
-   is not permission to retry a write blindly.
+   must use the exact admitted head/base/tree and real applicable hosted checks.
+   After verified source integration and recorded evidence, the actual owner
+   releases that integration reservation; the next ready batch can merge even
+   while earlier tasks await an installer. Unrelated source work and review can
+   continue. A stale claim or an uncertain result is not permission to retry a
+   write blindly.
 5. After actual main merge, `status:merged` means source integrated, not delivered.
    Proven instruction-only work completes after its exact reviewed main outcome;
    package work stays open until the actual signed stable release contains the
@@ -95,20 +105,41 @@ change approval. The existing CI job checks native linkage automatically.
   JSON once as `Native integration: <JSON>` on that actual PR **before** merge.
   Merge only the admitted exact head using GitHub merge commit (not squash/rebase);
   read back original base/head/tree and actual main.
-- Package delivery: `python scripts/acl_native_release.py merged --pr PR
-  --admission-comment ID --cutover-record FILE` verifies the admitted actual main.
-  For product delivery use `release-context` with `--run` actual successful main
-  CI ID. Annotate its exact deterministic tag with existing `CI success <run URL>`
-  and one `Native release: <JSON>` line from that command. Create the immutable
+- Source completion: `python scripts/acl_native_release.py merged --pr PR
+  --admission-comment ID --cutover-record FILE` verifies the admitted actual
+  merge and its inclusion in current main, independently of any old live claim.
+  While the current integration owner still owns the original claim, record
+  its exact JSON on each linked Issue as one unedited `Native merged: <JSON>`
+  line (one line, unchanged values) and set `status:merged`. The receipt is
+  source integration evidence, not delivery. The actual owner explicitly
+  releases their claim and the actual workers release their Issue claims after
+  their verified source handoff. Never force release a foreign or uncertain
+  claim. Proven instruction-only tasks complete after actual source acceptance;
+  package tasks stay open. Old native source receipts can be checked again after
+  main advances; the next source integration need not wait for an installer.
+- Cumulative package delivery: when a release is requested, take the existing
+  integration reservation for publication and select actual current main. Use
+  `release-context --pr PR --admission-comment ID --claim-sha CLAIM --run RUN`
+  with the latest applicable admitted package PR (its source may be an ancestor
+  of current main), the current reservation and actual successful CI on that
+  exact current main. Add `--cutover-record FILE` as usual. Annotate its
+  deterministic tag with existing `CI success <run URL>` and one
+  `Native release: <JSON>` line returned by that command. Create the immutable
   annotated source tag only under authorized integration delivery, never repoint
   a tag. Existing signed release workflow checks that exact authorization and
-  full main tree tests. Run existing **Verify published release tag** for the
-  actual latest stable tag and recorded previous tag; use `published-evidence`
-  with `--run` actual passing verifier run. Post actual `Native delivery: <JSON>`
-  and links before checking acceptance/closing only fully satisfied Issues. Keep
-  the integration lock through settled package acceptance (other developers and
-  reviews continue). Process-only `merged` verifies actual main instruction CI;
-  it needs no tag/package. Do not edit accepted requirements before evidence.
+  full main tree tests. Keep the current reservation until actual publication
+  disposition is known. Nothing changes the installer or its signature checks.
+  Run existing **Verify published release tag** for the actual latest stable tag
+  and recorded previous tag once. Use `published-evidence --pr PR
+  --admission-comment ID --run VERIFY_RUN --cutover-record FILE` for each included
+  admitted package PR (optional repeated `--issue N` restricts to still-open
+  members during reconciliation). The exact signed manifest and successful
+  Windows proof must include each requested Issue/PR and actual earlier source
+  merge ancestry. Post actual `Native delivery: <JSON>` and links before
+  checking acceptance/closing only fully satisfied Issues. The same genuine
+  verifier can cover many batches; no fake intermediate installer or repeat CI
+  is required. A newer trusted verifier main is allowed but cannot substitute
+  another package or source PR. Keep unmet/indeterminate tasks open.
 - A transferred pre-cutover Merged/pending Issue **does not** need a fake new PR.
   If the actual latest signed stable manifest still contains its original admitted
   source PR, one genuine native published-tag verification can serve every

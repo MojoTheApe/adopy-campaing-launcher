@@ -45,8 +45,9 @@ then implement on its isolated working branch. Keep the reservation through
 handoff and review; reviewer does not become its owner. The source/integration
 procedure reads the live exact claim SHA and actual owner. A claim remains valid
 after compatible main changes; independent source admission proves current
-content/base and CI separately. After actual accepted completion or a deliberate
-stopped owner handoff, the actual owner explicitly releases the exact claim:
+content/base and CI separately. After verified source integration and recorded `Native merged` evidence (or a deliberate
+stopped owner handoff), the actual owner explicitly releases the exact claim.
+Package tasks remain open, awaiting real package verification:
 
 ```sh
 python3 scripts/acl_native_claim.py release issue-N --claim-sha EXACT_SHA --actor Worker-OPAQUE --session SESSION --cutover-record FILE
@@ -66,9 +67,14 @@ batch size. Independently reviewed ready tasks may be integrated singly or in a
 compatible subset under the existing actual source/installer and release checks.
 Read the exact integration claim during final admission and keep it through the
 actual controlled source integration. Release explicitly after the chosen operation
-is settled. Source review and tests may run in parallel while other Issues have
-their independent ownership. Existing release/publication/installer acceptance is
-not changed by this lock. Do not retain a lock for speculative future tasks.
+is settled and source evidence is recorded, without waiting to publish an
+installer. Source review and tests may run in parallel while other Issues have
+their independent ownership. When a cumulative package is requested, acquire the
+same single integration reservation again for exact current-main publication;
+release only when actual publication disposition is known. Existing package
+verification and acceptance are unchanged; an earlier source claim is not
+needed to verify a later signed package. Do not retain a lock for speculative
+future tasks.
 
 ## Recovery and evidence
 

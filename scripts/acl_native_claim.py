@@ -253,6 +253,15 @@ def eligible(request, manifest, resource, adopt_pr=None):
             or issue.get('repository_url')!='https://api.github.com/'+ROOT or issue.get('state')!='open'
             or tags & {'flag:blocked','status:blocked','flag:archived','flag:paused','tracker:control'}):
         raise ValueError('Only a real open unblocked native Issue may be reserved')
+    # Explicit source prerequisites must be actually merged before taking work.
+    # Normal claims add no dependency reads unless the owner opted in.
+    if re.search(r'^\s*requires-source:',issue.get('body') or '',re.M|re.I):
+        if __package__:
+            from . import acl_native_link as link
+        else:
+            import acl_native_link as link
+        config=json.loads((_project_root/'tracker/config.json').read_text(),object_pairs_hook=unique)
+        link.dependencies(request,config,manifest,{n:issue})
     if adopt_pr is None:
         if phases not in ({'status:backlog'},{'status:todo'},{'status:in_progress'}):
             raise ValueError('Choose selectable work or explicit actual Review/Approved handoff')
