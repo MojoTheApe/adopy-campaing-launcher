@@ -100,7 +100,8 @@ def _accounts_now() -> str:
 
     if paths.is_web_child():
         return ""
-    files = (Path(paths.get_ad_account_map_path()), Path(paths.get_hidden_accounts_path()))
+    files = (Path(paths.get_ad_account_map_path()), Path(paths.person_dir()) / "server_accounts.json",
+             Path(paths.get_local_config_dir()) / "hub_pending_adds.json")
     stamp = tuple(_stamp(path) for path in files)
     known = _ACCOUNTS_SEEN.get(files)
     if known is not None and known[0] == stamp:
@@ -110,9 +111,9 @@ def _accounts_now() -> str:
             names = sorted({(r.get("account_name") or "").strip() for r in csv.DictReader(f)} - {""})
     except (OSError, ValueError, csv.Error):
         names = []
-    from src.web import hidden_accounts
+    from src.web import user_accounts
 
-    digest = hashlib.sha256(json.dumps([names, sorted(hidden_accounts.load())]).encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(json.dumps([names, sorted(user_accounts.removed_keys())]).encode("utf-8")).hexdigest()[:16]
     while len(_ACCOUNTS_SEEN) >= 8:
         _ACCOUNTS_SEEN.pop(next(iter(_ACCOUNTS_SEEN)), None)
     _ACCOUNTS_SEEN[files] = (stamp, digest)
