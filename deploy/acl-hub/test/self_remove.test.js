@@ -248,3 +248,11 @@ test("conversion: a rollback brings a country back only together with its assign
   const row = await same.DB.prepare("SELECT updated_at, removed_at FROM user_links WHERE user_email = ? AND account_name = 'Acc A'").bind(ONE).first();
   assert.deepEqual({ ...row }, { updated_at: "2026-01-01T00:00:00Z", removed_at: null });
 });
+
+test("remove: either KLD spelling removes the account stored under the other one", async () => {
+  const env = await company();
+  await assign(env, ONE, "KLD_BFL_J70");
+  const res = await remove(env, ONE, ["FacebookMKTOBFLJ70"]);
+  assert.deepEqual(await res.json(), { ok: true, removed: ["KLD_BFL_J70"] });
+  assert.deepEqual(await active(env, ONE), ["Acc A", "Acc B"]);
+});

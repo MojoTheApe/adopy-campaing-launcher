@@ -258,6 +258,13 @@ def _asset_of(x: Launch, rows: list[Row], names: dict[str, str], by_code: dict[s
 
 # -- билды --------------------------------------------------------------------
 
+def _bidding(x: Launch) -> tuple[str, ...]:
+    """ACL-3316: Target CPA - другой билд (сумма не в счёт). Без стратегии или Highest volume - ключ и id прежние."""
+    data = x.data if isinstance(x.data, dict) else {}
+    part = data.get("spec" if x.restored else "campaign")
+    return ("COST_CAP",) if isinstance(part, dict) and part.get("bid_strategy") == "COST_CAP" else ()
+
+
 def _ad_account(x: Launch) -> str:
     data = x.data if isinstance(x.data, dict) else {}
     return str(data.get("ad_account_id") or account_key(x.account))
@@ -352,7 +359,7 @@ def rank(launches: Iterable[Launch], rows: Iterable[Row], today: date, *, countr
         label = _asset_of(x, flat, names, by_code)
         asset = label.casefold()
         labels.setdefault(asset, names.get(asset, label))
-        key = (asset, frozenset(creative(ad) for s in x.adsets for ad in s.ads), frozenset(s.audience for s in x.adsets))
+        key = (asset, frozenset(creative(ad) for s in x.adsets for ad in s.ads), frozenset(s.audience for s in x.adsets), *_bidding(x))
         if matched is None:
             unclear[key] = min(x.published, unclear.get(key, x.published))
         elif flat:

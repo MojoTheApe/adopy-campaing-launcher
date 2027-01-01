@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -53,6 +54,22 @@ def verify_promotion(tag: str, source_repo: str, report=print) -> str:
             and run.get("conclusion") == "success" and run.get("path") == ".github/workflows/ci.yml"
             and run.get("head_branch") == "main" and run.get("event") in {"push", "workflow_dispatch"}):
         raise ValueError("Recorded CI must be a successful full main run on the exact release commit")
+    active = os.environ.get('TRACKER_NATIVE_WORKFLOW', '')
+    if active:
+        # Native selection is read from the actual repository variable by the
+        # trusted release workflow; old tag/continuation logic cannot write state.
+        if source_repo != github_repos.SOURCE or current != sha:
+            raise ValueError('Native release needs exact current ACL main')
+        if __package__:
+            from . import acl_native_link as native, acl_native_release as native_release
+        else:
+            import acl_native_link as native
+            import acl_native_release as native_release
+        config = json.loads((native.ROOT / 'tracker/config.json').read_text())
+        manifest = native.selected(_api, active)
+        proof = native_release.verify_tag(_api, config, manifest, tag, sha, annotation)
+        if proof['ci_run'] != int(match[1]):
+            raise ValueError('Native release authorization and recorded CI differ')
     if current != sha:
         original = continuation.continuation_request(source_repo, sha, current, int(match[1]), request=_api)
         if continuation.release_tag(original) != tag:

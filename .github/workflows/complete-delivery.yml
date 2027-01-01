@@ -28,7 +28,7 @@ concurrency:
 jobs:
   resolve:
     name: Resolve admitted delivery request
-    if: ${{ inputs.receipt_run == '' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')) }}
+    if: ${{ vars.TRACKER_NATIVE_WORKFLOW == '' && inputs.receipt_run == '' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -210,7 +210,7 @@ jobs:
 
   resume-receipt:
     name: Resume verified receipt without reinstalling
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.receipt_run != '' }}
+    if: ${{ vars.TRACKER_NATIVE_WORKFLOW == '' && github.event_name == 'workflow_dispatch' && inputs.receipt_run != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

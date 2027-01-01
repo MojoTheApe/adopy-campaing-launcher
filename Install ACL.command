@@ -11,7 +11,8 @@
 # Main way to start it: in Terminal run  bash "Install ACL.command"
 # If you double-click and macOS refuses ("unidentified developer"): System
 # Settings -> Privacy & Security -> Open Anyway.
-# Safe to run again: an existing installation is updated, never re-downloaded.
+# Safe to run again: an existing installation is updated, not re-downloaded.
+{
 
 # The project's repository; keep equal to SOURCE in src/github_repos.py and the
 # space-separated previous names to PREVIOUS_SOURCES there (a test compares
@@ -134,12 +135,38 @@ git_no_prompt() (
     elif [ -z "${GIT_SSH:-}" ]; then
         export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
     fi
-    git -c core.askPass= "$@"
+    git_bounded -c core.askPass= "$@"
 )
+# The fetch has a time limit (ACL-3222): git itself would wait for ever. On
+# timeout git and its helpers are stopped. git stays in this terminal's process
+# group: right after a fresh clone it may still ask for a login.
+git_bounded() {
+    "$(find_python 2>/dev/null || echo python3)" -c '
+import os, signal, subprocess, sys
+limit = float(os.environ.get("ACL_GIT_FETCH_TIMEOUT_S") or 180)
+git = subprocess.Popen(["git"] + sys.argv[1:])
+def tree(pid):
+    rows = subprocess.check_output(["ps", "-A", "-o", "pid=,ppid="], text=True).split()
+    kids = [int(c) for c, p in zip(rows[::2], rows[1::2]) if int(p) == pid]
+    return [x for kid in kids for x in tree(kid)] + [pid]
+try:
+    sys.exit(git.wait(limit))
+except subprocess.TimeoutExpired:
+    print("GitHub did not answer within %g seconds." % limit, flush=True)
+    sys.exit(124)
+finally:
+    if git.poll() is None:
+        for pid in tree(git.pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+' "$@"
+}
 
 FETCH_GIT=git_no_prompt
-[ "$FRESH" = "1" ] && FETCH_GIT=git
-"$FETCH_GIT" -C "$CHECKOUT" fetch --quiet origin main:refs/remotes/origin/main --tags     || fail "Could not fetch the production release from GitHub. You need access to ${REPO_NAME}: sign in with the company GitHub account ('brew install gh' then 'gh auth login'), and check your connection."
+[ "$FRESH" = "1" ] && FETCH_GIT=git_bounded
+$FETCH_GIT -C "$CHECKOUT" fetch --quiet origin main:refs/remotes/origin/main --tags     || fail "Could not fetch the production release from GitHub. You need access to ${REPO_NAME}: sign in with the company GitHub account ('brew install gh' then 'gh auth login'), and check your connection."
 
 # ----------------------------------------------------------------- Release
 # Install the NEWEST valid release reachable from origin/main. Main may be ahead
@@ -206,3 +233,4 @@ bash "$TARGET/scripts/install_dashboard_shortcut.sh" \
 
 # install_acl.sh checks the machine and then hands over to the dashboard.
 exec bash "$TARGET/install_acl.sh"
+}; exit $?

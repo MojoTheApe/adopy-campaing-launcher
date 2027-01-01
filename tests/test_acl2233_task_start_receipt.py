@@ -3,6 +3,8 @@
 This regression creates no native task, user, service, child or product state.
 The separate real two-user acceptances remain required native CI evidence.
 """
+import re
+
 import pytest
 
 from tests import test_acl1309_two_windows_people as people
@@ -39,7 +41,7 @@ function New-Object {param([string]$ComObject) if ($ComObject -ne 'Schedule.Serv
 def start(request, monkeypatch):
     native = request.param
     def invoke(override=""):
-        # The actual helper, redacted controller and its 30s bound stay in use.
+        # The actual helper, redacted controller and its start bound stay in use.
         # Only Schedule.Service creation resolves to synthetic memory objects.
         monkeypatch.setattr(native, "run_task_control", lambda script, payload:
                             run_task_control(_COM_STUB + override + script +
@@ -57,6 +59,12 @@ def test_started_instance_reaches_readiness_without_unused_state_getter(start):
     assert observed["instance"] == "550e8400-e29b-41d4-a716-446655440000"
     assert observed["registered"]["logon_type"] == 1
     assert observed["registered"]["run_level"] == 0
+
+
+def test_real_powershell_stamps_every_phase_with_its_elapsed_seconds(start, capsys):
+    start()
+    trail = capsys.readouterr().out
+    assert re.search(r"elapsed: powershell\.begin@\d+\.\ds .*run\.begin@\d+\.\ds run\.end@\d+\.\ds", trail), trail
 
 
 @pytest.mark.parametrize(("override", "error"), [

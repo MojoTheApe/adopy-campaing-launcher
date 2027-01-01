@@ -27,4 +27,7 @@ if [ -n "$ssh_cmd" ]; then
 elif [ -z "${GIT_SSH:-}" ]; then
     export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
 fi
-exec git -c core.askPass= fetch --quiet origin main --tags
+# The fetch has a time limit (ACL-3222): git itself would wait for ever.
+py=.venv/bin/python
+[ -x "$py" ] || py=python3
+exec "$py" "$(dirname "$0")/acl_git_fetch.py" -c core.askPass= fetch --quiet origin main --tags

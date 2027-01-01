@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG_PATTERN = "acl-release-*"
 # Вызов помощника появился в start_dashboard.sh с ACL-3211; выпуски до него — база сравнения.
 HELPER = "scripts/acl_launcher_git_fetch.sh"
+RUNNER = "scripts/acl_git_fetch.py"  # the fetch time limit (ACL-3222)
 # Конец работы запуска в симуляции: порт «занят» — дашборд не стартует, скрипт выходит.
 PORT_BUSY = "ERROR: port 9090 is used by another application."
 UPDATED = "updated and smoke-verified; awaiting dashboard health confirmation."
@@ -40,6 +41,23 @@ def _no_release(message: str) -> None:
     if os.environ.get("CI"):
         pytest.fail(message)
     pytest.skip(message)
+
+
+# A launcher with its mark cannot be shifted by its own update (ACL-3262): the .bat
+# runs from a copy, the .sh is one brace group.
+SAFE_MARKS = {"start_dashboard.bat": b"\n:from_copy", "start_dashboard.sh": b"\n{\n"}
+
+
+def is_safe(name: str, data: bytes) -> bool:
+    return SAFE_MARKS[name] in data
+
+
+def pre_safe_release_tag(name: str) -> str:
+    """The newest release whose launcher still reads itself at byte offsets."""
+    for tag in _release_tags():
+        if not is_safe(name, released(name, tag)):
+            return tag
+    _no_release(f"no {TAG_PATTERN} tag with a pre-ACL-3262 {name} is reachable from HEAD")
 
 
 def release_tag() -> str:
@@ -95,10 +113,10 @@ def released_launcher(name: str, tag: str) -> dict[str, bytes]:
     после ACL-3211 вызывает помощника ещё до обновления.
     """
     files = {name: released(name, tag)}
-    has_helper = subprocess.run(["git", "cat-file", "-e", f"{tag}:{HELPER}"], cwd=ROOT,
-                                capture_output=True).returncode == 0
-    if has_helper:
-        files[HELPER] = released(HELPER, tag)
+    for extra in (HELPER, RUNNER):
+        if subprocess.run(["git", "cat-file", "-e", f"{tag}:{extra}"], cwd=ROOT,
+                          capture_output=True).returncode == 0:
+            files[extra] = released(extra, tag)
     return files
 
 
