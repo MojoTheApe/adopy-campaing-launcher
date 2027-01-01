@@ -165,8 +165,10 @@
             (kind === 'ads' ? '' : act('bulkraise', 'Raise budget')) + (kind === 'adsets' ? act('bid', 'Set bid') : '') +
             (kind === 'ads' ? '' : act('duplicate', 'Duplicate', copies ? '' : 'The ticked rows have no traffic to copy'));
         }
+        // ACL-3635: rules are each person's own, so a lead has only the history of a team account
+        var team = (feed.entry(entry) || {}).team;
         return html + '<button type="button" class="ct-fm-tools" data-fm="tools" data-fm-of="' + esc(entry) + '" data-f="fm:tools:' + esc(entry) +
-          '" title="Rules, sorting by rejected ads and the history of changes of this account">Rules and history</button></span>';
+          '" title="' + (team ? 'The changes you made in this account">History' : 'Rules, sorting by rejected ads and the history of changes of this account">Rules and history') + '</button></span>';
       }
     };
   }
@@ -234,7 +236,11 @@
     });
   }
   var UNKNOWN = 'The result is not known. Look at the history of this account or in Meta before trying again.';
-  function failed(rows, e) { say(rows, 'Not sent: ' + reason(String((e && e.message) || e)), 'bad'); }
+  /* `sent`: the person has confirmed. Then only a refusal of the server (it has a status) means that nothing was sent. */
+  function failed(rows, e, sent) {
+    if (sent && !(e && e.status)) say(rows, UNKNOWN, 'warn');
+    else say(rows, 'Not sent: ' + reason(String((e && e.message) || e)), 'bad');
+  }
   function done(rows, results) {
     hold(rows, false);
     if (results.some(function (r) { return r && r.applied.length; }) && window.aclAccountRefresh) window.aclAccountRefresh.load();
@@ -246,7 +252,7 @@
     var home = window.acmCommands.home;
     rows = rows.filter(function (r) { return !busy.has(r.key); });
     if (!rows.length) return;
-    var at = firstOf(rows), refocus = focusOf(at[0], at[1]);
+    var at = firstOf(rows), refocus = focusOf(at[0], at[1]), sent = false;
     hold(rows, true); say(rows, 'Previewing…', 'busy'); feed.redraw(); refocus();
     (avail ? Promise.resolve(avail) : check()).then(function (known) {
       var plan = home.batchPlan(rows, known);
@@ -254,9 +260,9 @@
       var req = Object.assign({ account: plan.account, actor: home.actor(), targets: plan.targets }, request);
       return home.flow(req, {
         onState: function (text) { say(rows, text, 'busy'); feed.redraw(); },
-        confirm: function (op) { return window.aclHomeActions.ask(op, note).then(function (yes) { refocus(); return yes; }); }
+        confirm: function (op) { return window.aclHomeActions.ask(op, note).then(function (yes) { refocus(); sent = !!yes; return yes; }); }
       }).then(function (res) { apply(res); told(rows, res); done(rows, [res]); });
-    }).catch(function (e) { failed(rows, e); done(rows, []); }).then(refocus);
+    }).catch(function (e) { failed(rows, e, sent); done(rows, []); }).then(refocus);
   }
 
   /* Budgets: each amount is its own command. All are previewed first, then one confirmation shows every change.
@@ -267,7 +273,7 @@
     if (new Set(jobs.map(function (j) { return j.account; })).size > 1) {
       say(all, 'Not sent: these budgets are in two accounts. Change them one account at a time.', 'warn'); feed.redraw(); return;
     }
-    var at = firstOf(all), refocus = focusOf(at[0], at[1]);
+    var at = firstOf(all), refocus = focusOf(at[0], at[1]), sent = false;
     hold(all, true); say(all, 'Previewing…', 'busy'); feed.redraw(); refocus();
     var groups = new Map();
     jobs.forEach(function (j) {
@@ -306,6 +312,7 @@
       });
       return window.aclHomeActions.ask(whole, note, why).then(function (yes) {
         refocus();
+        sent = !!yes;
         var results = [], next = Promise.resolve();
         ready.forEach(function (g) {
           var rows = [];
@@ -318,12 +325,12 @@
                 results.push(res); apply(res);
                 told(rows, res);
                 feed.redraw();
-              }, function (e) { failed(rows, e); });
+              }).catch(function (e) { failed(rows, e, true); });
           });
         });
         return next.then(function () { return results; });
       });
-    }).then(function (results) { done(all, results); }, function (e) { failed(all, e); done(all, []); }).then(refocus);
+    }).then(function (results) { done(all, results); }, function (e) { failed(all, e, sent); done(all, []); }).then(refocus);
   }
 
   /* -- the budget window ----------------------------------------------------- */
@@ -531,19 +538,19 @@
     var made = tools.get(account);
     if (!made) {
       var d = el('dialog', null, 'ct-fm-window');
-      d.setAttribute('aria-label', 'Rules and history of ' + account);
+      d.setAttribute('aria-label', (e.team ? 'History of ' : 'Rules and history of ') + account);
       var head = el('div', null, 'ct-fm-head'), shut = el('button', 'Close');
       shut.type = 'button';
       shut.addEventListener('click', function () { d.close(); });
       head.append(el('h2', account), shut);
-      var host = el('div'), title = el('h3', 'History of changes'), list = el('ul', null, 'ct-fm-history');
+      var host = el('div'), title = el('h3', e.team ? 'Changes you made' : 'History of changes'), list = el('ul', null, 'ct-fm-history');
       d.append(head, host, title, list);
       d.addEventListener('close', function () { feed.reload(entry); });
       document.body.appendChild(d);
       made = { dialog: d, list: list };
       tools.set(account, made);
       d.showModal();
-      campaignTable(host, account, e.country);
+      if (!e.team) campaignTable(host, account, e.country);
     } else made.dialog.showModal();
     historyInto(made.list, account);
   }
@@ -584,6 +591,7 @@
     if (!t || !feed || t.disabled || t.getAttribute('aria-disabled') === 'true') return;
     var entry = t.getAttribute('data-fm-of'), key = t.getAttribute('data-fm-key'), what = t.getAttribute('data-fm');
     var x = key && itemOf(entry, key), s = shown[entry];
+    if (x && what !== 'tick' && !own(entry, x)) { feed.redraw(); return; }      // drawn before the line got another account
     if (what === 'tick') {
       if (t.checked) ticks.add(id(entry, key)); else ticks.delete(id(entry, key));
       feed.redraw();

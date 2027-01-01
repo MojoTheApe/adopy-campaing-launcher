@@ -1625,6 +1625,12 @@ class RemoteSlots:
             return None
         return {k: int(ans[k]) for k in ("running", "waiting", "warm")}
 
+    def own_windows(self, profile_id: str) -> int:
+        """ACL-3635: how many of the warm windows of this profile are of this child itself."""
+        with self._lock:
+            return sum(1 for m in self._leases.values() if m.get("state") == "warm"
+                       and str(m.get("profile_id") or "").casefold() == profile_id.casefold())
+
     def drop_profile(self, profile_id: str, reason: str = "taken") -> bool:
         """ACL-3173: the profile went to a buyer's PC (already stopped): drop its warm windows everywhere."""
         ans = self._call("/slots/drop-profile", {"profile_id": profile_id, "reason": reason})

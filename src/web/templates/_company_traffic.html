@@ -17,9 +17,9 @@
 <style>
 /* Tile and result colours as on the approved prototype; --ct-*k is text on its own background and on the surface. */
 #ct-root, #aov, .dp { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
-  --ct-n: #e6eaef; --ct-nk: #4d5765; --ct-soft: #3d4654; }
+  --ct-t: #6d3fc4; --ct-ts: #f4effd; --ct-tk: #fff; --ct-n: #e6eaef; --ct-nk: #4d5765; --ct-soft: #3d4654; }
 :root[data-theme="dark"] :is(#ct-root, #aov, .dp) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
-  --ct-n: #2c333e; --ct-nk: #b9c2cf; --ct-soft: #d3d9e2; }
+  --ct-t: #c3a6ff; --ct-ts: #2f2748; --ct-tk: #241a3c; --ct-n: #2c333e; --ct-nk: #b9c2cf; --ct-soft: #d3d9e2; }
 #ct-root { margin-bottom: 8px; font-variant-numeric: tabular-nums lining-nums; }
 #ct-root [hidden] { display: none !important; }
 #ct-root button, #ct-root input { font: inherit; color: inherit; }
@@ -58,6 +58,7 @@
 .ct-tile[data-tone="n"] .ct-sub { color: var(--ct-nk); }
 .ct-nums { display: none; }
 .ct-me { background: var(--adopy-primary); color: var(--adopy-on-primary); border-radius: 9px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
+.ct-teamtag { background: var(--ct-t); color: var(--ct-tk); border-radius: 9px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
 .ct-up, .ct-down, .ct-warn { font-weight: 600; font-size: 13px; } .ct-up { color: var(--ct-gk); margin-right: 10px; } .ct-down { color: var(--ct-rk); margin-right: 6px; } .ct-warn { color: var(--ct-yk); white-space: nowrap; }
 .ct-tile :is(.ct-up, .ct-down, .ct-warn) { font-size: 12.5px; margin-right: 2px; white-space: nowrap; }
 .ct-chk { display: inline-block; background: var(--ct-y); color: var(--ct-yk); border-radius: var(--adopy-radius-sm); padding: 2px 8px; font-weight: 600; font-size: 12.5px; }
@@ -90,7 +91,7 @@
 #ct-root .ct-chip[data-state="active"] { background: var(--ct-g); }
 #ct-root .ct-chip[data-state="issue"] { background: var(--ct-y); }
 #ct-root .ct-chip[data-state="dead"] { background: var(--ct-r); }
-#ct-root .ct-chip.ct-mine { border-color: var(--adopy-primary); }
+#ct-root .ct-chip.ct-mine { border-color: var(--adopy-primary); } #ct-root .ct-chip.ct-team { border-color: var(--ct-t); }
 #ct-root .ct-act { font-weight: 600; }
 #ct-root .ct-act.raise { background: var(--ct-g); border-color: transparent; color: var(--ct-gk); }
 #ct-root .ct-act.stop { background: var(--ct-r); border-color: transparent; color: var(--ct-rk); }
@@ -123,6 +124,7 @@
 .ct-total td { font-weight: 600; background: var(--adopy-surface-subtle); }
 .ct-table .ct-in { padding-left: 28px; }
 .ct-table .ct-mine td { background: var(--adopy-selected-bg); } .ct-table .ct-mine td:first-child { box-shadow: inset 4px 0 var(--adopy-primary); }
+.ct-table .ct-team td { background: var(--ct-ts); } .ct-table .ct-team td:first-child { box-shadow: inset 4px 0 var(--ct-t); }
 #ct-root .ct-x, #aov .ct-x { border: 0; background: none; padding: 2px 0; min-height: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
 .ct-flag { width: 19px; height: 14px; object-fit: cover; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
 /* ACL-3596: country, account, campaign. A long account name is cut; its full text is the title and the button's name. */
@@ -172,6 +174,7 @@
 .ct-own-acts :is(.aov-open-msg, .ct-bh, .ct-aerr, .ct-nerr, .acl-inline-err) { flex: 1 1 100%; justify-content: flex-end; font-size: 12.5px; }
 .ct-own-acts :is(.aov-open-msg.warm-bad, .ct-aerr, .ct-nerr), .ct-cmsg .warm-bad { color: var(--adopy-danger); }
 .ct-own-acts .ct-aerr:empty { display: none; }
+.ct-own-acts .ct-ndoubt { order: 2; flex: 1 1 100%; text-align: right; white-space: normal; overflow-wrap: anywhere; font-size: 12.5px; color: var(--ct-yk); }
 /* on the server is the normal state: only the icon says it can be taken */
 .ct-bh[data-bh-state="server"] > :is(.acl-bh-chip, [data-bh-act]) { display: none; }
 #ct-root .ct-ic { flex: 0 0 30px; width: 30px; min-height: 30px; padding: 0; display: inline-grid; place-items: center; }
@@ -214,7 +217,7 @@
 .ct-col ul { list-style: none; margin: 0; padding: 0; }
 .ct-item { padding: 11px 14px; border-top: 1px solid var(--adopy-border); overflow-wrap: anywhere; }
 .ct-item:first-child { border-top: 0; }
-.ct-item.ct-mine { box-shadow: inset 4px 0 var(--adopy-primary); }
+.ct-item.ct-mine { box-shadow: inset 4px 0 var(--adopy-primary); } .ct-item.ct-team { box-shadow: inset 4px 0 var(--ct-t); }
 .ct-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .ct-line + .ct-line { margin-top: 7px; }
 .ct-line .ct-actions { margin-left: auto; }
 #ct-root .ct-more { margin: 10px 14px; }
@@ -233,6 +236,7 @@
   .ct-table tfoot tr:first-child { border-top: 1px solid var(--adopy-border); }
   .ct-table td.ct-last:has(.ct-own-acts, .ct-offmap), .ct-table .ct-group td.ct-last:has(.ct-cnode) { display: block; border-top: 0; padding-top: 0; background: inherit; text-align: left; }
   .ct-own-acts, .ct-own-acts :is(.aov-open-msg, .ct-bh, .ct-aerr, .ct-nerr, .acl-inline-err) { justify-content: flex-start; text-align: left; }
+  .ct-own-acts .ct-ndoubt { text-align: left; }
   .ct-own-acts .ct-notef { flex-basis: 130px; max-width: none; }
   .ct-gap { display: none; }
   #ct-search { width: 100%; }

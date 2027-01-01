@@ -602,6 +602,22 @@ def test_with_another_workspace_buyer_add_account_and_add_country_are_off_and_sa
     assert page.evaluate("window.__added") is None and page.served.ops == []
 
 
+def test_an_open_country_form_closes_when_another_buyer_is_chosen(feed):
+    page = feed()
+    button = page.locator(".ct-tools").get_by_role("button", name="Add country")
+    button.click()
+    expect(page.locator("#ct-addc")).to_be_visible()
+    page.evaluate("""() => {                                 // the account map of the page, as the server marks it
+      const map = document.getElementById('ct-own-accounts');
+      map.textContent = JSON.stringify({ ...JSON.parse(map.textContent), other_buyer: true });
+      window.aclCompanyTraffic.reload();
+    }""")
+    expect(page.locator("#ct-addc")).to_be_hidden()
+    expect(button).to_be_disabled()
+    expect(button).to_have_attribute("aria-expanded", "false")
+    assert page.served.ops == []
+
+
 def test_with_the_own_name_in_workspace_adding_is_on(feed):
     page = feed()
     expect(page.locator(".ct-otherb")).to_be_hidden()

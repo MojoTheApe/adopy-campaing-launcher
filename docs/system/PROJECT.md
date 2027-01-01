@@ -825,6 +825,23 @@ another own account, they are shown with that account's name and no controls. On
 the website the server checks the right to the account on every command; on the
 Desktop the account list of the computer decides.
 
+Team accounts in the feed (ACL-3635, Web, role `team_lead`). The page asks
+`/api/team-accounts` once and again on fresh statistics, never on a timer or after
+a command. A line belongs to a team account by buyer and full name; a line that
+stops at its number ("Elf191") also means the only account of that number, one
+with a tail of its own never does. `teamItem` on the page and
+`team_accounts.saved_list` on the server check it. Commands and Open take the profile from the Hub assignment
+(`operational_auth.team_entry`), so the account is not written into the lead's
+map; a map that contradicts the Hub is refused. The map also answers by a part of a name, so the profile is asked with
+`operational_auth.entry_for` and checked by `verify_entry` before anything is
+stopped; a take from under an open window needs `close_window`. The campaign list is the buyer's
+saved one, read through the gateway; what the lead changed after it was saved is
+added from the command history. Each confirmed change keeps its time in the saved
+row (`changed_at`) until the next read, so the later of the two people's changes
+is shown. The lead can also take the profile to the laptop and close a profile
+opened from here (country menu); Remove stays with the buyer. With
+`ACL_PROFILE_COORDINATION=1` only the buyer can take a profile.
+
 Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
 of any buyer opens a panel on the right; a campaign of several ad sets has it on
 its row too. What it says is read from the same
