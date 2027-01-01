@@ -27276,8 +27276,9 @@ function _doCbPublish(form) {
       + (r.acl ? 'It looks like an earlier attempt from ACL, so publishing makes a duplicate.'
                : 'It has no ACL tag.');
   }
-  /* One plain answer: can Publish create duplicates now. items: [{checked, reason, existing}] */
-  function rvDupVerdict(items) {
+  /* One plain answer: can Publish create duplicates now. items: [{checked, reason, existing}].
+     twins (ACL-3670): two cards of this publish had one name, so the later one goes out as «copy N». */
+  function rvDupVerdict(items, twins) {
     var acl = 0, other = 0, unchecked = 0, reused = 0;
     items.forEach(function (x) {
       if (!x.checked) unchecked++;
@@ -27288,6 +27289,7 @@ function _doCbPublish(form) {
       + ' like an earlier ACL attempt. Safe choice: Cancel and check Ads Manager first.' };
     if (unchecked) return { bad: false, text: 'Not every campaign was checked with Meta, so duplicates cannot be ruled out.' };
     if (other) return { bad: false, text: 'Some names are already taken on the account; publishing adds separate “copy” campaigns.' };
+    if (twins) return { bad: false, text: 'Two cards had the same name: publishing adds a separate “copy” campaign for the later one.' };
     if (reused) return { bad: false, text: 'Publishing now creates no duplicates: it reuses '
       + (reused === 1 ? 'a campaign' : reused + ' campaigns') + ' already on the account.' };
     return { bad: false, text: 'Publishing now creates no duplicates: Meta shows no other campaign with these names.' };
@@ -27651,13 +27653,26 @@ function _doCbPublish(form) {
       + esc(model.stale.join(', ')) + '.</strong> <button type="button" class="rv-btn" data-rv-again="1">Review again</button>'
       + lines + '<div>Nothing was sent. Review again shows the current values before you publish.</div></div>';
   }
+  /* ACL-3670: a card numbered because of its twin (`.cb-twin-n`, or still the same name) next to that twin. */
+  function twinsInPublish() {
+    return model.entries.some(function (e) {
+      var live = e.camps.filter(function (c) { return c._willCreate; });
+      return live.some(function (c) {
+        if (c.twin && !c.rep) return true;
+        var tail = ' copy ' + ((c.slot.querySelector('.cb-twin-n') || {}).value || '');
+        if (c.name.slice(-tail.length) !== tail) return false;
+        var base = c.name.slice(0, -tail.length);
+        return live.some(function (o) { return o !== c && o.name === base; });
+      });
+    });
+  }
   function dupHtml(ev) {
     if (model.checking || !ev.create.length) return '';
     var v = rvDupVerdict(ev.create.map(function (x) {
       var hit = hitOf(x.c), sum = summaryOf(x.c);
       return { checked: checkedOk(x.c), reason: hit && hit.result && hit.result.name_reason,
         existing: !!(sum && sum.existing) };
-    }));
+    }), twinsInPublish());
     return '<div class="pc-note rv-dup' + (v.bad ? ' pc-block' : '') + '">' + esc(v.text) + '</div>';
   }
 
