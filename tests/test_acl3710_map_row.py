@@ -7,10 +7,11 @@ import pytest
 
 from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
 from src.web import operational_auth, user_accounts
+from tests.profile_lease_fakes import fake_profile
 
 COLUMNS = ["account_name", "ad_account_id", "page_id", "page_name", "country", "multilogin_instance",
            "folder_id", "profile_id", "proxy_host"]
-P1, P2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+P1, P2 = fake_profile("acl3710-first"), fake_profile("acl3710-second")
 
 
 def write_map(path, *rows):
