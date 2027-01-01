@@ -338,6 +338,16 @@ def test_a_name_read_beside_that_fits_two_accounts_stays_unsure(world, monkeypat
     assert beside["spend"] == 60.0 and beside["key"] != south["key"]
 
 
+def test_two_saved_ad_sets_of_the_name_read_beside_stay_unsure(world):  # noqa: F811
+    """The answer for the other name cannot say which of the two has the money, so neither gets a sure number here."""
+    rows(world, _raw("2026-03-03", "1", "AccA MX", "set-1", "Mexico", 20.0, 1, 0),
+         _raw("2026-03-03", "1", "AccA PE", "south", "Mexico", 77.0, 1, 0), base=())
+    own_list(world, adset(), adset("12", "2", "south"), adset("13", "3", "south"),
+             campaigns=[campaign(), campaign("2", "Camp two"), campaign("3", "Camp three")])
+    south = [a for a in ok("AccA MX", "Ann", also=["AccA PE"])["adsets"] if a["name"] == "south"]
+    assert [(a["spend"], a["unsure"]) for a in south] == [(None, True)] * 2
+
+
 def test_the_route_passes_the_names_read_beside(monkeypatch):
     from src.web import app as web
 

@@ -18045,7 +18045,13 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
    только через textContent/value. Заметки никуда не отправляются, кроме
    локального POST /api/account-notes. */
 (function () {
-  var MAX = 10000, SEL = 'td.amap-acct-note';
+  var MAX = 10000, SEL = '.amap-acct-note';          // ACL-3630: a table cell below, a field in Company traffic
+  var failed = {};                                   // kind|key → the text that was not saved, and why
+  function told(kind, key, text, error) {
+    document.dispatchEvent(new CustomEvent('acl:note-state', { detail: { kind: kind, key: key, text: text, error: error || '' } }));
+  }
+  function why(e) { return e && e.status ? e.message : 'Could not reach the dashboard.'; }
+  window.aclAccountNotes = { failed: function (account) { return failed['account|' + account]; } };
   var pop = null, toast = null, cur = null, saving = 0, hideTimer = null, toastTimer = null;
   // cur: {kind, label, original, cell}; undo: то, что вернёт Undo (одна запись за раз)
   var undo = null;
@@ -18065,6 +18071,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
       var box = el.querySelector('.amap-note-box');
       if (box) box.textContent = text ? first(text) : '';
     });
+    delete failed[kind + '|' + key];
+    told(kind, key, text);
   }
 
   // Файл заметок был испорчен и отложен в сторону: говорим об этом на странице.
@@ -18110,7 +18118,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     cur = { kind: el.getAttribute('data-note-kind'), label: el.getAttribute('data-account') || '', key: el.getAttribute('data-key') || el.getAttribute('data-account') || '', original: text, cell: el };
     var ta = pop.querySelector('textarea');
     ta.setAttribute('aria-label', 'Note for ' + cur.label);
-    ta.value = text; state('', false);
+    var lost = failed[cur.kind + '|' + cur.key];     // not saved last time: the typed text is still here
+    ta.value = lost ? lost.text : text; state(lost ? 'Save failed' : '', !!lost);
     pop.hidden = false;
     var r = el.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
     // Не закрываем строку, которую правят: ниже ячейки, а если не влезает — выше.
@@ -18126,7 +18135,11 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
   function close() {
     if (!cur || !pop) return Promise.resolve();
     var c = cur, text = pop.querySelector('textarea').value;
-    if (text === c.original) { cur = null; pop.hidden = true; return Promise.resolve(); }
+    if (text === c.original) {
+      cur = null; pop.hidden = true;
+      if (failed[c.kind + '|' + c.key]) { delete failed[c.kind + '|' + c.key]; told(c.kind, c.key, c.original); }
+      return Promise.resolve();
+    }
     state('Saving', false);
     saving += 1;
     return post(c.kind, c.label, text).then(function (j) {
@@ -18136,8 +18149,10 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
         cur = null; state('Saved', false);
         hideTimer = setTimeout(function () { if (!cur) pop.hidden = true; }, 500);
       }
-    }).catch(function () {
+    }).catch(function (e) {
       // Не закрываем: текст остаётся в поле, иначе заметка потерялась бы молча.
+      failed[c.kind + '|' + c.key] = { text: text, error: why(e) };
+      told(c.kind, c.key, text, why(e));
       if (cur === c) state('Save failed', true);
     }).then(function () { saving -= 1; });
   }
@@ -18172,7 +18187,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
       paint(c.kind, j.key || c.key, '');
       if (cur === c) { cur = null; pop.hidden = true; }
       if (previous.trim()) showToast(c, previous);
-    }).catch(function () { if (cur === c) state('Save failed', true); })
+    }).catch(function (e) { told(c.kind, c.key, null, why(e)); if (cur === c) state('Save failed', true); })
       .then(function () { saving -= 1; });
   }
 
@@ -18182,13 +18197,19 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     e.preventDefault(); e.stopPropagation(); // заметка стоит внутри <summary>: строка не раскрывается
     open(el);
   }, true);
+  // Из клавиатуры фокус возвращается на поле, с которого редактор открыли.
+  function closeBack() {
+    var el = cur.cell;
+    close();
+    if (el.isConnected) el.focus({ preventScroll: true });
+  }
   document.addEventListener('keydown', function (e) {
-    if (cur && e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (cur && e.key === 'Escape') { e.preventDefault(); closeBack(); return; }
     // ACL-1721: Enter сохраняет и закрывает, Shift+Enter — перенос строки (Ctrl/Cmd+Enter по-прежнему сохраняют).
-    if (cur && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); close(); return; }
+    if (cur && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeBack(); return; }
     // Простой Enter — только из textarea редактора: на кнопке Delete и других контролах он работает как обычно.
     if (cur && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && pop && e.target === pop.querySelector('textarea')) {
-      e.preventDefault(); if (!saving) close(); return;
+      e.preventDefault(); if (!saving) closeBack(); return;
     }
     var el = e.target.closest && e.target.closest(SEL);
     if (el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(el); }
@@ -18209,10 +18230,10 @@ function amapLink(select, kind, value) {
   amapSend({ action: 'link', kind: kind, value: value, account: account }, msg);
 }
 
-async function amapUnlink(account, kind, value, anchor, onOk) {
+async function amapUnlink(account, kind, value, anchor, onOk, shown) {
   /* ACL-142: «×» убирает аккаунт из ОДНОЙ страны, а выглядит как «удалить».
      Спрашиваем и говорим, что останется; удаление из ACL — отдельная кнопка. */
-  if (!await aclConfirm('Take ' + account + ' out of ' + value + '?' + String.fromCharCode(10, 10)
+  if (!await aclConfirm('Take ' + account + ' out of ' + (shown || value) + '?' + String.fromCharCode(10, 10)
     + 'The ' + kind + ' stays. The account stays in ACL with its Multilogin profile, proxy, '
     + 'history and campaigns, and moves to Available accounts.', { okLabel: 'Take out', danger: true })) return;
   if (anchor) anchor.disabled = true;
@@ -18238,12 +18259,15 @@ function aclRemovalWaits(names) {
 }
 
 /* ACL-142: второе, ОТДЕЛЬНОЕ действие — убрать аккаунт из ACL. */
-async function amapRemoveFromAcl(account, anchor) {
-  /* ACL-3526: в Web назначение остаётся за человеком — это не «этот компьютер». */
-  if (!await aclConfirm('Remove ' + account + ' from ACL?\n\n'
+async function amapRemoveFromAcl(account, anchor, feed) {
+  var app = feed ? 'ACM' : 'ACL';
+  var meta = !feed ? '' : '\n\nNothing changes in Meta' + (feed.spending
+    ? ': running campaigns keep spending, ' + feed.spending + ' a day for the ones listed here.' : ': running campaigns keep running.');
+  /* ACL-3630: feed - из ленты Company traffic: окно называет продукт ACM и бюджет работающих кампаний. */
+  if (!await aclConfirm('Remove ' + account + ' from ' + app + '?\n\n'
     + 'It leaves your accounts and every country, on every computer. Add brings it back.\n\n'
-    + 'The shared sheet, its history, its campaigns in Meta and its Multilogin profile stay as they are.',
-    { okLabel: 'Remove from ACL', danger: true })) return;
+    + 'The shared sheet, its history, its campaigns in Meta and its Multilogin profile stay as they are.' + meta,
+    { okLabel: 'Remove from ' + app, danger: true })) return;
   if (anchor) anchor.disabled = true;
   aclInlineError(anchor, '');
   try {
@@ -18427,7 +18451,7 @@ async function amapAvailDrop(box, names) {
   return ok;
 }
 
-async function amapAvailReload(box) {
+async function amapAvailReload(box, quiet) {
   var per = (typeof amapPeriod === 'function') ? amapPeriod() : { from: '', to: '', span: '' };
   try {
     // Свой маршрут, а не /account-map: тот считает по отчёту без периода, и
@@ -18447,7 +18471,8 @@ async function amapAvailReload(box) {
   } catch (e) {
     // Сохранено, но перерисовать не вышло — честнее перезагрузить страницу,
     // чем оставить на экране список, который уже неправда.
-    location.reload();
+    // ACL-3630: не из ленты Company traffic — перезагрузка стёрла бы набранную заметку и поиск.
+    if (!quiet) location.reload();
     return false;
   }
 }
@@ -19332,10 +19357,13 @@ function amapAddThisCountry(name, btn) {
   amapSend({ action: 'add', kind: 'country', value: name }, msg);
 }
 
-function amapAddCountry() {
-  var name = (document.getElementById('amap-new-country').value || '').trim();
-  var acc = document.getElementById('amap-new-country-acc').value || '';
-  var msg = document.getElementById('amap-new-msg');
+function amapAddCountry(fields) {
+  /* ACL-3630: та же форма стоит над лентой Company traffic и передаёт свои поля. */
+  var f = fields || { name: document.getElementById('amap-new-country'), acc: document.getElementById('amap-new-country-acc'),
+    msg: document.getElementById('amap-new-msg') };
+  var name = (f.name.value || '').trim();
+  var acc = f.acc.value || '';
+  var msg = f.msg;
   if (!name) { msg.textContent = 'name the country'; msg.className = 'amap-msg bad'; return; }
   // Аккаунт необязателен. Порядок «сначала страна, потом аккаунт из
   // Multilogin» — обычный: аккаунта, который ещё не подключён, в списке

@@ -169,7 +169,8 @@ def test_results_on_the_board_and_in_my_campaigns_keep_their_words_and_colours(h
 
 
 # amounts that are cut or stand on two lines
-BROKEN = """() => [...document.querySelectorAll('.ct-table tbody td:nth-child(n+3):nth-child(-n+11)')].filter(td => {
+# ACL-3630: the last cell of an own account line holds its controls, which take two lines by design.
+BROKEN = """() => [...document.querySelectorAll('.ct-table tbody td:nth-child(n+3):nth-child(-n+11):not(.ct-has-acts)')].filter(td => {
       const r = document.createRange(); r.selectNodeContents(td);
       return td.scrollWidth > td.clientWidth || new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1; }).map(td => td.innerText)"""
 
