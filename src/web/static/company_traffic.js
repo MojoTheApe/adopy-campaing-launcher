@@ -1513,7 +1513,8 @@
   function notes() {
     var d = S.data, out = [];
     var team = teamNote();
-    if (d.offline) return (S.loading ? '<p class="ct-note" role="status">Loading company traffic… ' + (S.ownMap.empty ? 'The team accounts' : 'Your accounts') + ' are below, the numbers follow.</p>' : '') + team;
+    var below = S.ownMap.items.length ? 'Your accounts' : S.team.items.length ? 'The team accounts' : '';
+    if (d.offline) return (S.loading ? '<p class="ct-note" role="status">Loading company traffic…' + (below && ' ' + below + ' are below, the numbers follow.') + '</p>' : '') + team;
     if (!d.stats_available) out.push('Statistics are not loaded yet. Numbers appear after the next refresh.');
     if (!d.teams.available) out.push('Teams are not available right now, so the team filter is off.');
     if (d.countries.some(function (c) { return c.goal_source === 'unavailable'; })) out.push('Your CPA goals could not be read, so there is no Raise or Stop advice.');

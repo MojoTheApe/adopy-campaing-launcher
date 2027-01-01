@@ -373,6 +373,14 @@ def test_a_lead_without_own_accounts_has_the_team_accounts_without_the_traffic(s
     assert page.served.team_asked == 1 and not page.errors, page.errors
 
 
+@pytest.mark.parametrize("accounts", [True, False])
+def test_the_loading_line_names_only_accounts_that_are_there(stand, accounts):
+    page = stand(held=True, view=None if accounts else lambda view: {**view, "countries": [], "no_accounts": True})
+    expect(page.locator("#ct-body [role=status]").first).to_have_text(
+        "Loading company traffic…" + (" Your accounts are below, the numbers follow." if accounts else ""))
+    assert not page.errors, page.errors
+
+
 def test_a_lead_without_any_account_reads_why_and_can_ask_again(stand):
     def down(served):
         served.team_status = 500
