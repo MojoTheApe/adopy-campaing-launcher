@@ -334,9 +334,9 @@
       ktSay('Copy failed. Select the link and copy it.', true);
     }
     // ACL-3177 [Q5-A, A9]: the row's Tracking link is filled only when empty; the buyer still presses Save there.
-    function offerToField(url) {
-      var field = trackingField();
-      if (!field || !url) return '';
+    // ACL-3670: `field` is the one the buyer was in when Create was pressed, never one chosen since.
+    function offerToField(url, field) {
+      if (!field || !field.isConnected || !url) return '';
       var now = field.value.trim();
       if (!now) {
         field.value = url;
@@ -553,7 +553,7 @@
                   domain_id: String(match.id), requester_id: ktCode(), source: record ? 'generated' : 'manual'};
       if (record) body.request_id = record.request_id;
       if (force) body.force = true;
-      var made = current();
+      var made = current(), target = trackingField();
       sentManager = ktManager.value;
       sending = true; lock(true); ktSay('Creating…');
       if (revision) body.workspace_revision = revision;
@@ -566,7 +566,7 @@
             var url = showLink(x[1]);
             shown.inputs = made;
             var said = x[1].existing ? (text(x[1].note) || 'This link was created earlier.') : 'Tracking link created.';
-            ktSay(said + offerToField(url), !!text(x[1].note));
+            ktSay(said + offerToField(url, target), !!text(x[1].note));
             syncGo();
             return;
           }

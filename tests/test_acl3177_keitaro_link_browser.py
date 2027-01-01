@@ -11,7 +11,7 @@ import uuid
 import pytest
 import requests
 
-from tests.test_keitaro_link_3045 import LINK, PROD, RESULT, ROW, T0, Panel, _panel_page, _run, _settle
+from tests.test_keitaro_link_3045 import LINK, PROD, RESULT, ROOT, ROW, T0, Panel, _panel_page, _run, _settle
 
 KT_MSG = "document.querySelector('[data-keitaro-msg]').textContent"
 URLS_BOX = "document.querySelector('[data-keitaro-urls]').value"
@@ -340,6 +340,44 @@ def test_new_link_fills_only_an_empty_tracking_link_field():
         page.get_by_role("button", name="Use this link").click()
         assert page.evaluate(field) == LINK["tracking_url"]
         assert "press Save there" in page.evaluate(KT_MSG)
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_late_answer_fills_only_the_field_create_was_pressed_from(removed):
+    # ACL-3670: Create from campaign 1's link field, move to campaign 2's before the answer.
+    sync_api = pytest.importorskip("playwright.sync_api")
+    form = "<form>" + _body() + "".join(
+        f"<div class='cb-slot'><input class='cb-camp-link' name='camp_{i}_tracking_link' id='c{i}'></div>"
+        for i in (1, 2)) + "</form>"
+    script = (ROOT / "src/web/templates/_campaign_link.html").read_text(encoding="utf-8")
+    script = script.split("<script>")[1].split("</script>")[0]
+    fake = Fake([_run(status="succeeded", result_urls=["https://root.example/first"])])
+    held = []
+
+    def hold(r):
+        if r.request.url.endswith("/api/keitaro/tracking-link"):
+            return held.append(r)
+        return fake.route(r)
+
+    with sync_api.sync_playwright() as pw:
+        browser, page, errors = _panel_page(sync_api, pw, hold, scripts=PROD, body=form)
+        page.add_script_tag(content=script)
+        page.focus("#c1")
+        _open_kt(page)
+        _settle(page, f"{URLS_BOX} === 'https://root.example/first'")
+        page.fill("[data-keitaro-brand]", "Ecopetrol")
+        _create(page)
+        _settle(page, f"{KT_MSG} === 'Creating…'")
+        page.focus("#c2")
+        if removed:
+            page.evaluate("document.querySelector('#c1').remove()")
+        held[0].fulfill(content_type="application/json", body=json.dumps({**LINK, "existing": False, "note": ""}))
+        page.get_by_role("link", name=LINK["tracking_url"]).wait_for()
+        assert page.input_value("#c2") == "" and page.input_value("[name=tracking_link]") == ""
+        if not removed:
+            assert page.input_value("#c1") == LINK["tracking_url"]
         assert not errors, errors
         browser.close()
 
