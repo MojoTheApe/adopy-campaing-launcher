@@ -248,3 +248,16 @@ def test_equal_audiences_in_one_campaign_have_no_own_totals():
     two = [bb.AdSet(n, AUDIENCE, [bb.Ad("a - T", md5="aa")], {}) for n in ("S1", "S2")]
     b = only(rank([launch("X", adsets=two)], [row(5, "S1", ftds=1, ad="a - T"), row(5, "S2", ftds=1, ad="a - T")]))
     assert b.totals.ftds == 2 and b.adset_totals == [None, None] and b.ad_totals == [[None], [None]]
+
+
+def test_target_cpa_and_highest_volume_are_different_builds():
+    """ACL-3316: the strategy tells builds apart, the target amount does not; records without it group as before."""
+    capped = lambda amount: {"campaign": {"bid_strategy": "COST_CAP", "target_cpa": amount}}  # noqa: E731
+    auto = {"campaign": {"bid_strategy": "LOWEST_COST_WITHOUT_CAP"}}
+    launches = [launch(), launch("B", data=auto), launch("C", data=capped("12")), launch("D", data=capped("30")),
+                launch("E", restored=True, data={"spec": {"bid_strategy": "COST_CAP"}})]
+    rows = [row(5, n, ftds=1, spend=1) for n in ("CL_NVD_1", "B", "C", "D", "E")]
+    asset = rank(launches, rows).assets[0]
+    found = asset["builds"] + asset["early"]
+    assert sorted(b.launches for b in found) == [2, 3]
+    assert next(b for b in found if b.launches == 2).id == only(rank([launch(), launch("B")], rows)).id, "old ids stay"
