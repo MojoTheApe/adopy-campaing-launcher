@@ -10841,14 +10841,18 @@ window.cbTree = (function () {
       var list = byCountry[country];
       var names = list.map(function (a) { return a.account; });
       function takeRows() {
-        var building = [];
+        var building = [], drafts = [];
         list.forEach(function (a) {
           if (!a.row.isConnected) return;
           if (tickLocked({ form: a.form })) { building.push(a.account); return; }
+          /* ACL-3670: кампанию добавили, пока ждали ответа: черновик остаётся сохранённым, и это говорим. */
+          if (a.form.querySelector('.cb-slot')) drafts.push(a.account);
           entry.accounts.push({ row: a.row, parent: a.row.parentNode, next: a.row.nextElementSibling,
                                 country: a.country, account: a.account });
           a.row.remove();
         });
+        if (drafts.length) removeMsg(drafts.join(', ') + ' left the country. The new draft is kept: '
+          + 'put the account into the country again on Home to see it.');
         if (building.length) keepShown(building);
       }
       /* ACL-3195: сборка началась, пока hide ждал ответа. Строка остаётся на экране, значит и на
@@ -10872,20 +10876,28 @@ window.cbTree = (function () {
          снимаем ещё раз: первый unhide мог обогнать этот hide. */
       function late() {
         if (entry.used) {
-          answered(postPutBack(country, names)).catch(function (err) { unhideFailed(names, err); });
+          answered(postPutBack(country, names)).then(function () { if (!entry.running) removeMsg(''); },
+            function (err) { unhideFailed(names, err); });
           return;
         }
         removeMsg('');
         takeRows();
         paint();
       }
+      /* ACL-3670: пока hide не ответил, Undo не окончателен (reload потерял бы второй unhide). */
+      entry.running = (entry.running || 0) + 1;
+      function settled(then) {
+        return function (value) { entry.running -= 1; return then(value); };
+      }
       return window.cbBuilderHidden.send('hide', country, names, HIDE_WAIT_MS)
-      .then(function () {
+      .then(settled(function () {
         if (!entry.used) takeRows();   /* Undo нажали раньше ответа: строки не снимаем */
         return true;
-      }, function (err) {
-        if (!err.late) return failed(err);
-        err.late.then(late, failed);
+      }), function (err) {
+        if (!err.late) return settled(failed)(err);
+        err.late.then(settled(late), settled(function (e) {
+          if (entry.used) { if (!entry.running) removeMsg(''); } else failed(e);
+        }));
         removeMsg('No answer yet about removing ' + names.join(', ') + ' from the country. The builder updates when it arrives.');
         return false;
       });
@@ -10984,7 +10996,7 @@ window.cbTree = (function () {
       removeToast(campText, null, { warn: notes.length > 0, notes: notes });
       return Promise.resolve(true);
     }
-    removeToast(campText, null, { notes: ['Bringing the accounts back…'] });
+    removeToast(campText, null, { notes: ['Bringing the accounts back… Keep this page open until it finishes.'] });
     var waitHide = Promise.race([
       entry.hidePromise.then(function () { return null; }, function () { return null; }),
       new Promise(function (res) { setTimeout(res, HIDE_WAIT_MS); })
@@ -11023,6 +11035,11 @@ window.cbTree = (function () {
       });
       if (late.length) settleForms(late, entry, notes);
       if (stale.length) notes.push(stale.join(', ') + ' comes back in the builder after a reload.');
+      if (entry.running) {
+        var notFinal = 'Not final yet: the removal is still running. Keep this page open, or the account may stay removed.';
+        notes.push(notFinal);
+        removeMsg(notFinal);
+      }
       var back2 = entry.camps.length - lost.filter(function (c) { return !c.slot.isConnected; }).length;
       removeToast(entry.emptyAccount ? (shown.length ? 'Restored 1 account' : waiting ? 'Restoring the account' : 'Could not restore the account') : 'Restored ' + back2 + (back2 === 1 ? ' campaign' : ' campaigns')
         + (shown.length ? ' and ' + shown.length + (shown.length === 1 ? ' account' : ' accounts') : ''),

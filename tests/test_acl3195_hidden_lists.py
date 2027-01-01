@@ -141,6 +141,38 @@ def _start_building(p, account):
                account)
 
 
+@pytest.mark.parametrize("late", [False, True])
+def test_a_removal_that_lands_over_a_new_draft_says_the_draft_is_kept(make, late):
+    # ACL-3670: a campaign added while the removal is pending goes away with the row.
+    site, p = _pending_hide(make)
+    if late:
+        _past_the_limit(p)
+    p.evaluate("""(a) => cbAddSlot(Array.from(document.querySelectorAll('form.open-account-form'))
+        .find(x => x.querySelector('[name="account_label"]').value === a))""", A2)
+
+    site.release_held()
+
+    msg = p.locator("#cbd-foot .cbd-remove-msg")
+    _until(lambda: "The new draft is kept" in msg.inner_text(), p, what="the draft is named")
+    assert A2 in msg.inner_text() and A2 not in _rows(p)
+
+
+def test_an_undo_before_the_answer_says_it_is_not_final(make):
+    # ACL-3670: a reload now would leave the account removed, so «Restored» alone is not true.
+    site, p = _pending_hide(make)
+    _undo(p)
+    toast = p.locator(".cbd-remove-toast")
+    _until(lambda: "Keep this page open" in toast.inner_text(), p, what="said while waiting for the hide")
+    p.clock.run_for(15500)
+    msg = p.locator("#cbd-foot .cbd-remove-msg")
+    _until(lambda: "Not final yet" in msg.inner_text() and "Not final yet" in toast.inner_text(), p,
+           what="said after the limit")
+
+    site.release_held()             # the hide lands and is undone again: now it is final
+
+    _until(lambda: not msg.is_visible() and bh.labels_in(None, "Mexico") == [], p, what="the warning goes")
+
+
 def _refuse_unhide(p):
     def refuse(route):
         if route.request.method == "POST" and json.loads(route.request.post_data)["action"] == "unhide":
