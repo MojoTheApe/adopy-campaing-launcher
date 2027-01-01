@@ -210,8 +210,11 @@ test("429, redirects, timeouts and malformed answers are errors with a pause, ca
     const state = upstream(t, { hook: (url) => (url.pathname.startsWith("/oauth") ? null : answer()) });
     assert.deepEqual(code(await finish(env, body.args)), [false, "upstream_error", pause]);
     const calls = state.urls.length;
-    assert.deepEqual(code(await finish(env, body.args)), [false, "upstream_error", pause]);
+    const again = await finish(env, body.args);
+    assert.deepEqual(code(again), [false, "upstream_error", pause]);
     assert.equal(state.urls.length, calls);
+    // Only a 429 is a pause (ACL-3655): other failures carry a default wait, not one to show.
+    assert.equal(again.error.paused, answers.findIndex(([a]) => a === answer) < 2 ? true : undefined);
   }
 });
 
@@ -245,7 +248,7 @@ test("after a 429 on any call nobody calls JCloudFront until the pause ends; cac
     assert.equal((await (await search(env, body)).json()).state, "ready");
     limited = true;
     if (path.startsWith("/oauth")) env.JCLOUD_API_LOGIN += "-new";   // no token yet
-    const error = (seconds) => ({ ok: false, error: { code: "upstream_error", retry_after_seconds: seconds } });
+    const error = (seconds) => ({ ok: false, error: { code: "upstream_error", retry_after_seconds: seconds, paused: true } });
     assert.deepEqual(await (await search(env, first)).json(), error(90), path);
     limited = false;
     const calls = state.urls.length;
@@ -314,6 +317,27 @@ test("a shorter pause does not cut a longer one", async (t) => {
   await Promise.all([findStocks(api(env), "abc"), findStocks(api(env, "second@example.org"), "abc")]);
   assert.equal(pauses.length, 0);
   assert.ok((await findStocks(api(env), "abc")).error.retry_after_seconds > 290);
+});
+
+test("a pause wins over another failure of a parallel read, and a longer stored pause is shown", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const rows = Array.from({ length: 300 }, (_, i) => landing(i + 1, `p${i}_i_1_sa`));
+  const env = hub();
+  upstream(t, { rows, hook: (url) => (/page=2&/.test(url.search) ? new Response("", { status: 500 })
+    : /page=3&/.test(url.search) ? new Response("", { status: 429, headers: { "retry-after": "200" } }) : null) });
+  const expected = { ok: false, error: { code: "upstream_error", retry_after_seconds: 200, paused: true } };
+  assert.deepEqual(await (await search(env, body)).json(), expected);
+  // The failure was not stored with the search: the next request meets the pause itself.
+  assert.deepEqual(await (await search(env, body)).json(), expected);
+
+  const other = hub();
+  upstream(t, { hook: () => {
+    other.DB.raw.prepare("INSERT OR REPLACE INTO jcloud_limits (key, expires_at) VALUES ('pause', ?)").run(now + 300_000);
+    return new Response("", { status: 429, headers: { "retry-after": "40" } });
+  } });
+  assert.equal((await findStocks(api(other), "abc")).error.retry_after_seconds, 300);
 });
 
 test("repeated pauses do not keep an old partial list", async (t) => {

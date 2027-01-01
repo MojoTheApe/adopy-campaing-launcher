@@ -140,3 +140,30 @@ def test_web_shared_file_absence_or_unreadable_config_never_selects_hub(monkeypa
     assert client.search("/x")["code"] == "not_configured"
     shared.mkdir()
     assert client.search("/x")["code"] == "not_configured"
+
+
+@pytest.mark.parametrize("seconds,words", [(90, "90 seconds"), (1, "1 second")])
+def test_pause_says_when_to_try_again_without_repeating(monkeypatch, seconds, words):
+    sent = []
+
+    def post(*a, **kw):
+        sent.append(kw["json"]["tool"])
+        return httpx.Response(200, json={"ok": False, "error": {
+            "code": "upstream_error", "retry_after_seconds": seconds, "paused": True}})
+
+    monkeypatch.setattr(httpx, "post", post)
+    for result in (client.search("i_1_sa"), client.search("https://a.example/x"), client.find_stocks("abc")):
+        assert result["message"] == f"JCloudFront search is paused. Try again in {words}."
+        assert result["ok"] is False and result["retry_after_seconds"] == seconds
+    assert sent == ["search_landing_catalog", "search_landing_catalog", "find_stocks"]
+
+
+@pytest.mark.parametrize("error", [
+    {"code": "upstream_error", "retry_after_seconds": 30},          # не пауза или прежний Hub
+    {"code": "upstream_error", "paused": True},
+    {},
+])
+def test_without_a_known_pause_the_message_stays(monkeypatch, error):
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(200, json={"ok": False, "error": error}))
+    for result in (client.search("i_1_sa"), client.find_stocks("abc")):
+        assert result["message"] == "JCloudFront returned an error. Try again."
