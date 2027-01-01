@@ -1,5 +1,9 @@
 """Target CPA: form -> plan -> paused creation -> verified readback, no live Meta."""
 import copy
+import json
+import shutil
+import subprocess
+from pathlib import Path
 import pytest
 from src.fb_ads_rpa.bid_strategy import parse_bid, cpa_minor, HIGHEST_VOLUME, TARGET_CPA
 from src.fb_ads_rpa.build_draft import slots_to_campaign_drafts
@@ -169,5 +173,36 @@ def test_reuse_of_a_collected_campaign_reads_meta_minor_units(currency, amounts,
     adsets = [SimpleNamespace(data={"sent": {"bid_amount": a}}, ads=[], name="x") for a in amounts]
     launch = SimpleNamespace(data=data, restored=False, collected=True, adsets=adsets, name="x")
     form, missing = best._composed(launch, "Asset")
+    assert form["fields"]["target_cpa"] == expected
+    assert ("target_cpa" in missing) is (expected == "")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("currency,amounts,expected", [
+    ("USD", [500], "5"), ("CLP", [5000], "5000"), ("USD", [500, 700], ""),
+    ("USD", [None], ""), ("USD", [0], ""), ("", [500], ""),
+])
+def test_collected_bid_passes_the_hub_filter_and_fills_target_cpa(tmp_path, currency, amounts, expected):
+    """ACL-3691: настоящий отбор полей хаба (`pick` с `RECORD`), затем карточка билдера."""
+    from src.web import best_builds as best, build_fields as bf
+
+    record = bf.conform({
+        "source": "meta", "published_at": "2026-12-01T10:00:00Z",
+        "campaign": {"id": "1", "name": "x", "bid_strategy": TARGET_CPA,
+                     "budget": {"type": "daily", "amount": 50, "currency": currency}},
+        "ad_sets": [{"name": "x", "sent": {"bid_amount": a, "optimization_goal": "OFFSITE_CONVERSIONS"},
+                     "ads": [{"name": "a"}]} for a in amounts],
+    })
+    hub = (Path(__file__).resolve().parents[1] / "deploy/acl-hub/src/build_history.js").as_uri()
+    (tmp_path / "pick.mjs").write_text(
+        f'import {{ pick, RECORD }} from "{hub}";\nimport {{ readFileSync }} from "node:fs";\n'
+        'console.log(JSON.stringify(pick(JSON.parse(readFileSync(process.argv[2], "utf8")), RECORD)));', "utf-8")
+    (tmp_path / "in.json").write_text(json.dumps(record), "utf-8")
+    done = subprocess.run(["node", str(tmp_path / "pick.mjs"), str(tmp_path / "in.json")],
+                          capture_output=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    kept = json.loads(done.stdout)
+    assert [s["sent"] for s in kept["ad_sets"]] == [{"bid_amount": a} for a in amounts]
+    form, missing = best._composed(best.from_record("x", kept), "Asset")
     assert form["fields"]["target_cpa"] == expected
     assert ("target_cpa" in missing) is (expected == "")

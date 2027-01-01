@@ -187,3 +187,15 @@ test("nothing without an active person", async () => {
   assert.equal(res.status, 401);
   assert.deepEqual(await res.json(), { error: "unauthorized" });
 });
+
+test("of the sent parameters of an ad set only the bid amount is given, with bid strategy and target (ACL-3691)", async () => {
+  const env = await makeEnv();
+  await record(env, 1, { extra: { source: "meta",
+    campaign: { id: "1001", name: "C 1", bid_strategy: "COST_CAP", target_cpa: "500", sent: { bid_amount: "900" } },
+    ad_sets: [{ id: "2", name: "C 1", sent: { bid_amount: "500", optimization_goal: "OFFSITE_CONVERSIONS",
+      promoted_object: { custom_event_type: "LEAD" } }, ads: [] }, { id: "3", name: "C 1 b", sent: { bid_amount: 700 }, ads: [] }] } });
+  const { records: [{ build }] } = await (await get(env)).json();
+  assert.deepEqual([build.campaign.bid_strategy, build.campaign.target_cpa], ["COST_CAP", "500"]);
+  assert.equal(build.campaign.sent, undefined);
+  assert.deepEqual(build.ad_sets.map((s) => s.sent), [{ bid_amount: "500" }, { bid_amount: 700 }]);
+});
