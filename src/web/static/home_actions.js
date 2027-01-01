@@ -265,7 +265,7 @@
 
   /* The saved list of an account changed (a command here or in the campaign tree, a read, an answer of the queue):
      the statistics rows are drawn from it too. */
-  var revisions = {};
+  var revisions = {}, seen = false;
   function watch() {
     if (!window.aclAccountRefresh) return;
     window.aclAccountRefresh.subscribe(function (view) {
@@ -273,9 +273,10 @@
       Object.keys(view.accounts || {}).forEach(function (a) {
         var now = view.accounts[a] && view.accounts[a].revision;
         if (!now) return;
-        if (revisions[a] && revisions[a] !== now) changed = true;
+        if (seen && revisions[a] !== now) changed = true;       // also the first list of an account that had none
         revisions[a] = now;
       });
+      seen = true;
       if (changed && window.aclCompanyTraffic) window.aclCompanyTraffic.reload();
     });
   }
