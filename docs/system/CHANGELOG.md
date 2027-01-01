@@ -1,5 +1,43 @@
 # System history
 
+## ACL-3651 — A country removed from an account does not come back — 2026-12-31
+
+The company account list and the team list of the Hub showed the country of the assignment also after the buyer had
+removed it in ACM. Now it is left out for that buyer until the country is added again or the account is assigned again;
+"Mexico" and "MX" are one country. The assignment and the other buyers of the account do not change. The app now tells
+the Hub about a country it has just placed at once, so a removal right after the assignment reaches the Hub too.
+A second computer of the same person does not put the country back either.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2651).
+
+## ACL-3601 — Remove really removes; no hidden accounts — 2026-12-30
+
+An account is added or removed; there is no hidden state, counter or Hide/Unhide action. Remove on Accounts,
+Home and Available accounts takes the account out of every country and asset and removes the person's own
+assignment in the Hub (`POST /v1/my-accounts/remove`, soft, logged); while the Hub does not answer, the removal
+waits in a queue and the page says so. Removing accounts from a country in the Builder takes them out of that
+country on every computer. An account known only from the shared sheet or statistics is offered under Add.
+Old hidden marks change nothing by themselves; `scripts/acl_hidden_conversion.py` (dry run by default, saved copy,
+rollback) turns them into removals once, after the owner's approval. Order: Hub and migration 0023, conversion,
+site, app. [Task](https://github.com/maragents/adopy-campaing-launcher/issues/2601).
+
+The conversion keeps an account the person took into use again after the mark (assigned or added again, put into a
+country, or dates that cannot be compared), says why for each, and its rollback also restores the marks it cleared
+from kept accounts; adding through the new Hub voids an old mark. A removal needs a signed-in
+person. An account removed in an old Desktop version after the conversion comes back after the update and is removed
+again by the person.
+
+## ACL-3551 — A build refresh no longer runs before the page has loaded — 2026-12-29
+
+A build event that arrived while the page was still loading could call `cbFormKey` before it existed: a page error
+and one lost refresh of the build locks. The refresh is now kept and applied when the page is ready.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2551).
+
+## ACL-3255 — The builder rail shows the link state of each country — 2026-12-29
+
+An account with builder blocks in several countries showed one combined state in every country row. Each row now
+uses the tracking link of its own country, with the same wording and marks. One-country accounts look as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2255).
+
 ## ACL-3640 — Shared limits for the direct JCloudFront search — 2026-12-30
 
 All employees search through one JCloudFront service account, so its limits now apply to the whole
