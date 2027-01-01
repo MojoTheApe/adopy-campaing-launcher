@@ -7503,7 +7503,11 @@ async def api_builder_hidden_edit(request: Request) -> JSONResponse:
             changed = await _in_report_pool(builder_hidden.unhide, buyer, country, accounts)
             for label in changed:
                 account_links.place(label, country, buyer=buyer)
-    except (OSError, TimeoutError, ValueError) as exc:
+    except (OSError, TimeoutError):
+        logging.getLogger(__name__).warning("ACL-3195: country of these accounts not saved", exc_info=True)
+        return JSONResponse({"ok": False, "error": "Could not save the country of these accounts. Try again."},
+                            status_code=500)
+    except ValueError as exc:
         return JSONResponse({"ok": False, "error": f"Could not save the country of these accounts: {exc}"},
                             status_code=500)
     return JSONResponse({"ok": True, "action": action, "changed": changed})
