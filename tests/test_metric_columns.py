@@ -239,8 +239,10 @@ def test_the_nested_drill_uses_the_parent_column_count():
 
 # ── Home: страны, Totals, Campaign managers ───────────────────────────────
 
-def _home(countries, live=None, cm=None, source_info=None):
+def _home(countries, live=None, cm=None, source_info=None, compare=False):
+    """`compare`: a period comparison, the only case that draws the account list of Home (ACL-3636)."""
     from src.web.app import _amap_cm_section, _amap_totals
+    from src.web.period_compare import PeriodCompare
 
     amap = {
         "countries": countries, "all_accounts": [], "available": [], "available_inactive": [],
@@ -250,7 +252,8 @@ def _home(countries, live=None, cm=None, source_info=None):
     }
     amap["totals"] = _amap_totals(countries, live or {})
     amap["cm_section"] = _amap_cm_section({"countries": cm or []})
-    return _env().get_template("_account_map.html").render(amap=amap, mlx={}, request=None)
+    earlier = PeriodCompare({"mode": "prev", "date_from": "2026-01-01", "date_to": "2026-01-02"}, {}, None) if compare else None
+    return _env().get_template("_account_map.html").render(amap=amap, compare=earlier, mlx={}, request=None)
 
 
 def _acc(name, spend, leads, ftd):
@@ -265,17 +268,17 @@ def _country(name, spend, leads, ftd, rows=None):
 
 
 def test_home_country_grid_head_is_the_six_metrics():
-    html = _home([_country("Colombia", 100, 10, 2)])
+    html = _home([_country("Colombia", 100, 10, 2)], compare=True)
     head = html[html.index('class="amap-grid-head"'): html.index("</div>", html.index('class="amap-grid-head"'))]
     spans = [re.sub(r"<[^>]+>", "", x).strip() for x in re.findall(r"<span[^>]*>(.*?)</span>", head, re.S)]
     assert spans == ["", "Country", ""] + TARGET + ["Accounts", ""]
 
 
 def test_home_totals_row_sums_and_computes_ratios_from_the_sums():
-    html = _home([_country("Colombia", 100, 10, 2), _country("Peru", 300, 30, 0)])
+    html = _home([_country("Colombia", 100, 10, 2), _country("Peru", 300, 30, 0)], compare=True)
     row = html[html.index('id="amap-totals"'):]
     row = row[: row.index("</div>")]
-    nums = re.findall(r'<span class="num"><b>(.*?)</b></span>', row)
+    nums = re.findall(r'<span class="num"><b>(.*?)</b>', row)          # in a comparison a delta follows the value
     # 400 / 40 / 2 -> CPL 10, CPA 200, CR 5.0 (не среднее из 5.0 и 0.0 по странам)
     assert nums[:6] == ["$400", "40", "2", "$10", "$200", "5.0%"]
     assert nums[6] == "2"  # аккаунтов
@@ -386,14 +389,14 @@ def test_totals_account_read_says_how_many_accounts_were_read():
             (["workbook"], "the saved history"), (["bi"], "the BI data"),
             (["bi", "workbook"], "the selected source data")]:
         info = bi_compare.provenance(frame=pd.DataFrame({"_stats_source": sources})) if sources else None
-        html = _home(countries, live=live, source_info=info)
+        html = _home(countries, live=live, source_info=info, compare=True)
         assert 'mixed currencies' not in html and 'accounts read' not in html
         assert f'numbers from {description}' in html
 
 
 def test_the_campaign_managers_header_names_both_levels_and_the_section_is_last():
     cm = [{"country": "Colombia", "cm_comparison": [{"cm": "Me", "is_me": True, "spend": 1, "leads": 1, "deposits": 1}]}]
-    html = _home([_country("Colombia", 100, 10, 2)], cm=cm)
+    html = _home([_country("Colombia", 100, 10, 2)], cm=cm, compare=True)
     section = html[html.index('id="amap-cm"'):]
     assert "<span>Country / manager</span>" in section
     # последняя вещь на Home: после неё нет ни Available accounts, ни Totals

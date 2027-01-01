@@ -115,6 +115,13 @@ def home(browser, monkeypatch, tmp_path):  # noqa: F811
         context.close()
 
 
+def assert_account_in_feed(page, account):
+    """ACL-3636: "Open account" goes to the account's line in Company traffic, not to another page."""
+    at = page.locator("#ct-body [data-f^='account:']:focus")
+    expect(at).to_have_count(1)
+    assert account in at.evaluate("e => e.closest('tr').textContent")
+
+
 def commands(page):
     return [(path, body) for path, body in page.served.writes if "campaign-commands" in path]
 
@@ -148,7 +155,6 @@ def test_own_rows_have_three_buttons_others_only_duplicate(home, font):
         else:
             assert got == ["Raise budget" + ("ha-go" if advice == "raise" else ""),
                            "Stop" + ("ha-no" if advice == "stop" else ""), "Duplicate"]
-    assert page.locator("#aov tr.ct-launch .ct-actions button").count() == 15
     wrapped = page.evaluate("""() => [...document.querySelectorAll('td > .ct-actions')].filter(b => b.offsetParent &&
         new Set([...b.querySelectorAll('button')].map(x => Math.round(x.getBoundingClientRect().top))).size > 1).map(
         b => [b.dataset.adset, b.clientWidth, [...b.children].map(x => x.offsetWidth)])""")
@@ -174,7 +180,7 @@ def test_raise_budget_writes_only_after_confirmation_and_reads_again(home):
         page.locator("dialog[open] [data-acm=confirm]").click()
     expect(page.locator(".ha-said.ha-ok").first).to_have_text("Saved")
     assert [p for p, _ in commands(page)] == ["/campaign-commands/preview", "/campaign-commands/execute"]
-    assert len(page.served.asked) == asked + 1, "the top part and My campaigns are read again"
+    assert len(page.served.asked) == asked + 1, "the feed is read again"
     assert not page.errors, page.errors
 
 
@@ -200,7 +206,7 @@ def test_an_unclear_match_says_why_and_offers_the_account(home, kind):
     assert commands(page) == []
     dialog.get_by_role("button", name="Open account").click()
     expect(page.locator("dialog[open]")).to_have_count(0)
-    expect(page.locator('.view-panel.active[id$="-manage"]')).to_have_count(1)
+    assert_account_in_feed(page, "Demo_AM07")
 
 
 def test_a_stopped_launch_keeps_only_duplicate(home):
@@ -307,7 +313,7 @@ def test_an_unknown_outcome_offers_the_account(home):
     line = page.locator(".ha-said.ha-bad").first
     expect(line).to_contain_text("not known", timeout=20000)
     line.get_by_role("button", name="Open account").click()
-    expect(page.locator('.view-panel.active[id$="-manage"]')).to_have_count(1)
+    assert_account_in_feed(page, "Demo_AM07")
 
 
 def test_the_original_file_name_stays_with_its_ad(home):
@@ -318,8 +324,7 @@ def test_the_original_file_name_stays_with_its_ad(home):
       Object.keys(f).filter(k => k.startsWith('ad_0_')).forEach(k => f['ad_1_' + k.slice(5)] = f[k]);
       c.form.ads = 2; c.missing.push('ad_1_creative_file');
       c.names = {ad_0_creative_file: 'first.png', ad_1_creative_file: 'second.png'};
-      const b = [...document.querySelectorAll('.aov-block')].find(x => x.innerHTML.includes('Demo_AM07'));
-      window.__s = await aclAddBuild(b.getAttribute('data-aov-slug'), 'Demo_AM07', c);
+      window.__s = await aclAddBuild(window.aclCompanyTraffic.builderSlug('Demo_AM07', 'Mexico'), 'Demo_AM07', c);
     }""")
     page.evaluate("cbRemoveAd(__s.querySelector('.cb-ad-row .cb-ad-remove, .cb-ad-row [onclick*=cbRemoveAd]'))")
     page.wait_for_timeout(500)
@@ -355,10 +360,11 @@ def test_an_unmatched_row_says_why_it_cannot_be_copied(home):
     expect(page.locator("dialog[open]")).to_contain_text("not matched to an ad set")
 
 
-def test_on_a_phone_my_campaigns_buttons_need_no_sideways_scrolling(home):
+def test_on_a_phone_own_buttons_need_no_sideways_scrolling(home):
     page = home(390)
-    expect(page.locator("#aov tr.ct-launch .ct-actions button")).to_have_count(15)
-    got = page.evaluate("""() => [...document.querySelectorAll('#aov tr.ct-launch:not([hidden]) .ct-actions button')]
+    page.locator('#ct-body [data-ct-fold="open"]').click()
+    expect(page.locator('#ct-body tr.ct-row .ct-actions[data-mine="1"] button')).to_have_count(15)
+    got = page.evaluate("""() => [...document.querySelectorAll('#ct-body tr.ct-row .ct-actions[data-mine="1"] button')]
         .filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect(); return [r.left, r.right]; })""")
     assert len(got) == 15 and all(left >= 0 and right <= 390 for left, right in got), got
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
@@ -366,7 +372,7 @@ def test_on_a_phone_my_campaigns_buttons_need_no_sideways_scrolling(home):
 
 def test_the_focused_action_button_keeps_the_focus_when_the_data_is_read_again(home):
     page = home()
-    for part in ("#ct-body", "#aov"):
+    for part in ("#ct-body",):
         button = page.locator(part + ' .ct-actions[data-mine="1"] button[data-ha="stop"]').first
         button.focus()
         button.evaluate("b => window.__was = b")
@@ -459,8 +465,7 @@ def stories_box(home, name="story.png"):
       c.form.fields.ad_0_creative_file_vertical = '';
       c.missing.push('ad_0_creative_file_vertical');
       c.names = {ad_0_creative_file_vertical: name};
-      const b = [...document.querySelectorAll('.aov-block')].find(x => x.innerHTML.includes('Demo_AM07'));
-      window.__s = await aclAddBuild(b.getAttribute('data-aov-slug'), 'Demo_AM07', c);
+      window.__s = await aclAddBuild(window.aclCompanyTraffic.builderSlug('Demo_AM07', 'Mexico'), 'Demo_AM07', c);
     }""", name)
     box = page.locator(".cb-slot .cb-vertical-search").first
     expect(box).to_have_value(name)

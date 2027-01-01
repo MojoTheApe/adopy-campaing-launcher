@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   if (window.aclAccountRefresh) return;
-  var listeners = [], last = null, timer = null, loading = null, inFlight = {}, failures = 0, admissionError = '';
+  var listeners = [], losers = [], last = null, timer = null, loading = null, inFlight = {}, failures = 0, admissionError = '';
   function json(url, body) {
     return fetch(url, {method: body ? 'POST' : 'GET', body: body, credentials: 'same-origin'}).then(function (r) {
       return r.json().then(function (j) { if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status)); return j; });
@@ -50,25 +50,34 @@
   }
   function load() {
     if (loading) return loading;
-    loading = json('/account-refresh/state').then(accept, function () {
+    loading = json('/account-refresh/state').then(function (view) { accept(view); return true; }, function () {
       // ACL-3526: the Hub is down and Home already says so with a retry; a second message would only confuse.
       if (!document.getElementById('amap-unavailable')) announce('Could not read the account list status. Expand an account to try again.', true);
       if (++failures < 3) later();
-    }).then(function () { loading = null; });
+      else losers.slice().forEach(function (fn) { fn(); });      // ACL-3636: nobody asks any more
+      return false;
+    }).then(function (read) { loading = null; return read; });
     return loading;
   }
+  /* Never rejects: {error} when the read was refused, else {read}: whether the state after it was loaded (ACL-3636). */
   function request(account, trigger) {
     if (inFlight[account]) return inFlight[account];
     var body = new FormData(); body.append('account', account); body.append('trigger', trigger);
-    inFlight[account] = json('/account-refresh/request', body).then(function () { admissionError = ''; return load(); }, function (e) {
+    inFlight[account] = json('/account-refresh/request', body).then(function () {
+      admissionError = '';
+      // an answer already on its way was given before this request and says nothing about it
+      return Promise.resolve(loading).then(load).then(function (read) { return {read: read}; });
+    }, function (e) {
       admissionError = String(e && e.message || 'Account refresh could not start.') + ' Reload or expand an account after fixing it.';
       announce(admissionError, true);
-    }).then(function () { delete inFlight[account]; });
+      return {error: e instanceof TypeError ? 'The dashboard did not answer.' : String(e && e.message || 'The read could not start.')};
+    }).then(function (result) { delete inFlight[account]; return result; });
     return inFlight[account];
   }
   window.aclAccountRefresh = {
     request: request, load: load,
-    subscribe: function (fn) { listeners.push(fn); if (last) fn(last); },
+    // `lost`: the state could not be loaded several times and is not asked again by itself
+    subscribe: function (fn, lost) { listeners.push(fn); if (lost) losers.push(lost); if (last) fn(last); },
     // Only a workbook date transition consumes this marker. Removing it means
     // a later ordinary reload is again a real page opening in the current window.
     start: function () {

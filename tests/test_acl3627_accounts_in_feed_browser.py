@@ -370,7 +370,8 @@ def test_the_island_is_in_every_variant_of_the_map_and_names_are_text(feed):
     render = templates.env.from_string(
         '<script type="application/json">{{ amap | ct_own_accounts | tojson }}</script>').render(amap=view)
     assert render.count("</script>") == 1
-    assert templates.env.filters["ct_own_accounts"]({"accounts_unavailable": True}) == {"available": False, "items": []}
+    gone = templates.env.filters["ct_own_accounts"]({"accounts_unavailable": True})
+    assert (gone["available"], gone["items"], gone["lead"]) == (False, [], False)
     page = feed(traffic=traffic([(1, "Peru", site.EVIL, 1, 100, 5, 1)], idle=[("Nora Vale", "Peru", "PE", "Latam", site.EVIL + "2")]))
     listed(page)
     page.locator('[data-ct-view="compact"]').click()
