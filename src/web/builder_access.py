@@ -38,7 +38,7 @@ def _catalog():
         raise auth.Denied(403, "The Web account list is unavailable.")
     data = auth.scope()
     rows = auth._rows(data)
-    return auth.Names({auth.account_key(grant.account): (grant, row) for row in rows if row.get("ready") is True
+    return auth.Names({auth.account_key(grant.account): (grant, row) for row in rows if row.get("ready") is True and not row.get("slot_conflict")
                        for grant in [auth._grant(data, row)]}, auth._keys(rows))
 
 

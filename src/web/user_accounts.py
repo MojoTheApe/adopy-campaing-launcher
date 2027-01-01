@@ -33,7 +33,7 @@ SERVER_FIELDS = ("ad_account_id", "page_id", "page_name", "country", "multilogin
 
 _KEY_FILE = signed_in.KEY_FILE
 _STATE_FILE = "server_accounts.json"
-_lock = threading.Lock()
+_lock = threading.RLock()     # ACL-3639: `operational_auth.scope` пишет слот в карту и из-под этого замка
 _changing_google = threading.Event()
 
 #: http(method, url, headers, body_bytes|None) -> (status, headers_lowercase, parsed_json|None)

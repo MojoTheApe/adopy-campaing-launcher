@@ -5483,14 +5483,14 @@ def api_accounts_overview() -> JSONResponse:
             if key not in own or _uacc.is_removed(grant.account, removed):
                 continue
             entry = resolve_account_entry(local, grant.account)
-            connected = not grant.prepare_only and _opauth.projection_matches(grant, entry)
-            missing = [name for name, value in (("ad_account_id", grant.canonical_id), ("profile_id", grant.profile_id),
-                                                ("folder_id", grant.folder_id)) if not value]
+            missing = getattr(allowed, "missing", {}).get(key, [])
+            connected = not grant.prepare_only and not missing and _opauth.projection_matches(grant, entry)
             rows.append({"label": grant.account, "account_name": grant.account, "connected": connected,
                          "ad_account_id": grant.canonical_id, "profile_id": grant.profile_id,
                          "folder_id": grant.folder_id, "multilogin_instance": grant.instance,
                          "assignment_ref": grant.assignment, "country": str(getattr(entry, "country", "") or "") if connected else "",
                          "missing": [] if connected else missing or ["local_projection"], "local_only": False,
+                         "missing_text": _opauth.missing_message(missing) if missing else "",
                          "assigned": True})
         return JSONResponse({"ok": True, "accounts": rows, "open_profiles": [],
                              "removals_waiting": _uacc.pending_removals(_uacc.me())},
