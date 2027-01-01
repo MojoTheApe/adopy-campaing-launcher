@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import threading
@@ -131,7 +132,7 @@ def build_rows(items: Iterable[dict], df, today: date) -> list[dict]:
 # -- файл «уже отправлено» ----------------------------------------------------------
 
 def _load_sent(email: str, days: set[str]) -> dict:
-    data = ua._load_json(ua._local(SENT_FILE))
+    data = ua._load_json(ua._own(SENT_FILE))
     if data.get("email") != email:
         return {"email": email, "sent": {}, "skip": [], "inactive": {}}
     keep = lambda k: isinstance(k, str) and k.rsplit("|", 1)[-1] in days  # noqa: E731
@@ -146,7 +147,7 @@ def _load_sent(email: str, days: set[str]) -> dict:
 
 
 def _save_sent(state: dict) -> None:
-    path = ua._local(SENT_FILE)
+    path = ua._own(SENT_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
     ua._write_json(path, state)
 
@@ -205,8 +206,6 @@ def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict
     key = ua.load_key()
     if not key:
         return {"status": "no_key"}
-    if ua._uses_other_desktop_workspace(key):
-        return {"status": "other_workspace"}
     http = http or ua._urllib_http
     today = today or date.today()
     days = {today.isoformat(), (today - timedelta(days=1)).isoformat()}
@@ -214,7 +213,8 @@ def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict
     synced = ua.load_state()
     etag = synced["etag"]
     # Сначала дёшево, по файлу синхронизации: аккаунты, добавленные только на этой машине, не идут дальше.
-    known = {n.casefold() for n in synced["names"]} - {n.casefold() for n in synced["sync_hidden"]}
+    removed = ua.removed_keys()
+    known = {n.casefold() for n in synced["names"] if not ua.is_removed(n, removed)}
     skip = set(state["skip"]) | {k for k, v in state["inactive"].items() if v == etag}
     rows = []
     hub_names = [n for n in synced["names"] if n.casefold() in known]
@@ -309,7 +309,8 @@ def schedule(view: dict, df) -> bool:
         try:
             _started[0] = time.monotonic()
             items = items_from_view(view)
-            threading.Thread(target=_run, args=(items, df), name="acl-account-snapshots", daemon=True).start()
+            # ACL-3603: the numbers belong to the person whose page was built, also after another sign-in.
+            threading.Thread(target=contextvars.copy_context().run, args=(_run, items, df), name="acl-account-snapshots", daemon=True).start()
         except Exception:
             _run_lock.release()
             raise

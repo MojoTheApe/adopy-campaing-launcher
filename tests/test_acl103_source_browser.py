@@ -124,8 +124,9 @@ def test_real_period_navigation_keeps_source_and_unknown_metadata_visible(browse
         # Home shows the accounts overview open (no country expansion); amounts keep the retained unit.
         assert expected in page.locator("#amap-slot").inner_text()
         if not currency:
-            assert "currency unknown" not in page.locator("#home-kpis").inner_text()
-            assert page.locator('#home-kpis [data-kpi="spend"] .hk-you').inner_text().strip().startswith("$")
+            # ACL-3554: the My Goals tiles left Home; the own total under «My campaigns» is in dollars.
+            totals = page.locator("#amap-totals").inner_text()
+            assert "currency unknown" not in totals and "$" in totals
         artifacts = Path(os.environ.get("ACL_REVIEW_ARTIFACT_DIR", str(tmp_path)))
         artifacts.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(artifacts / f"source-{width}-{theme}.png"))

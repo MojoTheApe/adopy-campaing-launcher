@@ -467,7 +467,7 @@ def _block_html() -> str:
     return env.get_template("_my_buyers.html").render()
 
 
-def _open(browser, hub, width=1280, theme="light", assignments=False):
+def _open(browser, hub, width=1280, theme="light", assignments=False, held_state=None):
     """Page with the block, its script and /api/my-buyers/* answered by the real module over `hub`."""
     page_html = ("<!doctype html><html><head><meta charset='utf-8'></head><body>"
                  "<div id='amap-slot'>" + _block_html() + "</div>"
@@ -505,6 +505,8 @@ def _open(browser, hub, width=1280, theme="light", assignments=False):
             return r.fulfill(path=str(ROOT_DIR / "src" / "web" / "static" / "my_buyers.js"),
                              content_type="application/javascript")
         body = json.loads(r.request.post_data) if r.request.post_data else None
+        if u.path == "/api/my-buyers/state" and held_state is not None:
+            return held_state.append(r)
         if u.path == "/api/my-buyers/state":
             status, data = mb.read_state(http=hub)
         elif u.path == "/api/my-buyers/watch":
@@ -861,6 +863,35 @@ def test_browser_opening_and_acting_at_once_keeps_the_block_open(browser, monkey
         ctx.close()
 
 
+def _until(p, done):
+    """Wait for `done()`; the page's requests reach this process only while Playwright is waiting."""
+    for _ in range(800):
+        if done():
+            return
+        p.wait_for_timeout(10)
+    raise AssertionError("the expected requests did not arrive")
+
+
+def test_browser_page_change_during_the_first_read_does_not_read_twice(browser, monkeypatch):
+    from playwright.sync_api import expect
+
+    hub = as_user(monkeypatch, "admin@example.com")
+    held = []
+    ctx, p, errors, _seen = _open(browser, hub, held_state=held)
+    try:
+        _until(p, lambda: held)
+        p.evaluate("document.body.appendChild(document.createElement('div'))")   # another block draws itself
+        p.wait_for_timeout(50)
+        status, data = mb.read_state(http=hub)
+        held[0].fulfill(status=status, json=data)
+        expect(p.locator("#mb-root")).to_be_visible()
+        p.wait_for_timeout(200)
+        assert len(held) == 1
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 @pytest.mark.parametrize("actor", ["admin@example.com", "lead1@example.com"])
 def test_assignment_transfer_refreshes_only_affected_buyer_counts(browser, monkeypatch, actor):
     from playwright.sync_api import expect
@@ -896,9 +927,14 @@ def test_assignment_transfer_refreshes_only_affected_buyer_counts(browser, monke
         account.locator('[data-la-move-to]').select_option("vika@example.com")
         expect(row("anna@example.com").locator("[data-mb-accounts]")).to_have_text("3")
         expect(row("vika@example.com").locator("[data-mb-accounts]")).to_have_text("3")
+
+        def read_emails():
+            return [c[2]["user_email"][0] for c in hub.calls[before:] if c[0] == "GET" and c[1] == "/api/assignments"]
+
+        _until(p, lambda: read_emails().count("anna@example.com") >= 2 and "vika@example.com" in read_emails())
         p.wait_for_timeout(100)
         assert p.evaluate("window.untouched === document.querySelector('[" + row_attr + "=\"gena@example.com\"]')")
-        reads = [c[2]["user_email"][0] for c in hub.calls[before:] if c[0] == "GET" and c[1] == "/api/assignments"]
+        reads = read_emails()
         # T4 also refreshes its selected source after the transfer; T8 reads A and B once each.
         assert reads.count("anna@example.com") == 2 and reads.count("vika@example.com") == 1
         assert set(reads) == {"anna@example.com", "vika@example.com"}
@@ -914,12 +950,14 @@ def test_assignment_transfer_refreshes_only_affected_buyer_counts(browser, monke
             detail["buyer_emails"].append("gena@example.com")  # ticked but not saved: never read its accounts
         fire = "d=>document.dispatchEvent(new CustomEvent('acl:assignments-changed',{detail:d}))"
         p.evaluate(fire, detail)
+        _until(p, lambda: len(held) >= 2)
         p.wait_for_timeout(100)
         assert len(held) == 2
         p.evaluate(fire, detail)
         p.evaluate(fire, detail)
         for r in list(held):
             r.fulfill(json={"ok": True, "accounts": [{}, {}, {}]})
+        _until(p, lambda: len(held) >= 4)
         p.wait_for_timeout(100)
         assert len(held) == 4
         for r in held[2:]:
@@ -932,6 +970,7 @@ def test_assignment_transfer_refreshes_only_affected_buyer_counts(browser, monke
         # A refused scoped read retains the old count and never starts a list/event loop.
         held.clear()
         p.evaluate(fire, {"buyer_emails": ["anna@example.com"]})
+        _until(p, lambda: held)
         p.wait_for_timeout(100)
         assert len(held) == 1
         held[0].fulfill(status=403, json={"ok": False, "reason": "not_on_your_list"})

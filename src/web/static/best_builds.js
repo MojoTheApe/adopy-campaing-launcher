@@ -34,7 +34,7 @@
     return t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Learn more';
   }
   var WORDS = { creative_file: 'creative file', creative_file_vertical: 'Stories / Reels file', copy: 'ad text', adset: 'ad set of the ad',
-    form_id: 'Instant Form', form_template: 'form template', budget: 'budget', end_time: 'end date', start_time: 'start date',
+    tbody1: 'ad text', thead1: 'headline', device: 'device', gender: 'gender', form_id: 'Instant Form', form_template: 'form template', budget: 'budget', end_time: 'end date', start_time: 'start date',
     targeting: 'targeting', age: 'age', language: 'language', placements: 'placements', os: 'devices' };
   /* The Page and the pixel belong to an account and are Automatic in every copy, so they are never "missing". */
   function realMissing(keys) {
@@ -66,6 +66,20 @@
       + '</td><td class="bb-n" data-l="Spend">' + money(t.spend) + '</td>';
   }
 
+  /* A form template lives in one person's library, so a build of somebody else can name one that is not here. */
+  function templates() {
+    return fetch('/api/form-templates', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(TEMPLATES_MS) })
+      .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }).then(function (d) {
+        if (!d || !Array.isArray(d.templates)) throw new Error('Your form templates could not be read. Try again.');
+        window.cbFormTemplates = d.templates;
+        return d.templates.map(function (t) { return t.id; });
+      });
+  }
+  function formOf(cid, row) {
+    var label = row.dataset.accLabel, key = cid + '|' + label;
+    return row.querySelector('form.open-account-form') || Array.from(document.querySelectorAll('form.open-account-form'))
+      .filter(function (f) { return f.dataset.cbdKey === key; })[0] || null;      // it may be shown in the Builder drawer
+  }
   function Page(root) {
     var cid = root.dataset.country, country = root.dataset.bbCountry;
     var el = function (n) { return root.querySelector('[data-bb="' + n + '"]'); };
@@ -291,17 +305,12 @@
     /* A link created in the chosen account's Builder block goes to the link field the person was in (cbCampLink.markedIn). */
     function bindLinks() {
       var row = window.aclFindAccountRow && account() ? window.aclFindAccountRow(cid, account()) : null;
-      var form = row ? formOf(row) : null;
+      var form = row ? formOf(cid, row) : null;
       root.querySelectorAll('.bb-link').forEach(function (i) { i._bbForm = form; });
     }
     function paint() { if (data) { paintList(); paintPanel(); } }
 
     // -- use -------------------------------------------------------------------
-    function formOf(row) {
-      var label = row.dataset.accLabel, key = cid + '|' + label;
-      return row.querySelector('form.open-account-form') || Array.from(document.querySelectorAll('form.open-account-form'))
-        .filter(function (f) { return f.dataset.cbdKey === key; })[0] || null;      // it may be shown in the Builder drawer
-    }
     function say(list) { said = list; paintPanel(); }
     function use() {
       var picked = chosen(), acc = account();
@@ -323,17 +332,8 @@
         return (asks ? templates() : Promise.resolve([])).then(function (list) { add(picked, acc, got.slice(1), list, fail); });
       }).catch(function (e) { fail(String(e && e.message || e)); });
     }
-    /* A form template lives in one person's library, so a build of somebody else can name one that is not here. */
-    function templates() {
-      return fetch('/api/form-templates', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(TEMPLATES_MS) })
-        .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }).then(function (d) {
-          if (!d || !Array.isArray(d.templates)) throw new Error('Your form templates could not be read. Try again.');
-          window.cbFormTemplates = d.templates;
-          return d.templates.map(function (t) { return t.id; });
-        });
-    }
     function add(picked, acc, got, library, fail) {
-      var row = window.aclFindAccountRow(cid, acc), form = row ? formOf(row) : null;
+      var row = window.aclFindAccountRow(cid, acc), form = row ? formOf(cid, row) : null;
       if (!form) return fail('The Builder block of ' + acc + ' could not be opened. Try again.');
       if (window.cbAccountBusy && window.cbAccountBusy(window.cbFormKey(form))) return fail(acc + ' is being built. Wait for its run to finish.');
       var notes = [], bare = [], slots = [], failed = [];
@@ -451,8 +451,14 @@
       if (window.cbFillFormSelects) window.cbFillFormSelects(slot);
       if (window.cbNumberTwins) { try { window.cbNumberTwins(form, slot); } catch (e) { console.warn('ACL-3535 twin names: ' + (e && e.message || e)); } }
       var gaps = {};
-      missing.forEach(function (k) { var f = field(slot, k); gaps[k] = f ? f.value : ''; });
+      missing.concat(how.check || []).forEach(function (k) { var f = field(slot, k); gaps[k] = f ? f.value : ''; });
+      if (how.origin) gaps._origin = how.origin;                 // ACL-3555: where a duplicate came from
+      if (how.names) gaps._names = how.names;                    // names of originals whose files are not chosen
       put(slot, gaps);
+      Object.keys(how.names || {}).forEach(function (k) {        // ACL-3555: the original name, as text that selects nothing
+        var text = box(slot, k);
+        if (text) text.value = how.names[k];
+      });
       markMissing(slot);
     } catch (e) {                                       // a half-filled card must not stay behind: the person tries again
       slot = form.querySelectorAll('.cb-slot')[had];
@@ -461,6 +467,30 @@
     }
     return { slot: slot, missing: missing };
   }
+
+  window.aclKeepsBudget = function (currency, account) { return keepsBudget({ budget: { currency: currency } }, account); };
+  window.aclMissingWords = missingWords;
+  /* ACL-3555: a duplicate from Home goes into a new card of one account, the way a best build does.
+     got: {form, missing, check, source, currency}. Resolves to the new card. */
+  window.aclAddBuild = function (cid, account, got) {
+    var ready = window.aclBuilderLazy ? window.aclBuilderLazy.ensure(cid) : Promise.resolve();
+    var asks = Object.keys(got.form.fields).some(function (k) { return /_form_template$/.test(k) && got.form.fields[k]; });
+    return Promise.all([ready, asks ? templates() : []]).then(function (answers) {
+      var row = window.aclFindAccountRow(cid, account);
+      var form = row && formOf(cid, row);
+      if (!form) throw new Error('The Builder block of ' + account + ' could not be opened. Try again.');
+      if (window.cbAccountBusy && window.cbAccountBusy(window.cbFormKey(form))) throw new Error(account + ' is being built. Wait for its run to finish.');
+      var done = addCard(form, got, { link: '', budget: keepsBudget({ budget: { currency: got.currency } }, account),
+        templates: answers[1], check: got.check, origin: got.source, names: got.names });
+      try {
+        if (window.cbFresh) window.cbFresh.mark([done.slot]);
+        if (window.cbKeep) window.cbKeep.saveSoon();
+        if (window.cbDrawer) window.cbDrawer.open();
+        if (window.cbTree) { window.cbTree.paint(); window.cbTree.open(done.slot.dataset.cbdId); }
+      } catch (e) { console.warn('ACL-3555 show the new card: ' + (e && e.message || e)); }
+      return done.slot;
+    });
+  };
 
   // -- fields a restored build does not know ---------------------------------------------------
   /* Kept in the card's hidden .cb-unfilled as {field: value it had}, so they live in the draft record, in the parked
@@ -479,7 +509,15 @@
   }
   function gapsOf(slot) {
     var gaps = read(slot);
-    return Object.keys(gaps).filter(function (k) { var f = field(slot, k); return !f || f.value === gaps[k]; });
+    return Object.keys(gaps).filter(function (k) { var f = field(slot, k); return k.charAt(0) !== '_' && (!f || f.value === gaps[k]); });
+  }
+  /* ACL-3555: Stories / Reels of a duplicate holding a name that picks no file. The field is optional, so leaving it
+     empty closes its gap; a name written there afterwards has to count all the same. */
+  function unpicked(slot) {
+    return Object.keys(read(slot)._names || {}).filter(function (k) {
+      var f = /^ad_\d+_creative_file_vertical$/.test(k) && field(slot, k), text = f && !f.value && box(slot, k);
+      return !!text && !!text.value.trim();
+    });
   }
   function box(slot, key) {
     var f = field(slot, key);
@@ -495,9 +533,29 @@
     return f && f.type !== 'hidden' ? f : null;
   }
   /* The Builder's own error look. Called again when the Builder rebuilds or rewrites the card (_builder_editors.html, writeSlot). */
+  /* ACL-3555: one line on a duplicated card: the source and what is still open. */
+  function originLine(slot) {
+    var text = read(slot)._origin, line = slot.querySelector(':scope > .cb-origin');
+    if (!text) { if (line) line.remove(); return; }
+    var keys = gapsOf(slot), n = keys.length;
+    if (n) text += ' ' + n + (n === 1 ? ' field' : ' fields') + ' to fill or check: ' + missingWords(keys) + '.';
+    if (!line) {
+      line = document.createElement('p');
+      line.className = 'cb-origin';
+      line.setAttribute('role', 'status');
+      line.style.cssText = 'margin:.35rem 0;font-size:.8rem;color:var(--adopy-text-muted,#647084)';
+      slot.insertBefore(line, slot.firstElementChild ? slot.firstElementChild.nextSibling : null);
+    }
+    if (line.textContent !== text) line.textContent = text;
+  }
   function markMissing(slot) {
     if (!slot) return;
-    var now = gapsOf(slot).map(function (k) { return [k, box(slot, k)]; }).filter(function (x) { return x[1]; });
+    originLine(slot);
+    var names = read(slot)._names || {};
+    Object.keys(names).forEach(function (k) { var n = box(slot, k); if (n) n.dataset.bbName = names[k]; });
+    var open = gapsOf(slot);
+    unpicked(slot).forEach(function (k) { if (open.indexOf(k) === -1) open.push(k); });
+    var now = open.map(function (k) { return [k, box(slot, k)]; }).filter(function (x) { return x[1]; });
     slot.querySelectorAll('[data-bb-gap]').forEach(function (n) {
       if (now.some(function (x) { return x[1] === n; })) return;
       n.removeAttribute('data-bb-gap');
@@ -510,6 +568,12 @@
       x[1].setAttribute('data-bb-gap', '');
       x[1].classList.add('cb-field-error');
       x[1].setAttribute('aria-invalid', 'true');
+      var original = names[x[0]];                                        // shown again when the text is emptied
+      if (original && !x[1]._bbWas) {
+        x[1]._bbWas = [x[1].placeholder, x[1].title];
+        x[1].placeholder = original + ' \u2014 choose a file';
+        x[1].title = 'The original file is ' + original + '. Choose a file.';
+      }
       if (/^ad_\d+_adset$/.test(x[0])) x[1].title = 'Check that this ad is in the right ad set. Click to confirm.';
       if (/^adset_\d+_language$/.test(x[0]) && !x[1]._bbWas) {           // an empty field here usually means "same as ad set 1"
         x[1]._bbWas = [x[1].placeholder, x[1].title];
@@ -535,6 +599,8 @@
       if (e.type !== 'input') {                                              // while typing, an emptied field is a gap again
         var gaps = read(slot), left = {};
         gapsOf(slot).forEach(function (k) { if (sure.indexOf(k) === -1) left[k] = gaps[k]; });
+        if (gaps._origin) left._origin = gaps._origin;
+        if (gaps._names) left._names = gaps._names;
         if (put(slot, left)) slot.querySelector('.cb-unfilled').dispatchEvent(new Event('input', { bubbles: true }));
       }
       markMissing(slot);
@@ -546,6 +612,12 @@
     return m ? m[1] : '';
   }
   /* The keys follow the Builder's own operations on ads, ad sets and campaigns (report.html calls these). */
+  /* ACL-3555: the name of an original file belongs to its ad: it moves and goes with it. */
+  function moveNames(names, to) {
+    var out = {};
+    Object.keys(names || {}).forEach(function (k) { var m = /^ad_(\d+)_(.+)$/.exec(k), n = m && to(m); if (n) out[n] = names[k]; });
+    return out;
+  }
   window.cbUnfilled = {
     copy: function (from, to) { put(to, read(from)); },
     renumberAds: function (slot) {
@@ -557,6 +629,7 @@
         if (!m) out[k] = gaps[k];
         else if (now[m[1]] !== undefined) out['ad_' + now[m[1]] + '_' + m[2]] = gaps[k];      // else its ad was removed
       });
+      if (out._names) out._names = moveNames(out._names, function (m) { return now[m[1]] !== undefined && 'ad_' + now[m[1]] + '_' + m[2]; });
       put(slot, out);
       setTimeout(function () { if (slot.isConnected) markMissing(slot); }, 0);
     },
@@ -565,6 +638,8 @@
       if (!a || !b) return;
       var gaps = read(a), out = a === b ? gaps : read(b);
       Object.keys(gaps).forEach(function (k) { if (k.indexOf(was) === 0) out[now + k.slice(was.length)] = gaps[k]; });
+      var names = moveNames(gaps._names, function (m) { return 'ad_' + m[1] + '_' === was && now + m[2]; });
+      if (Object.keys(names).length) out._names = Object.assign({}, out._names, names);
       put(b, out);
     },
     copySet: function (slot, k, to) {
@@ -589,11 +664,16 @@
     },
     /* Line of the publish check. Without it an ad set with an unknown language would run with the language of ad set 1. */
     lines: function (slot) {
-      return gapsOf(slot).filter(function (k) { return /^(?:adset_\d+_)?language$/.test(k) && field(slot, k); }).map(function (k) {
+      var files = unpicked(slot).map(function (k) {
+        var n = +/^ad_(\d+)_/.exec(k)[1] + 1;
+        return { rule: 'restored_' + k, label: 'Choose the Stories / Reels file of ad ' + n, hint: 'or clear the field', status: 'error', detail: '',
+          ads: [n], sets: [], field: { sel: '.cb-vertical-search', level: 'ad' }, side: 'client', severity: 'error', topic: 'creative' };
+      });
+      return files.concat(gapsOf(slot).filter(function (k) { return /^(?:adset_\d+_)?language$/.test(k) && field(slot, k); }).map(function (k) {
         var n = +(/^adset_(\d+)_/.exec(k) || [0, 0])[1] + 1;
         return { rule: 'restored_' + k, label: 'Fill in the language of ad set ' + n, hint: 'the saved build does not have it', status: 'error', detail: '',
           ads: [], sets: [n], field: { sel: '[name$="' + (n > 1 ? '_' + k : '_language') + '"]', level: 'adset' }, side: 'client', severity: 'error', topic: 'audience' };
-      });
+      }));
     }
   };
 

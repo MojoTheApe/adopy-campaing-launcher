@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from config.paths import get_local_config_dir, machine_file_lock
+from config.paths import get_local_config_dir, machine_file_lock, person_dir
 
 from . import model
 
@@ -263,7 +263,7 @@ class RulesStore:
     @property
     def directory(self) -> Path:
         # каталог разрешается при каждом обращении: ACL_CONFIG_DIR могут сменить в тестах
-        return self._dir if self._dir else Path(get_local_config_dir())
+        return self._dir if self._dir else Path(person_dir(get_local_config_dir()))
 
     def _p(self, name: str) -> Path:
         return self.directory / name

@@ -2,7 +2,7 @@
 import { json } from "./respond.js";
 import { sameSecret } from "./auth.js";
 import { allowedChats, answerButton, cut, escapeHtml as h, runLink, sendTo } from "./telegram.js";
-import { dayTable, dayText, failuresText, ownerDay, rangeText, unfinishedRuns } from "./alerts.js";
+import { dayTable, dayText, failuresText, operatorPeriod, operatorText, ownerDay, rangeText, unfinishedRuns } from "./alerts.js";
 
 const FP_RE = /^[0-9a-f]{12}$/;
 const iso = (ms) => new Date(ms).toISOString().replace("Z", "+00:00");
@@ -13,6 +13,7 @@ const HELP = [
   "<b>ACL Control bot</b>",
   "/today · /yesterday — buyers by day as a table (yesterday with FTD from BI)",
   "/mtd — month to date · /alltime — all time, both with FTD",
+  "/operator &lt;name&gt; [today|yesterday|all|YYYY-MM-DD] — one operator by buyer: campaigns, accounts, FTD (default: month)",
   "/failures — top failures, last 24 h",
   "/unfinished — campaigns left half-made in Meta",
   "/buyer &lt;name&gt; · /machine &lt;name&gt; — one buyer or machine",
@@ -72,6 +73,20 @@ async function buyerText(env, query, now) {
   return lines.join("\n");
 }
 
+// /operator <имя> [период]: последнее слово — период, если похоже на него; иначе всё — имя, период — месяц.
+async function operatorAnswer(env, args, now) {
+  let period = "mtd";
+  let words = args;
+  if (args.length > 1 && operatorPeriod(now, args[args.length - 1])) { period = args[args.length - 1]; words = args.slice(0, -1); }
+  const usage = "Usage: /operator &lt;name&gt; [today|yesterday|all|YYYY-MM-DD]";
+  const range = operatorPeriod(now, period);
+  if (!range) return usage;
+  const f = await findName(env, "manager", words.join(" "));
+  if (f.usage) return usage;
+  if (!f.name) return f.many.length ? `Which one? ${f.many.map(h).join(", ")}` : `No operator matches "${h(words.join(" "))}".`;
+  return operatorText(env, now, f.name, range);
+}
+
 async function machineText(env, query, now) {
   const f = await findName(env, "machine", query);
   if (f.usage) return "Usage: /machine &lt;name&gt;";
@@ -117,6 +132,7 @@ async function answer(env, text, now) {
   if (name === "/failures") return ["<b>Failures, last 24 h</b>", ...(await failuresText(env, now))].join("\n");
   if (name === "/unfinished") return unfinishedText(env, now);
   if (name === "/buyer") return buyerText(env, args.join(" "), now);
+  if (name === "/operator") return operatorAnswer(env, args, now);
   if (name === "/machine") return machineText(env, args.join(" "), now);
   if (name === "/tasks") return tasksText(env);
   if (name === "/done") {

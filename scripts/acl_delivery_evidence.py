@@ -15,13 +15,24 @@ def evidence(request, report, run_url):
             or report.get("recovery", {}).get("result") != "rolled_back"
             or len(report.get("checks", [])) < 5):
         raise ValueError("Published install/update/restart/recovery acceptance is incomplete or stale")
-    return {"kind": "delivery-verification", "result": "passed", "target": request["target"],
+    result = {"kind": "delivery-verification", "result": "passed", "target": request["target"],
             "merge_shas": [request["merge_sha"]],
             "checks": ["Published manifest, configured updater trust, installer SHA-256 and size verified",
                        *report["checks"]],
             "report": run_url + "; " + published["release_url"],
             "release": {"tag": current["tag"], "repository": published["repository"],
                         "installer_sha256": current["installer"]["sha256"]}}
+    if request.get("source") == "native-published-tag":
+        # These fields come from the actual signed manifest returned by the
+        # established Windows updater, not an operator-supplied Issue list.
+        signature = (published.get("signature") or {}).get("status")
+        if signature != "valid":
+            raise ValueError("Native package acceptance requires the actual valid publisher signature")
+        result.update(tree_sha=request["tree_sha"], signature=signature,
+                      fixed_issues=sorted({item["issue"] for item in current["fixed"]}),
+                      fixed_prs={item["issue"]: sorted(set(item.get("pull_requests", [])))
+                                 for item in current["fixed"]})
+    return result
 
 
 def main():

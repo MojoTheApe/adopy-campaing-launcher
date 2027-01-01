@@ -31,6 +31,7 @@ import pytest
 from tests.acl1309_windows_person import write
 from tests.synthetic_json_ipc import read_json
 from tests.acl2063_task_control import run_task_control, preserve_primary_cleanup, private_payload
+from tests.acl1309_ports import free_ports_below_dynamic_range
 
 pytestmark = pytest.mark.windows_only(
     reason="two real Windows local accounts, native logon/profile/mutex and ProgramData file permissions")
@@ -45,8 +46,10 @@ def scheduled_tasks(payload):
     script = r"""
 $ErrorActionPreference = 'Stop'
 $p = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$processStart = [Diagnostics.Process]::GetCurrentProcess().StartTime
 function Phase($name) {
-    [Console]::Error.WriteLine('ACL2063_TASK_PHASE:' + $name)
+    $elapsed = ([DateTime]::Now - $processStart).TotalSeconds.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
+    [Console]::Error.WriteLine('ACL2063_TASK_PHASE:' + $name + ' ' + $elapsed)
     [Console]::Error.Flush()
 }
 trap {
@@ -347,16 +350,7 @@ def test_two_real_people_keep_their_dashboard_setup_state_and_stable_ports():
     task_folder = "acl1309-" + uuid.uuid4().hex
     tasks_created = False
 
-    listeners = []
-    ports = []
-    # Reserve together so the OS cannot hand the same ephemeral port back.
-    for _ in range(5):
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", 0))
-        listeners.append(sock)
-        ports.append(sock.getsockname()[1])
-    for sock in listeners:
-        sock.close()
+    ports = free_ports_below_dynamic_range(5)
 
     class Foreign(BaseHTTPRequestHandler):
         def do_GET(self):

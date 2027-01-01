@@ -126,8 +126,11 @@
     return bar;
   }
 
+  /* ACL-3630: `grid` is a table of Manage, or {warmMsg} - the message line of a country in the Company traffic feed. */
+  function msgOf(grid) { return grid.warmMsg ? grid.warmMsg() : barOf(grid).querySelector('.warm-msg'); }
+
   function say(grid, text, bad) {
-    var m = barOf(grid).querySelector('.warm-msg');
+    var m = msgOf(grid);
     m.textContent = text || '';
     m.classList.toggle('warm-bad', !!bad);
   }
@@ -236,7 +239,7 @@
 
   function sayStopped(grid, s) {
     if (!s.stopped.length) return;
-    var m = barOf(grid).querySelector('.warm-msg');
+    var m = msgOf(grid);
     var retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'warm-retry';
@@ -289,9 +292,10 @@
               {title: 'Reopen for automation', okLabel: 'Reopen'})
               .then(function (yes) { if (yes) runOpen(grid, hand, true); });
           });
-          barOf(grid).querySelector('.warm-msg').appendChild(reopen);
+          msgOf(grid).appendChild(reopen);
         }
         refresh();
+        homeRefresh();
       })
       .catch(function () { setBusy(false); say(grid, 'Lost the opening job; check the account rows.', true); });
   }
@@ -320,6 +324,7 @@
       var s = summarize(res.body.results);
       say(grid, s.ok + ' closed.' + (s.bad.length ? ' ' + s.bad.join(' · ') : ''), s.bad.length > 0);
       refresh();
+      homeRefresh();
     }).catch(function () { setBusy(false); say(grid, 'Could not reach the dashboard.', true); });
   }
 
@@ -350,19 +355,37 @@
     homeButtons().forEach(function (b) {
       b.hidden = !on;
       if (b.getAttribute('data-aov-busy') === '1') return;
-      b.disabled = busy || !acts;
+      var elsewhere = !!homeOpening[b.getAttribute('data-aov-open')];     // the same account in another row
+      b.disabled = busy || !acts || elsewhere;
       b.title = !acts ? ((homeAvail && homeAvail.reason) || '')
+        : elsewhere ? 'This profile is being opened'
         : 'Open this account’s Multilogin profile with automation and check its status';
     });
+    var feed = window.aclCompanyTraffic;                       // ACL-3630: a green dot instead of "Open" there
+    if (feed && feed.paintWarm) feed.paintWarm(homeAvail);
+  }
+
+  var homeAsked = {};
+
+  function homeAccounts() {
+    var seen = {}, all = [];
+    var feed = window.aclCompanyTraffic;                       // ACL-3630: its accounts, with or without the list below
+    homeButtons().map(function (b) { return b.getAttribute('data-aov-open'); })
+      .concat(feed && feed.profileAccounts ? feed.profileAccounts() : [])
+      .forEach(function (a) { if (a && !seen[a]) { seen[a] = true; all.push(a); } });
+    return all;
+  }
+
+  /* An account that appeared after the last question is asked about once. */
+  function homeEnsure() {
+    if (homeAccounts().some(function (a) { return !homeAsked[a]; })) homeRefresh();
+    else homePaint();
   }
 
   function homeRefresh() {
-    var seen = {}, all = [];
-    homeButtons().forEach(function (b) {
-      var a = b.getAttribute('data-aov-open');
-      if (a && !seen[a]) { seen[a] = true; all.push(a); }
-    });
+    var all = homeAccounts();
     if (!all.length) return Promise.resolve();
+    all.forEach(function (a) { homeAsked[a] = true; });
     var q = all.map(function (a) { return 'account=' + encodeURIComponent(a); }).join('&');
     return fetch('/warm/state?' + q, { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
@@ -393,7 +416,7 @@
   function homeFinish(btn, text, bad) {
     btn.removeAttribute('data-aov-busy');
     delete homeOpening[btn.getAttribute('data-aov-open')];
-    btn.textContent = 'Open profile';
+    btn.textContent = btn.getAttribute('data-aov-label') || 'Open profile';
     homePaint();   // ACL-2870: только своя кнопка; общий busy и warm-bar одиночный Open не трогает
     return homeSay(btn, text, bad);
   }
@@ -405,6 +428,7 @@
     btn.setAttribute('data-aov-busy', '1');
     btn.disabled = true;
     btn.textContent = 'Opening…';
+    homePaint();
     homeSay(btn, '', false);
     var before = homeReadMark(account);
     post('/warm/open', { accounts: [account], confirm_reopen: confirmed === true }).then(function (res) {
@@ -421,8 +445,17 @@
     var mark = '';
     document.querySelectorAll('.aov-row').forEach(function (tr) {
       var c = tr.querySelector('td.amap-list[data-account]');
-      if (c && c.getAttribute('data-account') === account) mark = (tr.firstElementChild && tr.firstElementChild.getAttribute('data-read-at')) || '';
+      if (c && c.getAttribute('data-account') === account) {
+        var st = tr.querySelector('[data-read-at]');       // ACL-3554: the state cell is not the first one any more
+        mark = (st && st.getAttribute('data-read-at')) || '';
+      }
     });
+    var island = document.getElementById('ct-own-accounts');     // ACL-3630: without the rows below
+    if (!mark && island) {
+      try {
+        JSON.parse(island.textContent).items.forEach(function (a) { if (a.account === account) mark = a.read_at || ''; });
+      } catch (e) { /* no mark */ }
+    }
     return mark;
   }
 
@@ -456,6 +489,7 @@
           var opened = lead || 'Opened.';
           homeFinish(btn, queued ? opened + ' Checking the account status…' + note
             : opened + ' The status was not read:' + (r.status_note ? note : ' ' + String(r.status_reason || 'it could not be queued').replace(/\.+$/, '') + '.'), !queued);
+          homeRefresh();                                          // ACL-3630: "Open" turns into the green dot
           if (queued) homeAwaitStatus(btn, account, 0, before, lead);
           else homeRepaint(account);
           return;
@@ -508,7 +542,7 @@
       .then(function (r) { if (!r.ok) throw new Error('refresh'); return r.text(); })
       .then(function (html) {
         var fresh = new DOMParser().parseFromString(html, 'text/html');
-        if (!fresh.querySelector('#aov')) throw new Error('refresh');
+        if (!fresh.querySelector('#aov, #ct-own-accounts')) throw new Error('refresh');
         return fresh;
       });
   }
@@ -533,7 +567,7 @@
         if (oldRow && newRow) {
           oldRow.setAttribute('data-state', newRow.getAttribute('data-state'));
           oldRow.className = newRow.className;
-          var cell = oldRow.firstElementChild, nc = newRow.firstElementChild;
+          var cell = oldRow.querySelector('td[data-read-at]'), nc = newRow.querySelector('td[data-read-at]');
           if (cell && nc) cell.replaceWith(nc.cloneNode(true));
         }
         var oldTile = tileOf(document), newTile = tileOf(fresh);
@@ -553,6 +587,7 @@
         });
         if (typeof window.aovApply === 'function') window.aovApply();
         homePaint();
+        if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627: states in the feed
         return true;
       })
       .catch(function () { return false; });
@@ -617,6 +652,8 @@
     if (typeof window.aovApply === 'function') window.aovApply();
     if (typeof window.amapSearchApply === 'function') { try { window.amapSearchApply(); } catch (e) { /* поиск применится при вводе */ } }
     homePaint();
+    if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627: accounts in the feed
+    document.dispatchEvent(new CustomEvent('acl:home-swapped'));   // ACL-3554: запуски в новых блоках
   }
 
   // ACL-2671: страница из сохранённой копии получила свежий отчёт — цифры карты аккаунтов
@@ -625,6 +662,7 @@
     var fresh = new DOMParser().parseFromString(String(html || ''), 'text/html');
     if (!fresh.querySelector('#aov') && !fresh.querySelector('.amap')) throw new Error('refresh');
     swapFresh(fresh, '');
+    document.dispatchEvent(new CustomEvent('acl:report-refreshed'));   // ACL-3554: перечитать Company traffic
   }
   window.aclSwapAccountMap = swapAccountMap;
 
@@ -632,7 +670,17 @@
   // блок страны (таблица), её строка плиток, строка фильтров и итог. Раскрытие других стран и фильтр остаются.
   // ACL-2671: при сбое страница остаётся как была — перезагрузкой она не лечится и съела бы черновик билдера.
   function homeAfterTakeOut(ckey) {
-    return homeFresh().then(function (fresh) { swapFresh(fresh, ckey); }).catch(function () {});
+    return homeFresh().then(function (fresh) {
+      swapFresh(fresh, ckey);
+      // ACL-3630: the freed account is shown in Available accounts at once; the block stays closed or open as it was
+      var box = document.querySelector('.amap-available');
+      if (!box || !fresh.querySelector('.amap-available') || typeof window.amapAvailReload !== 'function') return;
+      var open = box.open;
+      window.amapAvailReload(box, true).then(function () {
+        var now = document.querySelector('.amap-available');
+        if (now) now.open = open;
+      });
+    }).catch(function () {});
   }
 
   document.addEventListener('click', function (e) {
@@ -649,7 +697,11 @@
   });
 
   window.aclWarmHome = { paint: homePaint, refresh: homeRefresh, repaint: homeRepaint, afterTakeOut: homeAfterTakeOut,
-                         statusNote: homeStatusNote };
+                         statusNote: homeStatusNote,
+                         /* ACL-3630: the country menu of the feed - the same open and close as the bar in Manage */
+                         openProfiles: function (accounts, sink) { runOpen(sink, accounts); },
+                         closeProfiles: function (accounts, sink) { runClose(sink, accounts); }, ensure: homeEnsure,
+                         avail: function () { return homeAvail; }, busy: function () { return busy; } };
 
   addStyle();
   document.addEventListener('DOMContentLoaded', function () { refresh(); homeRefresh(); });

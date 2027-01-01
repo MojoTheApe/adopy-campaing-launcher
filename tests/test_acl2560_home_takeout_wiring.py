@@ -14,11 +14,13 @@ APP = (ROOT / "src" / "web" / "app.py").read_text(encoding="utf-8")
 
 
 def test_every_row_and_tile_carries_the_takeout_button():
-    # строка Expanded: крестик в своей ячейке справа от заметки, не зависит от профиля
+    # строка Expanded: крестик в своей ячейке справа от заметки, не зависит от профиля;
+    # ACL-3554: Open стоит там же, в колонке действий, как на утверждённом макете
     acc = HOME[HOME.index('<span class="aov-accrow">'): HOME.index("</td>", HOME.index('<span class="aov-accrow">'))]
-    assert "data-aov-takeout" not in acc and "data-aov-open=" in acc and "aov-open-msg" in acc
+    assert "data-aov-takeout" not in acc and "data-aov-open=" not in acc
     cell = HOME[HOME.index('<td class="aov-x-cell">'): HOME.index("</td>", HOME.index('<td class="aov-x-cell">'))]
-    assert cell.count("data-aov-takeout") == 1 and "{% if r.has_profile %}" not in cell
+    assert cell.count("data-aov-takeout") == 1 and "data-aov-open=" in cell and "aov-open-msg" in cell
+    assert "{% if r.has_profile %}" not in cell[cell.index('</button>{% endif %}'):cell.index('data-aov-takeout')]
     assert HOME.index('amap-acct-note aov-note') < HOME.index('<td class="aov-x-cell">') < HOME.index('class="amap-list"')
     assert 'data-aov-ckey="{{ (mc.key or mc.country) | e }}"' in cell and "&times;" in cell
     assert 'aria-label="Take {{ r.account | e }} out of {{ mc.country | e }}"' in cell
@@ -45,7 +47,7 @@ def test_amap_send_reloads_unless_the_caller_repaints():
     assert "location.reload(); return true;" in send               # Manage остаётся как был
     assert "return amapSend(body, msgEl, errorAnchor, onOk);" in send   # подтверждение «тратил сегодня» не теряет onOk
     unlink = REPORT[REPORT.index("async function amapUnlink"): REPORT.index("async function amapRemoveFromAcl")]
-    assert "Take ' + account + ' out of ' + value + '?'" in unlink
+    assert "Take ' + account + ' out of ' + (shown || value) + '?'" in unlink
     assert "anchor, onOk)" in unlink
 
 
@@ -53,4 +55,4 @@ def test_account_cell_keeps_a_fixed_name_column_and_the_x_has_its_own_column():
     assert ".aov-table td.acc .aov-acc { display: flex; flex-direction: column; flex: 0 0 11rem" in REPORT
     assert ".aov-acts{display:flex;flex-direction:column;align-items:flex-start" in WARM_JS
     assert "danger aov-takeout aov-x" in HOME
-    assert '<col class="c10"><col class="cx">' in HOME and '<tr class="aov-foldrow"><td colspan="9">' in HOME
+    assert "[22, 10.5, 7, 5.5, 5.5, 6.5, 12.5, 9.5, 11, 10]" in HOME and '<tr class="aov-foldrow"><td colspan="10">' in HOME

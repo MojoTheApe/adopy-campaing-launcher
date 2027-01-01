@@ -101,6 +101,28 @@ def ui(browser):
     context.close()
 
 
+def wait_for_drawer(p):
+    """A change of a form redraws the drawer's tree 120 ms later and starts its check 350 ms later, and the
+    answer redraws the tree once more. Each redraw replaces rows, buttons and drag handles. Wait until no
+    campaign is being checked and the tree has been quiet for longer than the redraw delay: that timer was
+    set earlier and is shorter, so it has fired however busy the machine is."""
+    p.evaluate(
+        """() => new Promise((done, fail) => {
+          let timer = null, checking = true;
+          const limit = setTimeout(() => { watch.disconnect(); clearTimeout(timer); fail(new Error('the drawer did not settle')); }, 15000);
+          const again = () => { clearTimeout(timer); timer = setTimeout(look, 250); };
+          const look = () => {
+            const now = Array.from(document.querySelectorAll('.cb-slot')).some(s => s._drawerResult && s._drawerResult.state === 'wait');
+            if (now || checking) { checking = now; again(); return; }
+            watch.disconnect(); clearTimeout(limit); done();
+          };
+          const watch = new MutationObserver(again);
+          watch.observe(document.getElementById('cbd-body'), { childList: true, subtree: true });
+          again();
+        })"""
+    )
+
+
 def add(page, account=0, count=1, valid=True):
     page.evaluate('''([account,count,valid]) => {
       const f=document.querySelectorAll('form.open-account-form')[account];
@@ -334,14 +356,10 @@ def test_malformed_saved_form_is_ignored_without_breaking_dashboard(ui):
 
 
 def test_connection_borrows_the_existing_country_form(ui):
-    from jinja2 import Environment, FileSystemLoader
+    from src.web.app import templates
     p, _ = ui
-    env = Environment(loader=FileSystemLoader(str(Path(__file__).resolve().parents[1] / 'src/web/templates')), autoescape=True)
-    env.filters['fmt_usd'] = str
     country = {'country':'Saudi Arabia', 'key':'SA', 'rows':[], 'virtual':False, 'spend':0, 'deposits':0, 'leads':0}
-    env.filters['fmt_currency'] = lambda v,c: str(v)
-    env.filters['fmt_summary_amount'] = lambda v,c: str(v)
-    markup = env.get_template('_account_map.html').render(mc=country,
+    markup = templates.env.get_template('_account_map.html').render(mc=country,
         amap={'countries':[country],'available':[],'all_accounts':[],'live':{},'dates':[],'date_from':'','date_to':'','span':''}, mlx={'A':'Inhouse','B':'Agency'})
     p.evaluate("html => {const host=document.createElement('div');host.id='offline-map';host.innerHTML=html;document.body.appendChild(host);window.originalConnect=host.querySelector('details.amap-country .amap-add');}", markup)
     open_add(p)

@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.analysis_agent import account_spend as sp  # noqa: E402
 from src.fb_ads_rpa import browser as rpa_browser  # noqa: E402
+from src.web import profile_slots as ps  # noqa: E402
 from tests.profile_lease_fakes import fake_profile  # noqa: E402
 
 PID = fake_profile("acl2790")
@@ -152,7 +153,7 @@ def test_a_queue_that_cannot_keep_falls_back_to_the_close(world, monkeypatch):
 
 # ───────────────── раунд 3: живая очередь, `kept_idle_close_s` по умолчанию ─────────────────
 
-def _live_rig(monkeypatch, tmp_path, accounts):
+def _live_rig(monkeypatch, tmp_path, accounts, warmup_s=0):
     """Стенд test_acl1760 + настоящая `ProfileSlots` (потолок 2, 0 с) и вытеснитель как в проде.
 
     Вытеснитель, как `publish_jobs._evict_kept_window`, берёт замок профиля без ожидания:
@@ -165,14 +166,13 @@ def _live_rig(monkeypatch, tmp_path, accounts):
     from src.analysis_agent import account_spend_api as api
     from src.fb_ads_rpa.operations import profile_lock
     from src.fb_api import profile as prof
-    from src.web import profile_slots as ps
     from tests.test_acl1760_api_read import ACT, World
 
     World(monkeypatch, tmp_path)
     from src.fb_api import backend
 
     monkeypatch.setenv(backend.BACKEND_ENV, "api")   # ACL-2785: the default backend (the stand sets rpa)
-    settings = dataclasses.replace(ps.load_settings({}), warmup_s=0, ceiling=2)
+    settings = dataclasses.replace(ps.load_settings({}), warmup_s=warmup_s, ceiling=2)
     assert settings.kept_idle_close_s == ps.DEFAULT_KEPT_IDLE_CLOSE_S == 0.0   # ACL-2686: a kept window yields at once
     rig = SimpleNamespace(open=set(), starts=[], evicted=[], busy=[], settings=settings, api=api, low=False, tight=False)
     usage = ps.ProfileUsage(lambda profiles: {p: 3000 for p in profiles if p in rig.open},
@@ -191,7 +191,14 @@ def _live_rig(monkeypatch, tmp_path, accounts):
             lease.release()
 
     def memory():
-        return ps.MemoryReading(total_mb=64000, available_mb=500 if (rig.low and rig.open) or (rig.tight and len(rig.open) >= 2) else 60000)
+        if (rig.low and rig.open) or (rig.tight and len(rig.open) >= 2):
+            free = 500
+        elif rig.tight and rig.open:
+            # ACL-3664: room for exactly one more profile - none while an admitted one is still starting (`warming`).
+            free = ps.keep_free_mb(64000, settings) + settings.profile_mb // 2
+        else:
+            free = 60000
+        return ps.MemoryReading(total_mb=64000, available_mb=free)
 
     ticks = iter(range(10 ** 9))
     rig.queue = ps.ProfileSlots(memory=memory, settings=lambda: settings,
@@ -258,7 +265,9 @@ def _kept(rig):
 
 def test_live_two_commands_then_read_all_never_blocks(monkeypatch, tmp_path):
     """(a) Команды на Acc1, Acc2, потом Read all Acc3..Acc5 — ни одно чтение не ждёт 600 с."""
-    rig = _live_rig(monkeypatch, tmp_path, [f"Acc{i}" for i in range(1, 6)])
+    # ACL-3664: `warmup_s` as in the product. An admitted profile is not open yet; with 0 the queue did not count it
+    # and could admit a second read into the same free memory - three profiles open.
+    rig = _live_rig(monkeypatch, tmp_path, [f"Acc{i}" for i in range(1, 6)], warmup_s=ps.DEFAULT_WARMUP_S)
     for name in ("Acc1", "Acc2"):
         _in_thread(lambda name=name: _command(name))
     assert len(_kept(rig)) == 2 and rig.evicted == [], "both command windows kept for convenience"
