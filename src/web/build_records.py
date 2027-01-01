@@ -197,7 +197,7 @@ def build(creator: Any, draft: Any, *, account_label: str, asset: str = "", form
             "budget": {"level": "campaign", "type": plan.budget_type, "amount": plan.budget_amount,
                        "currency": getattr(facts, "currency", "")},
             "bid_strategy": sent_campaign.get("bid_strategy"),
-            "target_cpa": sent_campaign.get("bid_amount"),
+            "target_cpa": getattr(plan, "target_cpa", "") or None,
             "sent": _sent(sent_campaign),
         },
         "landing": _landing(account_label, plan.link),
@@ -225,6 +225,9 @@ def forms_from_post(posted: Any, cards: dict[str, int]) -> dict[str, dict]:
         prefix = f"camp_{idx}_"
         fields = {k[len(prefix):]: posted.get(k) for k in posted.keys() if k.startswith(prefix)}
         fields = {k: v for k, v in fields.items() if isinstance(v, str) and k != "builder_id"}
+        if fields.get("bid_strategy") == "LOWEST_COST_WITHOUT_CAP":     # ACL-3316: как черновик cbKeep
+            fields.pop("bid_strategy")
+            fields.pop("target_cpa", None)
         extra: Any = {}
         try:
             extra = json.loads(fields.pop(_CARD_FIELD, "") or "{}")

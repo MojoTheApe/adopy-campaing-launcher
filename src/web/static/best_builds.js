@@ -34,7 +34,7 @@
     return t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Learn more';
   }
   var WORDS = { creative_file: 'creative file', creative_file_vertical: 'Stories / Reels file', copy: 'ad text', adset: 'ad set of the ad',
-    tbody1: 'ad text', thead1: 'headline', device: 'device', gender: 'gender', form_id: 'Instant Form', form_template: 'form template', budget: 'budget', end_time: 'end date', start_time: 'start date',
+    tbody1: 'ad text', thead1: 'headline', device: 'device', gender: 'gender', form_id: 'Instant Form', form_template: 'form template', budget: 'budget', target_cpa: 'Target CPA', end_time: 'end date', start_time: 'start date',
     targeting: 'targeting', age: 'age', language: 'language', placements: 'placements', os: 'devices' };
   /* The Page and the pixel belong to an account and are Automatic in every copy, so they are never "missing". */
   function realMissing(keys) {
@@ -429,7 +429,7 @@
     var lost = function (k) { if (missing.indexOf(k) === -1) missing.push(k); };
     Object.keys(fields).forEach(function (k) {
       if (/^(?:page_id|pixel_id|adset_\d+_pixel|copy_n|twin_n|twin_was|sent_as|sent_d|pub|unfilled)$/.test(k)) fields[k] = '';
-      else if (/^(?:adset_\d+_)?budget$/.test(k)) { if (!how.budget) { fields[k] = ''; lost(k); } }
+      else if (/^(?:(?:adset_\d+_)?budget|target_cpa)$/.test(k)) { if (!how.budget) { fields[k] = ''; lost(k); } }
       else if (/^ad_\d+_form_id$/.test(k) && fields[k]) {
         fields[k] = '';
         if (usesForm(saved.fields, k, '')) lost(k);
@@ -509,7 +509,8 @@
   }
   function gapsOf(slot) {
     var gaps = read(slot);
-    return Object.keys(gaps).filter(function (k) { var f = field(slot, k); return k.charAt(0) !== '_' && (!f || f.value === gaps[k]); });
+    var bid = field(slot, 'bid_strategy'), auto = !!bid && bid.value !== 'COST_CAP';   // Highest volume has no target
+    return Object.keys(gaps).filter(function (k) { var f = field(slot, k); return k.charAt(0) !== '_' && !(auto && k === 'target_cpa') && (!f || f.value === gaps[k]); });
   }
   /* ACL-3555: Stories / Reels of a duplicate holding a name that picks no file. The field is optional, so leaving it
      empty closes its gap; a name written there afterwards has to count all the same. */
@@ -620,6 +621,12 @@
   }
   window.cbUnfilled = {
     copy: function (from, to) { put(to, read(from)); },
+    open: function (slot, key) {                        // a value taken out of the card is asked for like a missing one
+      var gaps = read(slot);
+      gaps[key] = '';
+      put(slot, gaps);
+      markMissing(slot);
+    },
     renumberAds: function (slot) {
       var gaps = read(slot), out = {}, now = {};
       if (!Object.keys(gaps).length) return;
