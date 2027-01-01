@@ -100,7 +100,7 @@
   /* The controls of one tab of an own account. */
   function panel(entry, kind, data, items) {
     availability();
-    var drawnTab = shown[entry] = { kind: kind, items: items, data: data, rows: {} };
+    var drawnTab = shown[entry] = { kind: kind, items: items, data: data, rows: {}, sets: {} };
     var level = LEVEL[kind];
     function attrs(what, x) {
       return ' data-fm="' + what + '" data-fm-of="' + esc(entry) + '" data-fm-key="' + esc(x.key) + '" data-f="fm:' + what + ':' + esc(id(entry, x.key)) + '"';
@@ -147,7 +147,9 @@
         return html && '<span class="ct-fm-acts">' + html + '</span>';
       },
       /* The statistics rows that stand on a drawn item: Duplicate copies from them. */
-      rows: function (x, rows) { if (rows.length) drawnTab.rows[x.key] = rows; },
+      rows: function (x, rows, sets) {
+        if (rows.length) { drawnTab.rows[x.key] = rows; drawnTab.sets[x.key] = sets; }
+      },
       /* The bar beside the tabs, asked after the rows: only rows that are on the screen count. */
       bar: function () {
         var picked = ticked(entry), n = picked.length;
@@ -161,8 +163,7 @@
           var copies = withTraffic(entry, picked).length;
           html += '<span class="ct-muted" role="status">' + n + ' ticked</span>' + act('on', 'Turn on') + act('off', 'Turn off') +
             (kind === 'ads' ? '' : act('bulkraise', 'Raise budget')) + (kind === 'adsets' ? act('bid', 'Set bid') : '') +
-            (kind === 'ads' ? '' : act('duplicate', 'Duplicate', copies === 1 ? ''
-              : copies ? 'Duplicate takes one row at a time' : 'The ticked rows have no traffic to copy; for a campaign of several ad sets tick one on Ad sets'));
+            (kind === 'ads' ? '' : act('duplicate', 'Duplicate', copies ? '' : 'The ticked rows have no traffic to copy'));
         }
         return html + '<button type="button" class="ct-fm-tools" data-fm="tools" data-fm-of="' + esc(entry) + '" data-f="fm:tools:' + esc(entry) +
           '" title="Rules, sorting by rejected ads and the history of changes of this account">Rules and history</button></span>';
@@ -173,7 +174,7 @@
     var s = shown[entry];
     return s ? s.items.filter(function (x) { return own(entry, x) && ticks.has(id(entry, x.key)); }) : [];
   }
-  /* The ticked rows that have a Duplicate button (home_actions.js): only those with traffic. */
+  /* The ticked rows that have a Duplicate button: only those with traffic. */
   function withTraffic(entry, picked) {
     return picked.filter(function (x) { return shown[entry].rows[x.key]; });
   }
@@ -565,10 +566,12 @@
       if (v !== null) command(rows, { command: 'set_bid', value: v }, 'Sets the bid of the ticked ad sets.');
     });
   }
-  function duplicate(entry) {
-    var x = withTraffic(entry, ticked(entry))[0];
-    var at = x && document.querySelector('#ct-body tr.ct-inside[data-of="' + CSS.escape(entry) + '"] tr.ct-it[data-key="' + CSS.escape(x.key) + '"] [data-ha="duplicate"]');
-    if (at) at.click();
+  /* One row of the statistics per ticked item: the server finds the whole campaign by it. */
+  function duplicate(entry, opener) {
+    var rows = withTraffic(entry, ticked(entry)).map(function (x) {
+      return Object.assign({}, shown[entry].rows[x.key][0], { ad_sets: shown[entry].sets[x.key] });
+    });
+    if (rows.length) window.aclDuplicatePanel.open(rows, opener);
   }
 
   document.addEventListener('click', function (event) {
@@ -600,7 +603,7 @@
     else if (what === 'off') switchMany(entry, 'PAUSED');
     else if (what === 'bulkraise') openBulkRaise(entry, t.getAttribute('data-f'));
     else if (what === 'bid') bid(entry);
-    else if (what === 'duplicate') duplicate(entry);
+    else if (what === 'duplicate') duplicate(entry, t);
     else if (what === 'tools') openTools(entry);
   });
   document.addEventListener('keydown', function (e) {

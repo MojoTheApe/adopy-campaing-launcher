@@ -16,9 +16,9 @@
 </section>
 <style>
 /* Tile and result colours as on the approved prototype; --ct-*k is text on its own background and on the surface. */
-#ct-root, #aov { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
+#ct-root, #aov, .dp { --ct-g: #dcf1e4; --ct-gk: #17703f; --ct-y: #fdedc4; --ct-yk: #7a5000; --ct-r: #fbdedb; --ct-rk: #b3261e;
   --ct-n: #e6eaef; --ct-nk: #4d5765; --ct-soft: #3d4654; }
-:root[data-theme="dark"] :is(#ct-root, #aov) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
+:root[data-theme="dark"] :is(#ct-root, #aov, .dp) { --ct-g: #18432c; --ct-gk: #8ee0ae; --ct-y: #4a3a0c; --ct-yk: #f3cf6b; --ct-r: #53231f; --ct-rk: #ffaca4;
   --ct-n: #2c333e; --ct-nk: #b9c2cf; --ct-soft: #d3d9e2; }
 #ct-root { margin-bottom: 8px; font-variant-numeric: tabular-nums lining-nums; }
 #ct-root [hidden] { display: none !important; }
@@ -248,6 +248,38 @@
 }
 @media (max-width: 1200px) { .ct-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 900px) { .ct-board { grid-template-columns: minmax(0, 1fr); } .ct-tiles { grid-template-columns: 1fr 1fr; } .ct-filters { margin-left: 0; position: relative; width: 100%; } .ct-dd { position: static; } .ct-pop { right: auto; left: 0; } }
+/* ACL-3632: the Duplicate panel on the right. */
+dialog.dp { position: fixed; inset: 0 0 0 auto; box-sizing: border-box; width: min(410px, 100vw); max-width: 100vw; height: 100%; max-height: 100%; margin: 0; padding: 16px 18px; border: 0; border-radius: 0; border-left: 1px solid var(--adopy-border-strong); box-shadow: -8px 0 24px #0003; background: var(--adopy-surface); color: var(--adopy-text); font-size: var(--adopy-text-table); }
+dialog.dp[open] { display: flex; flex-direction: column; gap: 12px; }
+dialog.dp::backdrop { background: transparent; }
+.dp p, .dp h2, .dp h3, .dp dl { margin: 0; }
+.dp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.dp h2 { font-size: 17px; overflow-wrap: anywhere; min-width: 0; }
+.dp h3 { font-size: 14px; }
+.dp-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 2px; }
+.dp-body > * { flex: none; }
+.dp-camp { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.dp-camp + .dp-camp { border-top: 1px solid var(--adopy-border); padding-top: 10px; }
+.dp dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; }
+.dp dt { color: var(--adopy-text-muted); } .dp dd { margin: 0; }
+.dp-muted, .dp-group { color: var(--adopy-text-muted); font-size: 13px; }
+.dp-pre { white-space: pre-wrap; }
+.dp-bad { color: var(--adopy-danger); font-size: 13px; overflow-wrap: anywhere; }
+.dp-need { background: var(--ct-y); color: var(--ct-yk); border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+.dp-acc { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 9px; border: 1px solid var(--adopy-border); border-radius: 6px; cursor: pointer; }
+.dp-acc input { margin: 0; flex: none; }
+.dp-acc.dp-on { border-color: var(--adopy-primary); background: var(--adopy-selected-bg); }
+.dp-acc.dp-off { cursor: default; color: var(--adopy-text-muted); background: var(--adopy-surface-subtle); }
+.dp-acc .ct-dot { flex: none; margin: 0; }
+.dp-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dp-right { color: var(--adopy-text-muted); font-size: 13px; text-align: right; max-width: 55%; }
+.dp-right small { display: block; font-size: 12px; }
+.dp button { font: inherit; cursor: pointer; border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); background: var(--adopy-surface); color: var(--adopy-text); padding: 3px 10px; min-height: 30px; }
+.dp-body > .dp-b { align-self: flex-start; }
+.dp-foot { display: flex; flex-direction: column; gap: 6px; }
+.dp-foot p:empty { display: none; }
+.dp button.dp-go { min-height: 36px; font-weight: 600; background: var(--adopy-primary); border-color: var(--adopy-primary); color: var(--adopy-on-primary); }
+.dp button:disabled { opacity: .55; cursor: default; }
 /* The Builder covers this block, it never squeezes it: the width stays the one it has with the Builder closed. */
 @media (min-width: 1101px) {
   body.cbd-open:not(.cbd-overlay) #ct-root { width: calc(100% + var(--cbd-w)); }
@@ -258,4 +290,5 @@
 </style>
 <script src="/static/feed_manage.js" defer></script>
 <script src="/static/company_traffic.js" defer></script>
+<script src="/static/duplicate_panel.js" defer></script>
 <script src="/static/home_actions.js" defer></script>

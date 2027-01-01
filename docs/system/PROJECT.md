@@ -825,6 +825,22 @@ another own account, they are shown with that account's name and no controls. On
 the website the server checks the right to the account on every command; on the
 Desktop the account list of the computer decides.
 
+Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
+of any buyer opens a panel on the right; a campaign of several ad sets has it on
+its row too. What it says is read from the same
+`GET /api/company-traffic/duplicate` answer a card is made of: without a saved
+composition the ad sets, ads, budget and texts are "Not known", and of a campaign
+of several ad sets one is copied, which the panel says; the line "Campaign name
+not known" with several ad sets has no Duplicate. Own accounts are
+ticked in it, the campaign's country first; Issue and Dead ones cannot be. One
+Builder card opens per campaign and account; two ad sets of one saved campaign
+are one campaign. A card whose answer differs in anything from the one the panel
+showed is not opened: the new answer is shown and the person presses again. With
+another buyer chosen in Workspace no card opens and the panel says why. A retry
+opens only the cards that are still missing.
+`window.aclDuplicatePanel.open(rows, opener)` takes several feed rows:
+the Duplicate of the ticked rows uses it.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP

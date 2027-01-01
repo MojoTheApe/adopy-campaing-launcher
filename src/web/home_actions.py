@@ -8,6 +8,7 @@ no profile is opened.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any, Optional
 from urllib.parse import quote, urlencode
@@ -342,4 +343,7 @@ def _duplicate(country: str, account: str, adset: str, to: str) -> dict:
         raw = spec.get("currency") if spec is not None else ((x.data.get("campaign") or {}).get("budget") or {}).get("currency")
         currency = currency_code(raw) or ""
     return {"form": form, "missing": list(dict.fromkeys(missing)), "check": check, "source": source,
-            "currency": currency, "names": names, "failed": failed}
+            "currency": currency, "names": names, "failed": failed,
+            # ACL-3632: which saved campaign was copied ("" = none), so two of its ad sets make one card.
+            "campaign": hashlib.sha256(f"campaign\n{x.campaign_id}".encode("utf-8")).hexdigest()[:12] if x.campaign_id != "1" else "",
+            "name": x.name if x.campaign_id != "1" else ""}

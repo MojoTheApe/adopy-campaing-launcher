@@ -1,8 +1,8 @@
 /* ACL-3555: Raise budget, Stop and Duplicate on every launch row of Home.
 
    Raise budget and Stop: /api/company-traffic/target joins the row with the saved campaign list, then the ordinary
-   campaign command runs (acmCommands: preview, confirmation, result). Duplicate: the person picks one of their own
-   accounts and /api/company-traffic/duplicate gives the card, which opens in the Builder. Nothing is published.
+   campaign command runs (acmCommands: preview, confirmation, result). Duplicate opens the panel of
+   duplicate_panel.js (ACL-3632).
    Names come from people: they are only ever set as text. */
 (function () {
   'use strict';
@@ -200,76 +200,12 @@
     });
   }
 
-  /* -- duplicate ----------------------------------------------------------- */
+  /* -- duplicate: the panel is in duplicate_panel.js ----------------------- */
 
-  function ownAccounts(row) {
-    var country = fold(row.country);
-    return Array.from(document.querySelectorAll('#aov .aov-block')).reduce(function (all, block) {
-      var table = block.querySelector('table'), slug = block.getAttribute('data-aov-slug');
-      if (!table) return all;
-      var name = table.getAttribute('data-country-name'), key = block.getAttribute('data-aov-country');
-      var same = fold(name) === country || fold(key) === country;
-      return all.concat(Array.from(table.querySelectorAll('tr.aov-row')).map(function (tr) {
-        var state = tr.getAttribute('data-state'), label = tr.querySelector('.aov-nm');
-        return { label: label ? label.textContent : '', country: name, cid: slug, same: same,
-          blocked: state === 'dead' || state === 'issue', note: state === 'dead' ? 'Disabled' : state === 'issue' ? 'Issue' : '' };
-      }));
-    }, []).filter(function (a) { return a.label; }).sort(function (a, b) { return b.same - a.same || a.blocked - b.blocked; });
-  }
-
-  function duplicate(row) {
+  function duplicate(row, button) {
     if (!row.matched) return explain('This row is not matched to an ad set, so there is nothing to copy.');
-    var accounts = ownAccounts(row);
-    dialog('Duplicate to my account', function (d, button) {
-      var what = el('p', row.adset);
-      what.appendChild(el('span', 'From ' + (row.mine ? 'my account' : row.buyer_name) + ' · ' + row.account, 'ha-muted'));
-      d.appendChild(what);
-      var pick = el('div', null, 'ha-pick'), first = accounts.filter(function (a) { return !a.blocked; })[0];
-      accounts.concat([{ label: '', another: true }]).forEach(function (a) {
-        var line = el('label', null, a.blocked ? 'ha-off' : ''), radio = el('input');
-        radio.type = 'radio'; radio.name = 'ha-account'; radio.disabled = !!a.blocked;
-        radio.checked = a === first || (!first && !!a.another);
-        radio._account = a;
-        line.appendChild(radio);
-        line.appendChild(el('span', a.another ? 'Connect another account' : a.label));
-        if (!a.another) line.appendChild(el('span', a.country + (a.note ? ' · ' + a.note : ''), 'ha-muted'));
-        pick.appendChild(line);
-      });
-      d.appendChild(pick);
-      button('Cancel');
-      button('Open in Builder', 'ha-pri', function () {
-        var chosen = Array.from(pick.querySelectorAll('input')).filter(function (i) { return i.checked; })[0];
-        if (!chosen) return;
-        if (chosen._account.another) {
-          var link = document.querySelector('.sidebar-link[data-view="accounts"]');
-          if (link) link.click();
-          return;
-        }
-        open(row, chosen._account);
-      });
-    });
-  }
-
-  function open(row, account) {
-    say(row, 'Opening the Builder…', 'busy');
-    read('/api/company-traffic/duplicate', row, { to: account.label }).then(function (got) {
-      return window.aclAddBuild(account.cid, account.label, got).then(function (slot) {
-        if (got.failed) notLoaded(row, account, slot);
-      });
-    }).then(function () { say(row, ''); }).catch(function (e) { say(row, e.message || String(e), 'bad'); });
-  }
-
-  /* The card is open with the statistics; the saved composition can be asked for again in its place. */
-  function notLoaded(row, account, slot) {
-    dialog('The saved composition could not be loaded', function (d, button) {
-      d.appendChild(el('p', 'The Builder opened with what the statistics know.'));
-      button('Keep this card');
-      button('Try again', 'ha-pri', function () {
-        d.close();
-        window.cbRemoveSlot(slot);
-        open(row, account);
-      });
-    });
+    var box = button.closest('[data-sets]');
+    window.aclDuplicatePanel.open([box ? Object.assign({}, row, { ad_sets: Number(box.dataset.sets) }) : row], button);
   }
 
   /* -- one state for both parts ------------------------------------------- */
@@ -302,11 +238,12 @@
       b.type = 'button';
       b.setAttribute('data-ha', kind);
       b.setAttribute('data-f', 'ha:' + (box.closest('#aov') ? 'aov:' : '') + kind + ':' + box._haId);   // keeps the focus over redraws
-      b.addEventListener('click', function () { action(row); });
+      b.addEventListener('click', function () { action(row, b); });
       if (kind === 'stop') { b.title = stopsWhat(row); b.setAttribute('aria-label', 'Stop: ' + stopsWhat(row)); }
       box.appendChild(b);
     }
-    // ACL-3631: a row of an opened account with a saved id has its own Raise budget and Stop, by that id.
+    // ACL-3631: a row of an opened account with a saved id has its own Raise budget and Stop, by that id;
+    // a campaign of several ad sets has them on Ad sets.
     var duplicateOnly = box.getAttribute('data-only') === 'duplicate';
     if (row.mine && !duplicateOnly && row.stopped) box.appendChild(el('span', 'Stopped', 'ha-muted'));
     else if (row.mine && !duplicateOnly) {
@@ -344,9 +281,6 @@
     + '.ha-muted { color: var(--adopy-text-muted); font-size: 13px; }'
     + '.ha-dialog { border: 1px solid var(--adopy-border); border-radius: 10px; padding: 22px; width: min(470px, 92vw); background: var(--adopy-surface); color: var(--adopy-text); }'
     + '.ha-dialog h2 { margin: 0 0 8px; font-size: 1.05rem; } .ha-dialog p .ha-muted { display: block; }'
-    + '.ha-pick { border: 1px solid var(--adopy-border); border-radius: 8px; overflow: auto; max-height: 45vh; }'
-    + '.ha-pick label { display: flex; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--adopy-border); cursor: pointer; }'
-    + '.ha-pick label:first-child { border-top: 0; } .ha-pick label span.ha-muted { margin-left: auto; } .ha-pick label.ha-off { opacity: .55; cursor: default; }'
     + '.ha-end { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }'
     + '.ha-end button { font: inherit; min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--adopy-control-border); background: var(--adopy-surface); color: var(--adopy-text); cursor: pointer; }'
     + '.ha-end button.ha-pri { background: var(--adopy-primary); border-color: var(--adopy-primary); color: var(--adopy-on-primary); }';
