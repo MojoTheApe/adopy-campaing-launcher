@@ -47,7 +47,7 @@ export async function findStocks(api, raw) {
     return { ok: true, matches: matches.length, stocks: matches.slice(0, 8) };
   } catch (err) {
     if (err instanceof CheckError && err === api.refusal) {
-      return { ok: false, error: { code: "upstream_error", retry_after_seconds: err.retryAfter } };
+      return { ok: false, error: { code: "upstream_error", retry_after_seconds: err.retryAfter, paused: true } };
     }
     if (err instanceof CheckError) return { ok: false, error: {} };
     throw err;
@@ -336,7 +336,11 @@ export async function searchLandings(db, api, args) {
     return await search.run(args);
   } catch (err) {
     const error = upstream(err);
-    if (error instanceof SearchError) return { ok: false, error: { code: error.code, retry_after_seconds: error.retry } };
+    if (error instanceof SearchError) {
+      // `paused`: the seconds are a real pause, not the default one before repeating a failed read.
+      const paused = api.refusal ? { paused: true } : {};
+      return { ok: false, error: { code: error.code, retry_after_seconds: error.retry, ...paused } };
+    }
     throw err;
   } finally {
     await search.release();

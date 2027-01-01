@@ -210,8 +210,11 @@ test("429, redirects, timeouts and malformed answers are errors with a pause, ca
     const state = upstream(t, { hook: (url) => (url.pathname.startsWith("/oauth") ? null : answer()) });
     assert.deepEqual(code(await finish(env, body.args)), [false, "upstream_error", pause]);
     const calls = state.urls.length;
-    assert.deepEqual(code(await finish(env, body.args)), [false, "upstream_error", pause]);
+    const again = await finish(env, body.args);
+    assert.deepEqual(code(again), [false, "upstream_error", pause]);
     assert.equal(state.urls.length, calls);
+    // Only a 429 is a pause (ACL-3655): other failures carry a default wait, not one to show.
+    assert.equal(again.error.paused, answers.findIndex(([a]) => a === answer) < 2 ? true : undefined);
   }
 });
 
@@ -245,7 +248,7 @@ test("after a 429 on any call nobody calls JCloudFront until the pause ends; cac
     assert.equal((await (await search(env, body)).json()).state, "ready");
     limited = true;
     if (path.startsWith("/oauth")) env.JCLOUD_API_LOGIN += "-new";   // no token yet
-    const error = (seconds) => ({ ok: false, error: { code: "upstream_error", retry_after_seconds: seconds } });
+    const error = (seconds) => ({ ok: false, error: { code: "upstream_error", retry_after_seconds: seconds, paused: true } });
     assert.deepEqual(await (await search(env, first)).json(), error(90), path);
     limited = false;
     const calls = state.urls.length;

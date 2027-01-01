@@ -49,6 +49,19 @@ _MESSAGES = {
 }
 
 
+def _paused(result: Any) -> dict | None:
+    """ACL-3655: ответ о паузе с оставшимися секундами; без известной паузы — None (сообщение прежнее)."""
+    err = result.get("error") if isinstance(result, dict) else None
+    if not isinstance(err, dict) or err.get("paused") is not True:
+        return None
+    seconds = err.get("retry_after_seconds")
+    if type(seconds) is not int or seconds < 1:
+        return None
+    unit = "second" if seconds == 1 else "seconds"
+    return _error("paused", f"JCloudFront search is paused. Try again in {seconds} {unit}.",
+                  retry_after_seconds=seconds)
+
+
 def classify_query(text: str) -> tuple[str, str]:
     """(kind, query): kind is url | path | name."""
     q = (text or "").strip()
@@ -447,6 +460,9 @@ def _group(raw: dict) -> dict:
 
 def _shape(data: dict, *, searched_as: str, page: int) -> dict:
     if not data.get("ok", True):
+        paused = _paused(data)
+        if paused:
+            return {**paused, "searched_as": searched_as}
         err = data.get("error") if isinstance(data.get("error"), dict) else {}
         code = str(err.get("code") or "failed")
         known = code if code in _MESSAGES else "failed"
@@ -481,7 +497,7 @@ def find_stocks(query: str) -> dict:
     except Exception as exc:  # noqa: BLE001
         return _error(_classify_exception(exc))
     if data.get('ok') is False:
-        return _error('failed')
+        return _paused(data) or _error('failed')
     stocks = [{"id": s.get("id"), "name": s.get("name")} for s in (data.get("stocks") or [])
               if isinstance(s, dict) and s.get("id")]
     return {"ok": True, "stocks": stocks[:10], "matches": data.get("matches", len(stocks))}

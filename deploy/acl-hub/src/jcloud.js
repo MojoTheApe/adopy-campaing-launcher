@@ -27,7 +27,7 @@ const pick = (obj, keys) => Object.fromEntries(keys.filter(k =>
 
 function project(data, tool) {
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("bad data");
-  if (data.ok === false) return { ok: false, error: pick(data.error, ["code", "retry_after_seconds"]) };
+  if (data.ok === false) return { ok: false, error: pick(data.error, ["code", "retry_after_seconds", "paused"]) };
   if (tool === "find_stocks") return { ok: true, ...pick(data, ["matches"]),
     stocks: data.stocks.slice(0, 10).map(s => pick(s, ["id", "name"])) };
   const out = pick(data, ["state", "stage", "retry_after_seconds", "page", "total", "matching_landings",
