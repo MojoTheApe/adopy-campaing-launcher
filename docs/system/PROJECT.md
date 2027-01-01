@@ -722,21 +722,51 @@ Desktop keeps its existing connection panel.
 
 ### Home: Company traffic
 
-The List view groups the campaigns of each country by account, one group per
-account and buyer: own accounts first, then by spend. An account row shows its
-buyer, spend, FTDs, CPL, CPA and how many campaigns to raise and to stop.
-Accounts start closed. Choosing Raise, Stop or Check shows only the
-matching accounts, opened; choosing it again shows all campaigns. A country shows 25 accounts and an account 25
-campaigns before "Show N more"; totals count everything. The browser builds the
-groups from the rows it already has. A long table shows its first screen at once
-and builds the rest in idle portions right after, or at once before printing.
-Under a chosen result an account can be closed and opened again; choosing a
-result opens them all, and what was opened under All campaigns is kept.
+The List view shows the accounts of the selected buyers under their countries,
+one line per account and buyer: own accounts first, then the others, each part by
+spend, accounts without spend last, then by name. Own accounts and their states
+come from the account map of the page (the JSON island `#ct-own-accounts`, also
+in every `/account-map` fragment, so a redraw of the map updates the feed);
+their traffic is matched as My campaigns matches it. Own traffic of an account
+the map does not have is listed too. Other buyers' accounts without spend come
+from `accounts_without_spend`. When one of the two could not be loaded, a line
+says so.
+
+"Me" is the signed-in person only. On Web the island leaves out the accounts of
+others that a lead or an admin has on the map; on Desktop, with another Workspace
+buyer chosen, it has the person's own accounts, not the chosen buyer's. Traffic
+whose name fits several own accounts of one number is one more line "could be …
+or …" and is not counted as an account.
+
+An account line shows the buyer, the state and the numbers. The state of an own
+account is Dead, Issue or New as the map says; an active one is Active with spend
+in the period and No spend without; Unknown stays Unknown. Another buyer's
+account is Active or No spend (Unknown while statistics are not loaded). A state
+is one per account, whatever countries it stands in. A country line has one dot
+per own account, "N my / M" (M: the accounts listed there), its sums and its
+raise, stop and check counts. My accounts (All, Active, Issue, Dead, No spend;
+New and Unknown when there are any) shows only those own accounts, countries
+opened. It and an advice button clear each other. Market, team, buyer filters and
+buyer cards apply to every account.
+
+The Compact view has one line per country and a chip per account; a chip opens
+the List at that account. Totals are the last line of the List and add up what is
+shown.
+
+Accounts start closed. Choosing Raise, Stop or Check shows only the matching
+accounts, opened; choosing it again shows all campaigns. A country shows 25
+accounts and an account 25 campaigns before "Show N more"; totals count
+everything. The browser builds the groups from the data it already has. A long
+table shows its first screen at once and builds the rest in idle portions right
+after, or at once before printing. Under a chosen result an account can be closed
+and opened again; choosing a result opens them all, and what was opened under All
+campaigns is kept.
 A campaign has one of three marks or none. Raise: CPA at or below the goal and
 at least 3 FTDs. Stop: no FTDs, or CPA more than 30% above the goal. Both need
 spend of at least two goals. Check: neither of them, and CPL above the
 country's `max_cpl` in `config/benchmarks.json`, with or without a CPA goal;
-the card says why. No mark without an ad set match, in another currency than
+the card says why, and in the List a press on "Check CPL" shows the same
+sentence under it. No mark without an ad set match, in another currency than
 USD, or for a campaign the saved list shows as stopped.
 Ticking the only team in Teams filters to its buyers; ticking all of several
 teams means no team filter.
