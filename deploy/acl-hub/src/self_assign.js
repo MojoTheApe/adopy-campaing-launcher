@@ -7,7 +7,7 @@ import { json } from "./respond.js";
 import { userFromRequest, validRows } from "./users.js";
 import { logRemove, logSelfAdd } from "./assignment_log.js";
 import { bindingKeys, linked, sameAccount } from "./operational_scope.js";
-import { assignmentNameKey, selfAddFree } from "./account_names.js";
+import { KLD_MARK_OF_ASSIGNED, assignmentNameKey, kldAliasGroups, selfAddFree } from "./account_names.js";
 
 export const SELF_ADD_MAX_ROWS = 500;
 
@@ -111,12 +111,15 @@ const verdict = (name, holder) => (holder.mine ? { account_name: name, status: "
   : { account_name: name, status: "taken", by_name: holder.other_name });
 
 // ACL-3601: an account the person adds is in use; an old "hidden" mark of it must not remove it later.
+// A KLD account has two spellings (ACL-3328): the marks under both are cleared, whichever one was sent.
 function voidMarks(env, email, rows) {
+  const names = rows.map((r) => r.account_name);
   return env.DB.prepare(
     "UPDATE user_hidden SET hidden = 0, updated_at = ? WHERE user_email = ? AND hidden = 1 "
-    + "AND account_name IN (SELECT value FROM json_each(?)) AND account_name IN "
-    + "(SELECT account_name FROM account_assignments WHERE user_email = ? AND removed_at IS NULL)")
-    .bind(new Date().toISOString(), email, JSON.stringify(rows.map((r) => r.account_name)), email);
+    + "AND ((account_name IN (SELECT value FROM json_each(?)) AND account_name IN "
+    + "(SELECT account_name FROM account_assignments WHERE user_email = ? AND removed_at IS NULL)) "
+    + "OR " + KLD_MARK_OF_ASSIGNED + ")")
+    .bind(new Date().toISOString(), email, JSON.stringify(names), email, JSON.stringify(kldAliasGroups(names)), email);
 }
 
 export async function handleSelfAdd(request, env) {
