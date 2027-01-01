@@ -62,16 +62,59 @@ def _unclear(names, label: str) -> bool:
     return not _same(names, label) and sum(ua._name_key(n) == ua._name_key(label) for n in names) > 1
 
 
+def _folded(name) -> str:
+    return str(name or "").strip().casefold()
+
+
+def _mine(label, chosen, others) -> bool:
+    """ACL-3714: data saved under `label` belongs to the accounts `chosen` and not to `others`. The exact name decides
+    first; a name differing in spaces only when exactly one chosen account and no other account has it."""
+    folded = _folded(label)
+    if folded in {_folded(n) for n in chosen}:
+        return True
+    if folded in {_folded(n) for n in others}:
+        return False
+    key = ua._name_key(label)
+    return (len({_folded(n) for n in chosen if ua._name_key(n) == key}) == 1
+            and not any(ua._name_key(n) == key for n in others))
+
+
+def _owned(rows: list[str], names: list[str], foreign=()) -> dict:
+    """ACL-3714: {row name: the account of `names` it is}. Exact names first, over all rows; then a single row and a
+    single account differing in spaces (or equal by an explicit rule), never a row named exactly as somebody else's."""
+    by = {_folded(n): n for n in names}
+    out = {r: by[_folded(r)] for r in rows if _folded(r) in by}
+    exact = {_folded(r) for r in out}
+    others = {_folded(n) for n in foreign} - set(by)
+    for name in by.values():
+        if _folded(name) in exact:
+            continue
+        key = ua._name_key(name)
+        near = {_folded(r): r for r in rows if ua._name_key(r) == key}
+        if near:
+            if len(near) != 1 or sum(ua._name_key(n) == key for n in by.values()) != 1:
+                continue
+            found = next(iter(near.values()))
+        else:
+            found = ua.hub_name(rows, name)          # another name of the same account, by an explicit rule
+        if found and found not in out and _folded(found) not in others:
+            out.update({r: name for r in rows if _folded(r) == _folded(found)})
+    return out
+
+
+def _unsure(rows: list[str], names: list[str], owned: dict, foreign=()) -> list[str]:
+    """Rows that may be one of the person's accounts, but not for sure: nothing is taken or removed for them."""
+    found = {_folded(n) for n in owned.values()}
+    keys = {ua._name_key(n) for n in names if _folded(n) not in found}
+    others = {_folded(n) for n in foreign}
+    return [r for r in rows if r not in owned and ua._name_key(r) in keys and _folded(r) not in others]
+
+
 def _links_of(links: list[dict], rows: list[str], names) -> list[dict]:
     """The countries of the accounts `names`, beside the other rows `rows` of the same map."""
-    wanted = {str(n).strip().casefold() for n in names}
-    rows = list(dict.fromkeys([*rows, *names]))
-    others = {n.strip().casefold() for n in rows} - wanted
-    pool = {x["account_name"] for x in links if x["account_name"].strip().casefold() not in others}
-    own = set()
-    for name in names:
-        own |= {n for n in _same(pool, name) if any(r.strip().casefold() in wanted for r in _same(rows, n))}
-    return [x for x in links if x["account_name"] in own]
+    wanted = {_folded(n) for n in names}
+    others = [n for n in rows if _folded(n) not in wanted]
+    return [x for x in links if _mine(x["account_name"], names, others)]
 
 
 def _similar_notes(names) -> list[dict]:
@@ -116,10 +159,11 @@ def leave_signed_out(email: str, hub: "dict | None") -> set[str]:
 
     if saved := [r for r in rows if r["account_name"] in new_rows] + only_queued:
         set_aside([{"person": "", "reason": "signed_out", "row": r, "links": places(r)} for r in saved])
-    told = [n for n in dict.fromkeys(new + also) if not ua.hub_name(mine, n) and hidden_accounts._key(n) not in hidden]
+    owned = _owned(list(dict.fromkeys(present + new + also)), mine, _listed_here())
+    told = [n for n in dict.fromkeys(new + also) if n not in owned and hidden_accounts._key(n) not in hidden]
     own_folder = not signed_in.tag()
     if own_folder:
-        unclear += _drop([r for r in rows if not ua.hub_name(mine, r["account_name"])], links)
+        unclear += _drop([r for r in rows if r["account_name"] not in owned], links)
     ua.add_notes(email, [{"account_name": n, "reason": "signed_out"} for n in told] + _similar_notes(unclear))
     ua.settle_signed_out(gone=own_folder, me=me)
     return {ua._name_key(n) for n in told}
@@ -131,15 +175,16 @@ def _first(label: dict, me: str) -> bool:
 
 
 def _stored_signed_out() -> set[str]:
-    """Name keys of accounts added while nobody was signed in, now or before the update."""
+    """Names of accounts added while nobody was signed in, now or before the update."""
+    now = ua._rows_by_owner(ua._read_pending_file(), "by_email")
     before = ua._rows_by_owner(ua._load_json(_base() / signed_in.FOLDER / signed_in.BEFORE / ua._PENDING_FILE), "by_email")
-    return ua.added_signed_out()[1] | {ua._name_key(r["account_name"]) for r in before.get(ua.UNSIGNED, [])}
+    return {r["account_name"] for r in now.get(ua.UNSIGNED, []) + now.get(ua._TOLD, []) + before.get(ua.UNSIGNED, [])}
 
 
 def _listed_here() -> set[str]:
-    """Name keys of the accounts the Hub gave to anybody who has been signed in on this computer."""
+    """Names of the accounts the Hub gave to anybody who has been signed in on this computer."""
     base = _base()
-    return {ua._name_key(n) for path in [base / ua._STATE_FILE, *(base / signed_in.FOLDER).glob(f"*/{ua._STATE_FILE}")]
+    return {n for path in [base / ua._STATE_FILE, *(base / signed_in.FOLDER).glob(f"*/{ua._STATE_FILE}")]
             for n in ua._load_json(path).get("names") or [] if isinstance(n, str)}
 
 
@@ -180,18 +225,32 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
         listed = [a for a in data["accounts"] if isinstance(a, dict) and str(a.get("account_name") or "").strip()]
         active = [str(a["account_name"]) for a in listed if not a.get("removed_at")]
         gone = [str(a["account_name"]) for a in listed if a.get("removed_at")]
+        # ACL-3714: whose row it is, decided once for the whole run.
+        names, foreign = [r["account_name"] for r in rows], _listed_here()
+        owned = _owned(names, active + gone, foreign)
+        unsure = _unsure(names, active + gone, owned, foreign)
+        listed_now = set(active)
         # ACL-3601: an account an older version marked as hidden here and nobody has is removed, not offered. Its
         # row is kept with the accounts that were not moved.
         marked = [r for r in rows if hidden_accounts._key(r["account_name"]) in hidden
-                  and not ua.hub_name(active, r["account_name"])]
+                  and owned.get(r["account_name"]) not in listed_now and r["account_name"] not in unsure]
         offer = [r for r in rows if hidden_accounts._key(r["account_name"]) not in hidden
-                 and not ua.hub_name(active, r["account_name"]) and not ua.hub_name(gone, r["account_name"])]
+                 and r["account_name"] not in owned and r["account_name"] not in unsure]
+        # A second row spelled like an account the person already has: the Hub reads both names as one (`_add_row`
+        # joins the spaces), so it cannot be claimed. It is not theirs: kept aside as not moved, and named.
+        spelled_mine = {ua._name_key(n): n for n in owned.values()}
+        alike = [r for r in offer if ua._name_key(r["account_name"]) in spelled_mine]
+        offer = [r for r in offer if r not in alike]
         # An account another person of this computer added and the Hub does not have yet is theirs.
-        theirs, nobodys = ua.waiting_for_others(email), set() if _first(label, me) else _stored_signed_out()
-        waiting = {ua._name_key(r["account_name"]) for r in ua.load_pending(email)}
+        def queued(found) -> set:
+            return set(_owned(names, list(found)))
+
+        theirs = queued(ua.waiting_for_others(email))
+        nobodys = set() if _first(label, me) else queued(_stored_signed_out())
+        waiting = queued(r["account_name"] for r in ua.load_pending(email))
         kept, free, claim = [], [], []
         for r in offer:
-            name = ua._name_key(r["account_name"])
+            name = r["account_name"]
             if name in theirs:
                 kept.append((r, WAITING))
             elif name in waiting:                # this person added it: the queue sends it
@@ -200,6 +259,13 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
                 claim.append(r)
             else:
                 free.append(r)
+        # Two rows nobody has that differ in spaces only: the Hub would take one of them. Neither is claimed.
+        spelled: dict = {}
+        for r in claim:
+            spelled.setdefault(ua._name_key(r["account_name"]), set()).add(_folded(r["account_name"]))
+        twins = [r["account_name"] for r in claim if len(spelled[ua._name_key(r["account_name"])]) > 1]
+        unsure += twins
+        claim = [r for r in claim if r["account_name"] not in twins]
         added, later, taken, refused = _offer(http, list({
             ua._name_key(r["account_name"]): r for r in reversed(claim)}.values())[::-1])
         if added is None:
@@ -207,11 +273,11 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
         if own_folder or claims:
             taken += kept
         if own_folder:
-            unclear = _leave_out(me, taken + [(r, "") for r in free + marked])
+            unclear = _leave_out(me, taken + [(r, "") for r in free + marked + alike])
         else:
-            others = _listed_here()              # known to be somebody's: nothing to choose
-            free = [r for r in free if ua._name_key(r["account_name"]) not in others]
-            mine = [r for r in rows if ua.hub_name(active, r["account_name"])] + added + later + [
+            others = {_folded(n) for n in foreign}           # known to be somebody's: nothing to choose
+            free = [r for r in free if _folded(r["account_name"]) not in others]
+            mine = [r for r in rows if owned.get(r["account_name"]) in listed_now] + added + later + [
                 r for r, _why in refused]
             unclear = _copy_here(columns, mine, removed)
         if not user_settings.has_snapshot(email):            # otherwise the settings sync knows what is newer
@@ -224,13 +290,15 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
         ua.add_notes(email, [{"account_name": r["account_name"], "reason": "claimed"} for r in added]
                      + [{"account_name": r["account_name"], "by_name": who, "reason": "not_moved"}
                              for r, who in taken]
+                     + [{"account_name": r["account_name"], "reason": "not_moved",
+                         "like": spelled_mine[ua._name_key(r["account_name"])]} for r in alike]
                      + [{"account_name": r["account_name"], "reason": "unlisted"} for r in free
                         if ua._name_key(r["account_name"]) not in told]
                      + [{"account_name": r["account_name"], "reason": "refused", "error": why} for r, why in refused]
-                     + _similar_notes(unclear))
-        if own_folder and (taken or free):
+                     + _similar_notes(unsure + unclear))
+        if own_folder and (taken or free or alike):
             log.warning("One-time account change: %s account(s) are not in this person's list in the Hub and were not "
-                        "moved; see %s.", len(taken) + len(free), LEFT_FILE)
+                        "moved; see %s.", len(taken) + len(free) + len(alike), LEFT_FILE)
         done = True
     if _first(label, me):
         ua.settle_signed_out(gone=True)          # they went with the other accounts
@@ -342,6 +410,13 @@ def _bring(columns: list[str], kept: list[dict], removed: "list[tuple[str, str, 
     return unclear
 
 
+def _offered_rows(offered: list[str]) -> list[str]:
+    """All names an offered account can be confused with: the rows of the source map and the offered names."""
+    with signed_in.before_update():
+        _path, _columns, rows = _read_map()
+    return list(dict.fromkeys([*(r["account_name"] for r in rows), *offered]))
+
+
 def complete_offered(http: ua.Http, key: str, accounts: list) -> bool:
     """The Hub gives the person an account they were only told about: it gets what the computer kept.
     False: the Hub did not say which countries were removed, and it has to be done again."""
@@ -350,7 +425,8 @@ def complete_offered(http: ua.Http, key: str, accounts: list) -> bool:
     email = ua._email_of(key)
     waiting = ua.offered(email)
     active = [str(a.get("account_name") or "") for a in accounts if isinstance(a, dict) and not a.get("removed_at")]
-    if mine := [n for n in waiting if ua.hub_name(active, n)]:
+    owned = _owned(_offered_rows(waiting), active, _listed_here())
+    if mine := [n for n in waiting if n in owned]:
         removed = user_settings.removed_links(http, key)
         if removed is None:
             return False
@@ -386,12 +462,14 @@ def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
             return {"status": "offline"}
         active = [str(a.get("account_name") or "") for a in data["accounts"]
                   if isinstance(a, dict) and not a.get("removed_at")]
-        others = ua.waiting_for_others(email)
+        source = _offered_rows(listed)
+        others = set(_owned(source, list(ua.waiting_for_others(email))))
+        owned = _owned(source, active, _listed_here())
         columns, kept = _kept(listed)
         rows = {ua._name_key(n): k["row"] for n, k in zip(listed, kept)}
-        taken = [(rows[ua._name_key(n)], WAITING) for n in listed if ua._name_key(n) in others]
-        have = [n for n in listed if ua._name_key(n) not in others and ua.hub_name(active, n)]
-        skip = {ua._name_key(n) for n in have} | others
+        taken = [(rows[ua._name_key(n)], WAITING) for n in listed if n in others]
+        have = [n for n in listed if n not in others and n in owned]
+        skip = {ua._name_key(n) for n in [*have, *(n for n in listed if n in others)]}
         added, later, gone, refused = _offer(http, [r for name, r in rows.items() if name not in skip])
         if added is None or later and not added and not have:
             return {"status": "offline"}
@@ -516,11 +594,15 @@ def _copy_here(columns: list[str], rows: list[dict], removed: "list[tuple[str, s
 
     unclear = _write_rows(columns, rows)
     rows = [r for r in rows if r["account_name"] not in unclear]
-    names = {ua._name_key(r["account_name"]) for r in rows}
+    chosen = [r["account_name"] for r in rows]
+    own = {_folded(n) for n in chosen}
     with signed_in.before_update():
         _path, _columns, source = _read_map()
-        links = _links_of(account_links.load(), [r["account_name"] for r in source],
-                          [r["account_name"] for r in rows])
+        others = [n for n in [*(r["account_name"] for r in source), *_listed_here()] if _folded(n) not in own]
+        links = _links_of(account_links.load(), others, chosen)
+
+    def mine(label) -> bool:
+        return _mine(label, chosen, others)
     for x in _still(links, removed):
         account_links.link(x["account_name"], x["kind"], x["value"], buyer="")
     here, base = Path(person_dir()), _base() / signed_in.FOLDER / signed_in.BEFORE
@@ -540,27 +622,27 @@ def _copy_here(columns: list[str], rows: list[dict], removed: "list[tuple[str, s
         now = ((ua._load_json(here / file.name).get("docs") or {}).get("keep") or {}).get("data") or {}
         removed = now.get("removed") or {}
         forms = {k: v for k, v in (data.get("forms") or {}).items()
-                 if ua._name_key(k.rpartition("|")[2]) in names and k not in removed}
+                 if mine(k.rpartition("|")[2]) and k not in removed}
         put(file.name, {"docs": {"keep": {**keep, "data": {**{k: v for k, v in data.items() if k != "lifecycle"},
                                                            "forms": forms, "removed": {}}}}} if forms else {}, 5)
     for file in base.glob("builder_lifecycle*.json"):
         saved = ua._load_json(file)
         entries = {k: v for k, v in (saved.get("entries") or {}).items()
-                   if ua._name_key(k.rpartition("#")[0].rpartition("|")[2]) in names}
+                   if mine(k.rpartition("#")[0].rpartition("|")[2])}
         put(file.name, {**saved, "entries": entries} if entries else {}, 2)
     for name in ("account_landings.json", "account_domains.json"):
-        put(name, {k: v for k, v in ua._load_json(base / name).items() if ua._name_key(k) in names})
+        put(name, {k: v for k, v in ua._load_json(base / name).items() if mine(k)})
     notes = ua._load_json(base / "account_notes.json").get("notes")
-    notes = {k: v for k, v in notes.items() if ua._name_key(k) in names} if isinstance(notes, dict) else {}
+    notes = {k: v for k, v in notes.items() if mine(k)} if isinstance(notes, dict) else {}
     put("account_notes.json", {"notes": notes, "countries": {}} if notes else {}, 2)
-    chosen = base / "selected_cm.txt"
-    if chosen.is_file() and not (here / chosen.name).exists():
-        _atomic_write(here / chosen.name, chosen.read_bytes())
-    _copy_work(base, here, names, put)
+    cm = base / "selected_cm.txt"
+    if cm.is_file() and not (here / cm.name).exists():
+        _atomic_write(here / cm.name, cm.read_bytes())
+    _copy_work(base, here, chosen, others, put)
     return unclear
 
 
-def _copy_work(base: Path, here: Path, names: set, put) -> None:
+def _copy_work(base: Path, here: Path, chosen: list, others: list, put) -> None:
     """Results and settings of the person's work: by account, and goals and rules by the "Logged as" name they used."""
     from config import paths
     from config.paths import _atomic_write
@@ -574,30 +656,37 @@ def _copy_work(base: Path, here: Path, names: set, put) -> None:
         except (OSError, ValueError):
             return []
 
+    def mine(label) -> bool:
+        return _mine(label, chosen, others)
+
     def label(line: str) -> str:
         try:
-            return ua._name_key(json.loads(line).get("account_label"))
+            return json.loads(line).get("account_label") or ""
         except (ValueError, AttributeError):
             return ""
 
     statuses = Path(paths.get_draft_status_path()).name
-    put(statuses, {k: v for k, v in ua._load_json(base / statuses).items() if ua._name_key(k) in names})
+    put(statuses, {k: v for k, v in ua._load_json(base / statuses).items() if mine(k)})
     history = Path(paths.get_publish_history_path()).name
-    mine = [x for x in lines(base / history) if label(x) in names]
+    added = [x for x in lines(base / history) if mine(label(x))]
     now = lines(here / history)
-    if mine := [x for x in mine if x not in now]:
-        _atomic_write(here / history, ("\n".join(mine + now) + "\n").encode("utf-8"))
-    keys = {limited_qa.history_account_key(n) for n in names} - {""}
+    if added := [x for x in added if x not in now]:
+        _atomic_write(here / history, ("\n".join(added + now) + "\n").encode("utf-8"))
+    keys = ({limited_qa.history_account_key(n) for n in chosen}
+            - {limited_qa.history_account_key(n) for n in others} - {""})
     old = ua._load_json(base / limited_qa._HISTORY_NAME)
     asked = [r for r in old.get("requests") or [] if isinstance(r, dict)
-             and limited_qa.history_account_key(r.get("facebook_account")) in keys]
+             and (mine(r.get("facebook_account"))
+                  or limited_qa.history_account_key(r.get("facebook_account")) in keys)]
     put(limited_qa._HISTORY_NAME, {**old, "requests": asked} if asked else {}, 2)
     hidden = Path(paths.get_builder_hidden_path()).name
     old = ua._load_json(base / hidden)
     buyers = old.get("buyers") if isinstance(old.get("buyers"), dict) else {}
-    accounts = {builder_hidden._account_key(n) for n in names}
+    accounts = ({builder_hidden._account_key(n) for n in chosen}
+                - {builder_hidden._account_key(n) for n in others})
     buyers = {b: kept for b, items in buyers.items() if isinstance(items, dict)
-              and (kept := {k: v for k, v in items.items() if k.rpartition("|")[2] in accounts})}
+              and (kept := {k: v for k, v in items.items()
+                            if k.rpartition("|")[2] in accounts or mine(k.rpartition("|")[2])})}
     put(hidden, {**old, "buyers": buyers} if buyers else {}, 3)
     who = get_selected_cm().strip()
     own = ua._load_json(base / "goals.json").get(who) if who else None

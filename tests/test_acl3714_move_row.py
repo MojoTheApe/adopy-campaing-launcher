@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import csv
 import json
+from pathlib import Path
 
 import pytest
 
 from config import paths, signed_in
+from src.web import builder_drafts
 from src.web import account_links, account_move
 from src.web import user_accounts as ua
 from tests.profile_lease_fakes import fake_profile
+from tests.test_acl3603_accounts_follow_the_person import (  # noqa: F401 - the Hub double and the computers
+    A, B, computer, hub, older_computer, shown, sign_in)
 
 EMAIL = "first@example.test"
 COLUMNS = ["account_name", "ad_account_id", "profile_id", "proxy_host"]
@@ -144,3 +148,105 @@ def test_signed_out_accounts_beside_similar_rows_are_said_and_not_removed(monkey
     with signed_in.settings_folder():
         assert list(rows()) == [OTHER, THIRD]
     assert {"account_name": OWN, "reason": "similar_names"} in notes
+
+
+# -- the whole move with two people -----------------------------------------------
+
+MINE_A, MINE_B = OWN, OTHER
+TWO = [{"account_name": MINE_A, "profile_id": P1, "proxy_host": "a.example"},
+       {"account_name": MINE_B, "profile_id": P2, "proxy_host": "b.example"}]
+
+
+def work_of_both(where):
+    """Drafts, notes and landing links of both accounts, as the older version kept them."""
+    forms = {f"pe|{n}": {"saved": 1} for n in (MINE_A, MINE_B)}
+    (where / builder_drafts.path().name).write_text(json.dumps(
+        {"docs": {"keep": {"saved_at": 1, "data": {"v": 4, "forms": forms}}}}), "utf-8")
+    (where / "account_landings.json").write_text(json.dumps({n: [f"{n}-landing"] for n in (MINE_A, MINE_B)}), "utf-8")
+    (where / "account_notes.json").write_text(json.dumps({"notes": {n: f"{n}-note" for n in (MINE_A, MINE_B)}}), "utf-8")
+
+
+def seen(name, moved):
+    """What the signed-in person got: rows, countries, drafts, landing links and notes. `moved` - what the computer
+    kept was moved to them (the one-time change is for the people who worked on it), not only read from the Hub."""
+    got = shown()
+    assert list(got) == [name]
+    assert got[name]["profile_id"] == (P1 if name == MINE_A else P2)
+    assert got[name].get("proxy_host", "") in ("", "a.example" if name == MINE_A else "b.example")
+    assert countries() in ([[(name, "Peru" if name == MINE_A else "Chile")]] if moved else [[]])
+    if signed_in.label(paths.get_local_config_dir())["person"] == signed_in.person_id(ua._email_of(ua.load_key())):
+        return                                               # their own folder keeps its files as they were
+    here = Path(paths.person_dir())
+
+    def kept(file, field=None) -> list:
+        data = json.loads((here / file).read_text("utf-8")) if (here / file).is_file() else {}
+        return list(data.get(field, {}) if field else data)
+
+    own = [name] if moved else []
+    assert list(((builder_drafts.load().get("keep") or {}).get("data") or {}).get("forms") or {}) == [
+        f"pe|{n}" for n in own]
+    assert kept("account_landings.json") == own and kept("account_notes.json", "notes") == own
+
+
+@pytest.mark.parametrize("order", [(A, B), (B, A)])
+def test_two_people_get_only_their_own_accounts_in_both_orders(hub, computer, order):
+    where = computer()
+    older_computer(where, synced_by=A, key_of=order[0], rows=TWO, links=((MINE_A, "Peru"), (MINE_B, "Chile")))
+    work_of_both(where)
+    hub.give(A, MINE_A, profile_id=P1)
+    hub.give(B, MINE_B, profile_id=P2)
+    expect = {A: MINE_A, B: MINE_B}
+
+    ua.sync()
+    seen(expect[order[0]], moved=True)
+    # The person who was signed in at the update got the change; the owner of the folder always has it.
+    for email in (order[1], order[0], order[1]):             # the second person, and both once more
+        sign_in(email)
+        seen(expect[email], moved=email == A or email == order[0])
+    assert hub.names(A) == [MINE_A] and hub.names(B) == [MINE_B]
+    assert hub.rows[A][MINE_A]["profile_id"] == P1 and hub.rows[B][MINE_B]["profile_id"] == P2
+
+
+def test_the_other_account_in_the_own_folder_is_left_out_and_named(hub, computer):
+    where = computer()
+    older_computer(where, synced_by=A, key_of=A, rows=TWO)
+    hub.give(A, MINE_A, profile_id=P1)
+    hub.give(B, MINE_B, profile_id=P2)
+
+    ua.sync()
+
+    assert list(shown()) == [MINE_A]
+    assert [(n["account_name"], n["reason"], n["like"]) for n in ua.take_attention(A)] == [
+        (MINE_B, "not_moved", MINE_A)]
+    saved = json.loads((where / account_move.LEFT_FILE).read_text("utf-8"))["entries"]
+    assert [(e["row"]["account_name"], e["row"]["proxy_host"]) for e in saved] == [(MINE_B, "b.example")]
+
+
+def test_two_unassigned_rows_are_not_claimed_and_are_named(hub, computer):
+    where = computer()
+    older_computer(where, synced_by=A, key_of=A, rows=[{"account_name": OTHER}, {"account_name": THIRD}])
+
+    ua.sync()
+    ua.sync()
+
+    assert list(shown()) == [OTHER, THIRD] and hub.names(A) == []
+    assert [(n["account_name"], n["reason"]) for n in ua.take_attention(A)] == [
+        (OTHER, "similar_names"), (THIRD, "similar_names")]
+
+
+def test_an_unclear_account_is_neither_given_nor_removed_and_is_named(hub, computer):
+    where = computer()
+    older_computer(where, synced_by=A, key_of=B, rows=[{"account_name": OTHER}, {"account_name": THIRD}])
+    hub.give(B, OWN)
+
+    ua.sync()
+
+    assert hub.names(B) == [OWN] and OTHER not in shown() and THIRD not in shown()
+    assert {(OTHER, "similar_names"), (THIRD, "similar_names")} <= {
+        (n["account_name"], n["reason"]) for n in ua.take_attention(B)}
+    assert list(rows_before(where)) == [OTHER, THIRD]
+
+
+def rows_before(where):
+    with open(where / "ad_account_map.csv", encoding="utf-8-sig", newline="") as f:
+        return {r["account_name"]: r for r in csv.DictReader(f)}
