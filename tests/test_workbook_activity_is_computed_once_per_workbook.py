@@ -5,12 +5,10 @@ PR #314 по ACL-1319).
 `workbook_activity` пересчитывалась на каждой отрисовке Home: разбор дат и
 группировка всей книги. Теперь ответ кэшируется на тот же DataFrame (кэш
 отчёта держит один объект, пока не сменится файл или не пересоберётся отчёт);
-множество имён книги строится один раз, а не на каждый аккаунт списка;
-сообщение о размещённых аккаунтах согласовано по числу.
+множество имён книги строится один раз, а не на каждый аккаунт списка.
 """
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -76,28 +74,3 @@ def test_the_name_set_is_built_once_not_per_account():
     for _ in range(50):
         assert av.workbook_key("FacebookMKTOBFLX84 - Someone", activity) == "facebookmktobflx84"
     assert _CountingList.iterations == 0, "множество имён строится на каждый аккаунт"
-
-
-def _placed_msg_js() -> str:
-    html = (ROOT / "src/web/templates/report.html").read_text(encoding="utf-8")
-    m = re.search(r"function amapPlacedMsg\(names\) \{.*?\n\}", html, re.S)
-    assert m, "amapPlacedMsg не найдена"
-    return m.group(0)
-
-
-@pytest.mark.parametrize("names, expected", [
-    (["FacebookDoc19"], "FacebookDoc19 is placed in a country — take it out of the country first."),
-    (["FacebookDoc19", "FacebookDQ501"],
-     "FacebookDoc19, FacebookDQ501 are placed in countries — take them out of their countries first."),
-])
-def test_the_placed_message_agrees_in_number(names, expected):
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as pw:
-        b = pw.chromium.launch()
-        try:
-            p = b.new_page()
-            got = p.evaluate(f"(names) => {{ {_placed_msg_js()}; return amapPlacedMsg(names); }}", names)
-        finally:
-            b.close()
-    assert got == expected

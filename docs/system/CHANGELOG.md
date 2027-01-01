@@ -1,5 +1,173 @@
 # System history
 
+## ACL-3652 — Home: Duplicate says when the campaign history is incomplete — 2026-12-31
+
+The Hub can give only a part of the campaign history of a country. Duplicate then said that only statistics are known,
+as if nothing had been saved. Now the panel and the tabs of an account use one reading of the history, and when the
+campaign is not in the loaded part both say that the history is incomplete. In a history that was not loaded completely
+a campaign counts as found only by its campaign id: a name alone can belong to another campaign, so nothing is copied then.
+An own campaign that is in the saved list is asked for by its id, so an incomplete history does not matter for it.
+"Try again" asks the Hub at once.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2652).
+
+## ACL-3632 — Home: Duplicate panel for any campaign — 2026-12-30
+
+Duplicate on Home opens a panel on the right instead of a small window. It says what is copied (ad sets, ads, audience,
+budget, texts) and, apart from it, what is left to fill in; for an unknown campaign it says what is not known. Own
+accounts are ticked there, this country first; Issue and Dead ones cannot be ticked. One Builder card opens per
+campaign and account. Nothing is published.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2632).
+
+## ACL-3631 — Home: manage an own account inside Company traffic — 2026-12-30
+
+An opened own account that is on the map has an on/off switch and a checkbox on campaigns, ad sets and ads, a budget
+button under the amount, and Raise budget and Stop on a row. Stop names what it stops: a campaign with one ad set is
+stopped by its ad set. Ticked rows can be turned on or off, raised by a percent, given a bid (ad sets) or duplicated.
+"Rules and history" opens the campaign table of the account map (rules, bulk edit, sorting by rejected ads) and the
+history of commands. Every change is the existing campaign command with its preview and confirmation. Bulk edit of
+that table no longer says that the command helper did not load.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2631).
+
+## ACL-3195 — Builder: read errors, warnings and late answers — 2026-12-30
+
+The Builder's per-country list that cannot be read is no longer replaced by an empty one: the save fails with a
+message and the file stays. A link that could not bring the account back into the Builder now says so. A removal or
+its Undo answered after the 15 s limit is not called a failure: the screen follows the answer when it arrives, and
+Undo still wins. An account that starts building while its removal is still pending stays in the country.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2195).
+
+## ACL-3582 — Joining map rows keeps each buyer's account — 2026-12-29
+
+An untagged map row belongs to the default buyer. Two rows of one account are no
+longer joined when that would give it another buyer (one row tagged, one not): both
+stay, as rows with two different tags already did. Rows of one buyer join as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2582).
+
+## ACL-3664 — Two tests that failed by chance in CI — 2027-01-01
+
+Test-only changes. The network-failure sweep test waited on the queue view before the page
+had it; it now waits for the view itself. The test stand for two live commands counted only
+open windows as used memory and ran without the queue's warm-up reserve, so two reads could
+be admitted into the same free memory; it now runs with the product's warm-up reserve.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2664).
+
+## ACL-3630 — Home: own account actions and list tools in Company traffic — 2026-12-30
+
+In the List of Company traffic the person's own accounts now have a note, Open (a green dot when the profile is open)
+and three icons: Open on my laptop (Web), Remove from the country and Remove from ACM. Search, Add account and Add
+country stand above the list next to Expand all and Collapse all, and a country row has a menu with Open profiles for
+today, Close profiles, Manage and Remove country. Every action is the same operation as in My campaigns, which stays.
+The words "could be … or …" of a line that fits several own accounts now wrap and show both names. Compact and Board
+are unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2630).
+
+## ACL-3629 — Home: open an account in place with Campaigns, Ad sets and Ads — 2026-12-30
+
+An account of Company traffic opens with three tabs and their counts: Campaigns, Ad sets and Ads, with the number
+columns of the feed. Only an account the person opens is read, from saved data; nothing goes to Meta and no profile
+is started. Loading, an error with Retry and an empty result are shown inside the account. Raise budget, Stop,
+Duplicate and "Check CPL" stand on the ad set, and on a campaign of one ad set. New "Expand all" and "Collapse all"
+above the list, and a chosen advice, show the campaign rows the page already has and read no account. An account
+with only late money can now be opened. A long tab grows by 100 rows a press. When the saved list of an account changes,
+opened tabs are read again. Board, Compact and My campaigns are unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2629).
+
+## ACL-3278 — The English-UI guard also reads static JavaScript — 2026-12-29
+
+The guard scanned only HTML templates, so a Russian string set from `src/web/static/*.js` passed CI. It now fails on
+any Cyrillic in those files outside comments. Current files pass.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2278).
+
+## ACL-3227 — Markdown that tests read no longer takes the docs-only CI path — 2026-12-29
+
+Six Markdown files are read by tests. A change to one of them now runs the test shards on the source PR and on a
+stage push; other Markdown keeps the fast path. A test fails when a test names a docs file that is not classified.
+An invalid changed changelog fragment also leaves the fast path, and a change to `docs/SETUP-NEW-PC.md` runs the
+installer checks.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2227).
+
+## ACL-3653 — A large campaign history is read in parts — 2026-12-31
+
+The Hub gives the campaign history of a country in one bounded answer, so for a large country the older campaigns were
+missing and their names were not shown on Home. `GET /v1/build-history` takes a `cursor` now and says with `next` where
+the following part begins; records that come in between do not change the parts of a reading that has begun. Home reads
+up to 10 parts for up to 20 seconds, and keeps at most about 32 MB of history in memory as JSON. When a part fails or the bound is reached, what was loaded is shown and `names` is
+`incomplete`; a failed part is asked again after 5 seconds. Without `cursor` the answer is the same as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2653).
+
+## ACL-3627 — Home: all accounts of the selected buyers in Company traffic — 2026-12-30
+
+Company traffic lists the accounts under each country, own accounts first, with their state, also those without
+spend. A country line has one dot per own account and "N my / M"; new My accounts buttons show own accounts by state;
+a new Compact view shows one chip per account and opens it in List. Totals moved to the end of the table. Own
+accounts and states come from the account map the page already builds; nothing new is asked of the Hub or Meta. My
+campaigns below is unchanged. In List "Check CPL" is now a button: a press shows the reason under it, so it can
+be read on a phone too. Traffic whose name fits two own accounts of one number is listed under its own name with
+the words "could be … or …" and is not counted as one more account. "Me" is only the signed-in person: a team member's
+account on the map of a lead, or another Workspace buyer on Desktop, does not become an own account.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2627).
+
+## ACL-3214 — An identical Stories / Reels copy publishes as one file — 2026-12-29
+
+A one-ad Website ad set with several texts is no longer refused when the Stories / Reels file has another path but
+the same bytes as the main file. It goes as one file carrying both placement labels, as the page already treats it.
+Files with different bytes and unreadable files behave as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2214).
+
+## ACL-3181 — The publish review says what changed and why a campaign is "copy N" — 2026-12-28
+
+The "Campaigns changed since this review" notice lists campaign, field, before and after. A "copy N" campaign
+names the campaign already on the account (created, status, whether it looks like an earlier ACL attempt), and
+the review states whether publishing now can create duplicates. Every changed field is listed (after six they fold).
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2181).
+
+## ACL-3135 — A Page restricted from advertising is named, not shown as a temporary block — 2026-12-28
+
+Meta's 368/1404155 is now a definite refusal of one Facebook Page: the stop names the Page and says to use
+another Page or appeal (https://fb.me/PageAdRestricted). It no longer pauses the account. "Automatic Facebook
+Page" skips that Page for the rest of the job and names both Pages. Instant Form campaigns keep their Page (the
+form belongs to it) and show the same stop if Meta refuses it.
+A profile Page refused at the Page check before creation is remembered the same way and gets the same stop.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2135).
+
+## ACL-3651 — A country removed from an account does not come back — 2026-12-31
+
+The company account list and the team list of the Hub showed the country of the assignment also after the buyer had
+removed it in ACM. Now it is left out for that buyer until the country is added again or the account is assigned again;
+"Mexico" and "MX" are one country. The assignment and the other buyers of the account do not change. The app now tells
+the Hub about a country it has just placed at once, so a removal right after the assignment reaches the Hub too.
+A second computer of the same person does not put the country back either.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2651).
+
+## ACL-3601 — Remove really removes; no hidden accounts — 2026-12-30
+
+An account is added or removed; there is no hidden state, counter or Hide/Unhide action. Remove on Accounts,
+Home and Available accounts takes the account out of every country and asset and removes the person's own
+assignment in the Hub (`POST /v1/my-accounts/remove`, soft, logged); while the Hub does not answer, the removal
+waits in a queue and the page says so. Removing accounts from a country in the Builder takes them out of that
+country on every computer. An account known only from the shared sheet or statistics is offered under Add.
+Old hidden marks change nothing by themselves; `scripts/acl_hidden_conversion.py` (dry run by default, saved copy,
+rollback) turns them into removals once, after the owner's approval. Order: Hub and migration 0023, conversion,
+site, app. [Task](https://github.com/maragents/adopy-campaing-launcher/issues/2601).
+
+The conversion keeps an account the person took into use again after the mark (assigned or added again, put into a
+country, or dates that cannot be compared), says why for each, and its rollback also restores the marks it cleared
+from kept accounts; adding through the new Hub voids an old mark. A removal needs a signed-in
+person. An account removed in an old Desktop version after the conversion comes back after the update and is removed
+again by the person.
+
+## ACL-3551 — A build refresh no longer runs before the page has loaded — 2026-12-29
+
+A build event that arrived while the page was still loading could call `cbFormKey` before it existed: a page error
+and one lost refresh of the build locks. The refresh is now kept and applied when the page is ready.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2551).
+
+## ACL-3255 — The builder rail shows the link state of each country — 2026-12-29
+
+An account with builder blocks in several countries showed one combined state in every country row. Each row now
+uses the tracking link of its own country, with the same wording and marks. One-country accounts look as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2255).
+
 ## ACL-3640 — Shared limits for the direct JCloudFront search — 2026-12-30
 
 All employees search through one JCloudFront service account, so its limits now apply to the whole

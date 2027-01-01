@@ -350,7 +350,7 @@ def test_row_buttons_act_on_the_campaign_of_their_row_inside_a_group(acting, but
     row.get_by_role("button", name=button).click()
     if button == "Duplicate":
         with page.expect_response(lambda r: "/api/company-traffic/duplicate" in r.url, timeout=5000):
-            page.locator("dialog[open] .dp-go").click()              # ACL-3632: the panel
+            page.locator("dialog[open] .dp-go").click()             # ACL-3632: the panel
     else:
         expect(page.locator("dialog[open]")).to_have_count(1)
     assert page.served.asked_for, page.errors

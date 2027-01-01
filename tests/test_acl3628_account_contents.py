@@ -135,7 +135,7 @@ def test_without_a_saved_list_everything_own_is_under_the_unknown_campaign(world
     assert data["saved_at"] is None and [c["name"] for c in data["campaigns"]] == [None]
     assert set(by_name(data["adsets"])) == {"set-1", None}
     assert_sums(data)
-    assert world["hub"] == []
+    assert [p.split("?")[0] for p in world["hub"]] == ["/v1/build-history"]     # ACL-3652: as Duplicate does
 
 
 def test_a_campaign_with_known_and_unsure_traffic_keeps_its_number_and_says_so(world):  # noqa: F811
