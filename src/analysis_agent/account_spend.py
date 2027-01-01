@@ -785,7 +785,10 @@ def _entry_for(account: str):
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map
 
     entries = load_ad_account_map(paths.get_ad_account_map_path())
-    return entries.get(account)
+    from src.web import operational_auth
+
+    # ACL-3635: аккаунт команды — из назначения Hub; карта могла ответить похожим именем
+    return operational_auth.entry_for(account, entries[account] if account in entries else None)
 
 
 class ProfileNotAttachable(RuntimeError):

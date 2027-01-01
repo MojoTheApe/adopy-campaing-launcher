@@ -268,7 +268,6 @@
   <div class="hc-needs" data-hc="needs" hidden>Campaign inventory needs the API backend
     <small>Switch this machine to <code>ACL_FB_BACKEND=api</code> to read campaigns. Nothing was read.</small></div>
   <div data-hc="body" hidden>
-    <div class="hc-needs" data-hc="banner" role="alert" hidden></div>
     <div class="hc-note" data-hc="status" aria-live="polite"></div>
   </div>
 {% endmacro %}
@@ -288,35 +287,7 @@
   /* Компонент один на страницу, экземпляр на страну: таблица под списком аккаунтов страны
      (`hcMount`): одна таблица на страну, внутри — её аккаунты. */
   if (window.hcMount) return;
-  var instances = [], queueBusy = false;
-  /* ACL-1826: коды, после которых сервер пропускает остальные старты слота в пачке. */
-  var BATCH_STOPS = {mlx_session_lost: 1, mlx_token_expired: 1, mlx_token_workspace: 1};
-
-  /* Общая очередь чтений: jobs = [{inst, account}], по одному, человек нажал — человек и спросил. */
-  async function queueRun(jobs, progress) {
-    if (queueBusy || !jobs.length) return;
-    queueBusy = true;
-    instances.forEach(function (i) { i.setReadBusy(true); });
-    /* ACL-1826: одна пачка на нажатие. Потеряна общая сессия Multilogin слота B — остальные
-       B-аккаунты пропускает сервер с той же причиной, слот A идёт дальше; над таблицей одна
-       строка и Retry, который перечитывает только пропущенных. */
-    var batch = 'rc-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), stopped = [];
-    instances.forEach(function (i) { i.banner(null); });
-    try {
-      for (var i = 0; i < jobs.length; i++) {
-        if (progress) progress(i + 1, jobs.length);
-        var stop = await jobs[i].inst.readOne(jobs[i].account, batch);
-        if (stop) stopped.push({job: jobs[i], text: stop.text});
-      }
-    } finally {
-      queueBusy = false;
-      instances.forEach(function (i) { i.setReadBusy(false); });
-    }
-    if (stopped.length) {
-      stopped[0].job.inst.banner(stopped[0].text + ' (' + stopped.length + ' account' + (stopped.length === 1 ? '' : 's') + ' not read) ',
-        function () { return queueRun(stopped.map(function (x) { return x.job; }), progress); });
-    }
-  }
+  var instances = [];
   var REASON_COPY = 'ACL-1773';
   var DASH = '—';
   /* Пояснение из прежней сноски: переключатель — настроенное состояние, а не фактическая доставка. */
@@ -368,7 +339,7 @@
     bi: {},                          // account -> сводка BI
     kids: {},                        // 'level:id' -> {state, rows, note}
     expanded: {}, details: {}, acctOpen: {},
-    running: {}, uncertain: {}, readsAvailable: null, busy: queueBusy,
+    running: {}, uncertain: {}, readsAvailable: null,
     avail: null,                     // ответ /campaign-commands/availability (null — ещё не знаем)
     notes: {},                       // key -> {text, tone}: итог последней команды по строке
     rulesCells: {},                  // account -> {ключ объекта: ячейка Rules} | null (недоступно); ACL-1822
@@ -803,7 +774,7 @@
     if (h.openBtn) {
       var can = shown && (wi.state === 'closed' || wi.state === 'open');
       h.openBtn.hidden = !(shown && (can || wi.state === 'by_hand' || wi.state === 'closing'));
-      h.openBtn.disabled = !!(!can || !S.warm.actions || S.warmBusy[account] || S.busy);
+      h.openBtn.disabled = !!(!can || !S.warm.actions || S.warmBusy[account]);
       h.openBtn.textContent = S.warmBusy[account] ? 'Opening…' : 'Open profile';
       h.openBtn.title = !S.warm.actions ? 'Opening profiles needs the dashboard to listen on 127.0.0.1 only'
         : shown && wi.state === 'by_hand' ? 'Close it in Multilogin first' : shown && wi.state === 'closing' ? 'Wait until it has closed'
@@ -1104,8 +1075,6 @@
       return Promise.all(pending);
     });
   }
-  /* Чтение аккаунта идёт через общую очередь страницы: «один профиль одновременно» —
-     правило всей страницы, а не одной таблицы, и кнопка страны ведёт несколько таблиц. */
   function showNeedsApi() { el('needs').hidden = false; el('body').hidden = true; }
 
   /* ── события ── */
@@ -1345,21 +1314,10 @@
 
   api = {
     handles: handles, toggleAccount: toggleAccount,
-    closeAccounts: function () { if (openHandles().length) { S.acctOpen = {}; render(); } },
     state: S, render: render, init: init, syncTop: syncTop,
     watches: function (a) { return !!S.accountCountries[a]; },
-    readOne: readOne,
-    banner: function (text, retry) {
-      var b = el('banner'); if (!b) return;
-      b.textContent = ''; b.hidden = !text; if (!text) return;
-      var sp = document.createElement('span'); sp.textContent = text;
-      var bt = document.createElement('button'); bt.type = 'button'; bt.textContent = 'Retry';
-      bt.addEventListener('click', function () { retry(); });
-      b.appendChild(sp); b.appendChild(bt);
-    },
     accounts: function () { return Object.keys(S.accountCountries); },
     periodOk: periodOk,
-    setReadBusy: function (on) { S.busy = on; render(); },
     setPin: function (w, persist) { setPin(w, persist); },
     pinWidth: function () { return effPin(); },
     reload: function (a) { return refreshAccount(a).then(render); }
@@ -1389,6 +1347,5 @@
   }
 
   window.hcMount = mount;
-  window.hcReadBusy = function () { return queueBusy; };
 })();
 </script>

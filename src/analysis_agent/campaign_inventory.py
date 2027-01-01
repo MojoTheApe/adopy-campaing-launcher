@@ -742,34 +742,61 @@ def apply_confirmed(account: str, items: list[dict]) -> int:
     Ни одного вызова Meta; машинная ревизия снимка не трогается, полное чтение придёт позже.
     Возвращает, сколько строк изменено.
     """
-    changes = [i for i in items if i.get("result") == "saved" and i.get("field") in _CONFIRMED_FIELDS
-               and i.get("level") in _LEVEL_LIST and "saved" in i]
-    if not changes:
+    if not _confirmed(items):
         return 0
-    done = 0
     with _LOCK, paths.machine_file_lock(_store_path().with_suffix(".lock"), timeout=10):
         data = _load_all()
         rec = data.get(account)
         snap = rec.get("snapshot") if isinstance(rec, dict) and _record_matches(rec, account) else None
         if not isinstance(snap, dict):
             return 0
-        for item in changes:
-            for obj in snap.get(_LEVEL_LIST[item["level"]]) or []:
-                if str(obj.get("id")) != str(item["id"]):
-                    continue
-                field_name = _CONFIRMED_FIELDS[item["field"]]
-                value = item["saved"]
-                if field_name == "status":
-                    value = str(value or "").upper()
-                    # Доставка своего уровня следует за выключателем, пока не пришло полное чтение.
-                    if obj.get("effective_status") in ("ACTIVE", "PAUSED", ""):
-                        obj["effective_status"] = value
-                else:
-                    value = _to_int(value)
-                obj[field_name] = value
-                done += 1
+        done = put_confirmed(snap, items, at=datetime.now(timezone.utc).isoformat())
         if done:
             _save_all(data)
+    return done
+
+
+def _confirmed(items: list[dict]) -> list[dict]:
+    return [i for i in items if i.get("result") == "saved" and i.get("field") in _CONFIRMED_FIELDS
+            and i.get("level") in _LEVEL_LIST and "saved" in i]
+
+
+def _is_later(one: Any, other: Any) -> bool:
+    """Изменение без времени (до ACL-3635) или с нечитаемым временем старше любого со временем."""
+    def moment(value: Any) -> float:
+        try:
+            got = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        except ValueError:
+            return float("-inf")
+        return got.timestamp() if got.tzinfo else float("-inf")
+    return moment(one) > moment(other)
+
+
+def put_confirmed(snap: dict, items: list[dict], *, at: str) -> int:
+    """Подтверждённые значения — в переданный снимок (словарь). Ничего не сохраняет.
+
+    `at` (ISO с зоной) остаётся у поля строки до следующего чтения списка: более раннее изменение
+    поверх более позднего не ложится (ACL-3635: один аккаунт меняют байер и его тимлид)."""
+    done = 0
+    for item in _confirmed(items):
+        for obj in snap.get(_LEVEL_LIST[item["level"]]) or []:
+            if str(obj.get("id")) != str(item["id"]):
+                continue
+            field_name = _CONFIRMED_FIELDS[item["field"]]
+            changed = dict(obj.get("changed_at") or {})
+            if _is_later(changed.get(field_name), at):
+                continue
+            obj["changed_at"] = {**changed, field_name: at}
+            value = item["saved"]
+            if field_name == "status":
+                value = str(value or "").upper()
+                # Доставка своего уровня следует за выключателем, пока не пришло полное чтение.
+                if obj.get("effective_status") in ("ACTIVE", "PAUSED", ""):
+                    obj["effective_status"] = value
+            else:
+                value = _to_int(value)
+            obj[field_name] = value
+            done += 1
     return done
 
 

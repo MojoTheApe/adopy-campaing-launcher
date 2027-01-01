@@ -665,13 +665,17 @@ or an unknown size, gives no role, so the file behaves exactly as before (name-o
 
 ### Web Home account map
 
-The account map shows current Hub assignments by country, including assignments
-without a country. Buyers see their own rows. Leads can expand their teams and
-buyers. Administrators also see admin accounts and people without a team.
-Search and current status filters narrow the same rows in Expanded and Compact.
-Country, team and buyer summaries include only matching accounts. Spending
-stays grouped by currency. Daily snapshots cover the selected dates for ranges
-of up to 31 days. Missing metrics or an empty workbook do not block Open.
+Home lists accounts once, in the Company traffic feed below (ACL-3636). The
+account map under it holds Available accounts, the assignment blocks, My buyers
+and Campaign managers, and carries the feed's own accounts. Its list of countries
+and accounts, with totals and search, is drawn only in a period comparison.
+
+The feed draws the accounts of `#ct-own-accounts` without waiting for
+`/api/company-traffic` (`offline()` in `company_traffic.js`), and keeps them when
+that request fails or takes over a minute. They can be opened and managed then.
+A lead's team accounts, from `/api/team-accounts`, stand in the group "Team
+accounts" until the traffic says their countries. `why`, `next` and `held` of an
+account are the words under its line and its Retry, one queued status read.
 
 Open, Prepare Builder and device transfers require the current assignment.
 [Status details](OPERATIONAL_STATUS.md) distinguish the last successful Hub
@@ -727,7 +731,7 @@ one line per account and buyer: own accounts first, then the others, each part b
 spend, accounts without spend last, then by name. Own accounts and their states
 come from the account map of the page (the JSON island `#ct-own-accounts`, also
 in every `/account-map` fragment, so a redraw of the map updates the feed);
-their traffic is matched as My campaigns matches it. Own traffic of an account
+an own account matches traffic by its name or statistics name. Own traffic of an account
 the map does not have is listed too. Other buyers' accounts without spend come
 from `accounts_without_spend`. When one of the two could not be loaded, a line
 says so.
@@ -795,8 +799,7 @@ Ticking the only team in Teams filters to its buyers; ticking all of several
 teams means no team filter.
 
 Own account actions and list tools (ACL-3630). A line of an own account has a
-note, "Open" or a green dot when its profile is open (the same local state as
-My campaigns), and "Open on my laptop" (Web, the buyer hold of "Open on my PC"),
+note, "Open" or a green dot when its profile is open (a local state), and "Open on my laptop" (Web, the buyer hold of "Open on my PC"),
 "Remove from <country>" and "Remove from ACM". Other buyers' lines and "could be"
 lines have none; an account the map does not have says "Not on your map". A note
 that was not saved stays in the line with the reason. "Remove from <country>"
@@ -808,7 +811,8 @@ offers "Show all". A country with own accounts has a menu: Open profiles for
 today, Close profiles, Manage, Remove country, as far as each is available. With
 another Workspace buyer chosen, Manage is absent and Remove country, Add account
 and Add country are disabled, because the server would act on the chosen buyer.
-All of them call the same handlers and endpoints as My campaigns and Manage.
+All of them call the same handlers and endpoints as Manage. "Open account" after
+a refused Raise or Stop goes to the account's line in the feed.
 Whether profiles are open is asked once per account, never on a redraw.
 
 Managing an own account in the feed (ACL-3631). Rows of an opened own account
@@ -824,6 +828,23 @@ account of the line are managed: statistics with a short name can bring items of
 another own account, they are shown with that account's name and no controls. On
 the website the server checks the right to the account on every command; on the
 Desktop the account list of the computer decides.
+
+Team accounts in the feed (ACL-3635, Web, role `team_lead`). The page asks
+`/api/team-accounts` once and again on fresh statistics, never on a timer or after
+a command. A line belongs to a team account by buyer and full name; a line that
+stops at its number ("Elf191") also means the only account of that number, one
+with a tail of its own never does. `teamItem` on the page and
+`team_accounts.saved_list` on the server check it. Commands and Open take the profile from the Hub assignment
+(`operational_auth.team_entry`), so the account is not written into the lead's
+map; a map that contradicts the Hub is refused. The map also answers by a part of a name, so the profile is asked with
+`operational_auth.entry_for` and checked by `verify_entry` before anything is
+stopped; a take from under an open window needs `close_window`. The campaign list is the buyer's
+saved one, read through the gateway; what the lead changed after it was saved is
+added from the command history. Each confirmed change keeps its time in the saved
+row (`changed_at`) until the next read, so the later of the two people's changes
+is shown. The lead can also take the profile to the laptop and close a profile
+opened from here (country menu); Remove stays with the buyer. With
+`ACL_PROFILE_COORDINATION=1` only the buyer can take a profile.
 
 Duplicate panel (ACL-3632, `static/duplicate_panel.js`). Duplicate on a campaign
 of any buyer opens a panel on the right; a campaign of several ad sets has it on

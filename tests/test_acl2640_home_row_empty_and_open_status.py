@@ -33,7 +33,8 @@ from src.analysis_agent.account_refresh_state import RefreshStore  # noqa: E402
 from tests._retry_once import goto, launch_chromium  # noqa: E402
 from tests.test_acl1798_campaign_inventory import snapshot  # noqa: E402
 from tests.test_acl2063_refresh_queue import _queue, env  # noqa: E402,F401  (fixture)
-from tests.test_acl2557_home_open_browser import ACC, rig  # noqa: E402,F401  (fixture)
+from tests.test_acl2557_home_open_browser import ACC, feed, rig  # noqa: E402,F401  (fixtures)
+from tests.test_builder_duplicate_buttons import browser  # noqa: E402,F401
 
 D = "2026-10-08"
 REPORT = (ROOT / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
@@ -370,11 +371,8 @@ LAYOUT_JS = """(a) => {
   const btn = document.querySelector('[data-aov-open="' + a + '"]'), msg = btn.parentNode.querySelector('.aov-open-msg');
   const cell = btn.closest('td'), row = cell.closest('tr'), c = cell.getBoundingClientRect(), m = msg.getBoundingClientRect(), b = btn.getBoundingClientRect();
   const prev = cell.previousElementSibling.getBoundingClientRect();
-  const nums = [...row.querySelectorAll('td.num')].map(td => td.getBoundingClientRect());
-  const acts = btn.parentNode.getBoundingClientRect(), nm = row.querySelector('.aov-nm').getBoundingClientRect(),
-    acc = row.querySelector('td.acc').getBoundingClientRect();
-  return {cellL: c.left, cellR: c.right, msgL: m.left, msgR: m.right, btnL: b.left, btnR: b.right, actsR: acts.right, nameR: nm.right,
-          prevR: prev.right, numR: Math.max(...nums.map(r => r.right)), accR: acc.right, msgH: m.height, shown: !!msg.textContent, doc: document.documentElement.scrollWidth, win: innerWidth};
+  return {cellL: c.left, cellR: c.right, msgL: m.left, msgR: m.right, btnL: b.left, btnR: b.right, prevR: prev.right, msgH: m.height,
+          shown: !!msg.textContent, doc: document.documentElement.scrollWidth, win: innerWidth};
 }"""
 
 
@@ -387,15 +385,14 @@ def test_open_button_and_status_line_stay_inside_the_account_cell(rig, text, wid
     srv, make = rig
     srv.jobs = [{"state": "done", "results": {ACC: {"state": "failed", "ok": False, "code": "refused", "message": text}}}]
     pg = make(width)
-    pg.evaluate("(a) => { document.querySelector('[data-aov-open=\"' + a + '\"]').closest('tr').querySelector('.aov-nm').textContent = %s; }" % json.dumps(LONG_NAME), ACC)
     pg.locator(f'[data-aov-open="{ACC}"]').click()
     pg.wait_for_function("(a) => document.querySelector('[data-aov-open=\"' + a + '\"]').parentNode.querySelector('.aov-open-msg').textContent.length > 20", arg=ACC, timeout=15000)
     r = pg.evaluate(LAYOUT_JS, ACC)
     assert r["shown"]
-    assert r["msgR"] <= r["cellR"] + 0.5 and r["btnR"] <= r["cellR"] + 0.5 and r["actsR"] <= r["cellR"] + 0.5 and r["nameR"] <= r["accR"] + 0.5, r
+    assert r["msgR"] <= r["cellR"] + 0.5 and r["btnR"] <= r["cellR"] + 0.5, r
     assert r["msgL"] >= r["cellL"] - 0.5 and r["btnL"] >= r["cellL"] - 0.5
-    # ACL-3554: the actions column is the last one, so nothing may reach back into the numbers or the note
-    assert r["cellL"] >= r["numR"] - 0.5 and r["msgL"] >= r["prevR"] - 0.5, r
+    # the controls stand in the last cell, so nothing may reach back into the numbers
+    assert r["msgL"] >= r["prevR"] - 0.5 and r["doc"] <= r["win"], r
     assert pg.evaluate("(a) => getComputedStyle(document.querySelector('[data-aov-open=\"' + a + '\"]').parentNode.querySelector('.aov-open-msg')).whiteSpace", ACC) == "normal"
     assert not pg.errors
 

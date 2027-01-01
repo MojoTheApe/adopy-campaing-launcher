@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EMAIL = "buyer@example.test"
 
 
-HOME_BLOCKS = ('id="amap-slot"', 'id="aov"', 'id="amap-new-country"', 'onclick="amapAddCountry()"',
+HOME_BLOCKS = ('id="amap-slot"', 'id="ct-own-accounts"',
                'class="amap-country amap-available"', 'id="la-root"', 'id="ual-root"', 'id="mb-root"', 'id="ct-root"',
                '/static/work_identity.js')
 
@@ -70,6 +70,8 @@ def test_web_home_is_the_desktop_home(monkeypatch, tmp_path):
     web = _web_report(monkeypatch, tmp_path)
     for block in HOME_BLOCKS:
         assert block in desktop and block in web, block
+    for gone in ('id="aov"', 'id="amap-new-country"', 'My campaigns'):          # ACL-3636: one feed
+        assert gone not in desktop and gone not in web, gone
     for gone in ('operational-feed', 'operational_feed.js', 'id="opf-', 'Team accounts', 'Buyer analytics feed',
                  'id="web-onboarding"', '/static/web_onboarding.js', 'id="opf-add"',
                  'class="sidebar-link" data-view="rules"'):
@@ -81,7 +83,7 @@ def test_web_home_is_the_desktop_home(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("width", [1280, 390])
-def test_web_home_renders_in_the_browser_and_search_filters_it(browser, monkeypatch, tmp_path, width):
+def test_web_home_renders_in_the_browser(browser, monkeypatch, tmp_path, width):
     monkeypatch.setenv("ACL_WEB_USER", EMAIL)
     html = _web_report(monkeypatch, tmp_path)
     context = browser.new_context(viewport={"width": width, "height": 900})
@@ -104,19 +106,12 @@ def test_web_home_renders_in_the_browser_and_search_filters_it(browser, monkeypa
 
     try:
         page.route("**/*", route); page.goto("https://acl.test/")
-        row = page.locator("#amap-slot #aov tr.aov-row")
-        expect(row).to_have_count(1)
-        expect(row).to_be_visible() if width > 700 else None
-        search = page.locator("#amap-search-all")
-        search.fill("own account")
-        expect(page.locator("#amap-search-count")).to_contain_text("1 account in 1 country")
-        search.fill("nothing like this")
-        expect(page.locator("#amap-search-empty")).to_be_visible()
+        expect(page.locator("#amap-slot .amap-available")).to_be_visible()
+        expect(page.locator("#ct-root")).to_be_visible()
         assert not [path for path in asked if "operational" in path], asked
         assert not errors, errors
         folder = os.environ.get("ACL_WEB_HOME_SHOTS")
         if folder:
-            search.fill("")
             Path(folder).mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(Path(folder) / f"web-home-{width}.png"), full_page=True)
     finally:

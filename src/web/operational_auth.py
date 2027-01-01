@@ -187,6 +187,20 @@ def same_label(one, other) -> bool:
     return account_key(one) == account_key(other) or bool(_number(one)) and _number(one) == _number(other)
 
 
+def spelled(name) -> str:
+    return " ".join(_text(name).split()).casefold()
+
+
+def short_name_of(line, name) -> bool:
+    """ACL-3635: `line` stops at its account number ("Elf191", "KLD B90") and `name` is that number with a tail, or the same
+    account by an explicit rule. A line with a tail of its own ("Elf191 SA", "KLD Media") is never short for another name."""
+    words = spelled(line).split(" ")
+    if not any(ch.isdigit() for ch in words[-1]) or any(ch.isdigit() for word in words[:-1] for ch in word):
+        return False
+    return (spelled(name).startswith(spelled(line) + " ")
+            or len(words) == 1 and account_names.account_key(line) == account_names.account_key(name))
+
+
 def _binding(value) -> tuple[str, str]:
     while isinstance(value, (tuple, list)) and value:
         value = value[0]
@@ -270,9 +284,6 @@ def note_identity(rows: Iterable[dict], owner: str, records: dict) -> Callable[[
     A label is an assignment only with proof: the Hub name, an explicit alias rule, or a list saved under the label from the
     same ad account and profile. One number with another tail ("Elf191 SA", "Elf191 PE") proves nothing. In doubt a label
     stays itself, because one note of two accounts would erase the other."""
-    def spelled(name) -> str:
-        return " ".join(_text(name).split()).casefold()
-
     own: dict[str, list[tuple[str, str]]] = {}
     for row in rows:
         if isinstance(row, dict) and _text(row.get("user_email")).lower() == owner.strip().lower():
@@ -432,11 +443,40 @@ def _assert_projection(grant: Grant, account: str) -> None:
     from config.paths import get_ad_account_map_path
     from src.meta_campaign_agent.ad_account_map import load_ad_account_map, resolve_account_entry
 
-    entry = resolve_account_entry(load_ad_account_map(get_ad_account_map_path()), account)
-    if entry is None or (_canonical(entry.ad_account_id), _profile_id(entry.profile_id), _text(entry.folder_id),
-                         _instance(entry.multilogin_instance)) != (
-                             grant.canonical_id, grant.profile_id, grant.folder_id, grant.instance):
-        raise Denied(409, "The account binding is not current in this workspace. Synchronize accounts first.")
+    local = load_ad_account_map(get_ad_account_map_path())
+    if projection_matches(grant, resolve_account_entry(local, account)):
+        return
+    # ACL-3635: a member's account is not in the lead's map and is not added to it: `team_entry` gives its profile.
+    if is_team(grant) and not in_local_map(grant, local):
+        return
+    raise Denied(409, "The account binding is not current in this workspace. Synchronize accounts first.")
+
+
+def is_team(grant: Grant | None) -> bool:
+    """A complete account of a member, taken by the lead of the member's team."""
+    return (grant is not None and grant.role == "team_lead" and grant.owner != grant.actor
+            and not grant.builder_only and not grant.prepare_only)
+
+
+def team_entry(label: str):
+    """ACL-3635: the account of the running team work as a map entry, from its Hub assignment; else None.
+
+    Nothing is written to the map."""
+    grant = _CURRENT.get()
+    if not web_child.is_web_child() or not is_team(grant) or account_key(label) != account_key(grant.account):
+        return None
+    from src.meta_campaign_agent.ad_account_map import AccountMapEntry
+
+    return AccountMapEntry(ad_account_id=f"act_{grant.canonical_id}", profile_id=grant.profile_id,
+                           folder_id=grant.folder_id, multilogin_instance=grant.instance)
+
+
+def entry_for(label: str, mapped):
+    """`mapped`, what the local map gives for `label`; for running team work the assignment itself, unless `mapped` is that account.
+
+    The map also answers by the first word or a part of a name: "Elf191 PE" may find the lead's own "Elf191"."""
+    team = team_entry(label)
+    return mapped if team is None or projection_matches(_CURRENT.get(), mapped) else team
 
 
 def account(account: str, *, projection: bool = True, data: dict | None = None, prefer: str = "") -> Grant | None:

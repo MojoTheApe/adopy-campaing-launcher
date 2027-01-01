@@ -2094,196 +2094,15 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     .amap-shot:hover { color: inherit; }
     .amap-shot:disabled { cursor: not-allowed; opacity: 0.55; }
     .amap-shot:disabled:hover { color: var(--muted); }
-    /* ── Home: Account map «таблица как в Google» (Expanded) и плитки (Compact). Классы .aov-*, цвета только --adopy-*. ── */
-    .aov { --st-active: var(--adopy-success); --st-active-bg: var(--adopy-success-bg);
-      --st-issue: var(--adopy-warning); --st-issue-bg: var(--adopy-warning-bg);
-      --st-dead: var(--adopy-danger); --st-dead-bg: var(--adopy-danger-bg);
-      --st-new: var(--adopy-selected-text); --st-new-bg: var(--adopy-selected-bg);
-      --st-unknown: var(--adopy-text-muted); --st-unknown-bg: var(--adopy-neutral-bg); padding: 0 0 0.85rem; }
-    .aov [hidden] { display: none !important; }
-    .aov-view { display: inline-flex; border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); overflow: hidden; height: 36px; flex: none; }
-    .aov-vbtn { display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 0; background: var(--adopy-surface); color: var(--adopy-text-muted);
-      font: inherit; font-size: var(--adopy-text-table); cursor: pointer; }
-    .aov-vbtn + .aov-vbtn { border-left: 1px solid var(--adopy-control-border); }
-    .aov-vbtn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-    .aov-vbtn[aria-checked="true"] { background: var(--adopy-selected-bg); color: var(--adopy-selected-text); font-weight: 600; }
-    .aov-vbtn:focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: -2px; }
-    .aov-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-    .aov-fbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 12px; }
-    .aov-fb { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px; border: 1px solid var(--adopy-border-strong); border-radius: 999px;
-      background: var(--adopy-surface); color: var(--adopy-text); font: inherit; font-size: var(--adopy-text-table); cursor: pointer; }
-    .aov-fb small { font-size: inherit; color: inherit; display: inline-flex; align-items: center; gap: 4px; }
-    .aov-fb b { font-variant-numeric: tabular-nums; }
-    .aov-fb[aria-pressed="true"] { background: var(--adopy-selected-bg); border-color: var(--adopy-primary); color: var(--adopy-selected-text); }
-    .aov-sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: var(--adopy-border-strong); }
-    .aov-sw.active { background: var(--st-active); } .aov-sw.issue { background: var(--st-issue); } .aov-sw.dead { background: var(--st-dead); } .aov-sw.new { background: var(--st-new); }
-    .aov-gl { display: none; }
-    .aov-fold { display: inline-flex; gap: 4px; }
-    .aov[data-view="compact"] .aov-fold { display: none; }
-    .aov-fnote, .aov-live { font-size: var(--adopy-text-sm); color: var(--adopy-text-muted); }
-    .aov-live { margin: -6px 0 8px; min-height: 0; }
-    .aov-block { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 16px; overflow: hidden;
-      contain: layout paint; }   /* как .ct-scroll: движение ящика не перерисовывает таблицу */
-    .aov-bh { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 14px; background: var(--adopy-surface-subtle); border-bottom: 1px solid var(--adopy-border); }
-    .aov-bh > b { font-size: var(--adopy-text-section); }
-    .aov-sp { flex: 1; }
-    .aov-cnt { display: inline-flex; align-items: baseline; gap: 4px; font-size: var(--adopy-text-sm); white-space: nowrap; }
-    .aov-cnt b { font-size: var(--adopy-text-body); font-variant-numeric: tabular-nums; }
-    .aov-cnt.active b { color: var(--st-active); } .aov-cnt.issue b { color: var(--st-issue); } .aov-cnt.dead b { color: var(--st-dead); }
-    .aov-cnt.new b { color: var(--st-new); } .aov-cnt.unknown b { color: var(--st-unknown); }
-    .aov-btn { border: 1px solid var(--adopy-control-border); background: var(--adopy-surface); color: var(--adopy-text); border-radius: var(--adopy-radius-sm);
-      min-height: 28px; padding: 0 10px; font: inherit; font-size: var(--adopy-text-sm); font-weight: 500; cursor: pointer; }
-    .aov-rm, .amap .amap-btn.aov-rm { color: var(--adopy-text-muted); }
-    .aov-btn.q { border-color: transparent; background: transparent; color: var(--adopy-link); }
-    .aov-btn:focus-visible, .aov-fb:focus-visible, .aov-tile:focus-visible, .aov-more:focus-visible { outline: var(--adopy-focus-width) solid var(--adopy-focus); outline-offset: var(--adopy-focus-offset); }
-    .aov-scroll { overflow-x: auto; }
-    .aov-table { width: 100%; min-width: 880px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: var(--adopy-text-table); }
-    .aov-table th, .aov-table td { padding: 7px 12px; border-bottom: 1px solid var(--adopy-border); text-align: left; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .aov-table th { font-size: var(--adopy-text-sm); font-weight: 600; color: var(--adopy-text-muted); background: var(--adopy-surface); }
-    .aov-table th.num, .aov-table td.num { text-align: right; font-variant-numeric: tabular-nums lining-nums; }
-    /* ACL-3554: страны — одна таблица с колонками «Company traffic» сверху (ширины в _home_accounts.html). */
-    .aov-sheet { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); overflow-x: auto; margin-bottom: 16px; }
-    .aov-sheet > section, .aov-sheet > .aov-colhead { min-width: 1040px; }
-    .aov-expanded .aov-sheet .aov-block { margin: 0; border: 0; border-radius: 0; box-shadow: none; }
-    .aov-expanded .aov-sheet .aov-block + .aov-block { border-top: 1px solid var(--adopy-border-strong); }
-    .aov-expanded .aov-sheet .aov-virtual { box-shadow: inset 4px 0 var(--adopy-danger); }
-    .aov-sheet section .aov-table { min-width: 0; }
-    .aov-sheet table.aov-table { margin: 0; }
+    /* Home: the head and search of the account list of a period comparison. */
+    .amap .amap-btn.aov-rm { color: var(--adopy-text-muted); }
     #amap-slot .amap-head, #amap-slot .amap-search-row { padding-left: 0; padding-right: 0; }
-    .aov-sheet .aov-table th, .aov-sheet .aov-table td { padding-left: 10px; padding-right: 10px; }
-    .aov-sheet .aov-block .aov-table thead tr, .aov-sheet .aov-block .aov-table thead th { height: 0; min-height: 0; padding-top: 0; padding-bottom: 0; border: 0; line-height: 0; font-size: 0; }
-    .aov-sheet .aov-colhead th { border-top: 0; font-weight: 400; background: var(--adopy-surface-subtle); }
-    .aov-sheet .aov-table td.aov-x-cell { white-space: normal; overflow: visible; }
-    .aov-table tr.ct-launch td.ct-res { color: var(--k); }
-    .aov-table tr.ct-launch td:first-child { padding-left: 34px; font-weight: 600; }
-    .aov-table .ct-toggle { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
-    .ct-goal { color: var(--adopy-text-muted); font-size: var(--adopy-text-sm); }
-    .aov td.acc .amap-caret { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); font-size: 0; border: 1px solid var(--adopy-control-border); border-radius: var(--adopy-radius-sm); padding: 0 6px; }
-    .aov td.acc .amap-caret::after { content: 'Ads'; font-size: var(--adopy-text-xs, 11px); }
-    .aov td.acc .amap-caret-off { display: none; }
-    .aov-sheet section .aov-table td { vertical-align: middle; padding-top: 6px; padding-bottom: 6px; }
-    .aov-sheet section .aov-table td.acc { position: relative; }
-    .aov-sheet section .aov-table td.acc .aov-accrow { display: flex; align-items: center; width: calc(100% - 52px); }
-    .aov-sheet section .aov-table tr.ct-launch td:first-child { font-weight: 600; }
-    .aov-sheet section .aov-table td.acc :is(.amap-caret, .aov-acc, .ct-toggle, .aov-nm) { min-height: 0; margin-top: 0; margin-bottom: 0; }
-    .aov-sheet section .aov-table td.acc .amap-caret { height: 24px; }
-    .aov-sheet section .aov-table td.acc .ct-toggle { padding: 2px 0; line-height: 20px; }
-    /* One line across an account row: every cell starts at the top and its first line has the same centre (19px);
-       the ad account id hangs under the name without pushing the rest down. */
-    .aov-sheet section .aov-table tr.aov-row > td { vertical-align: top; line-height: 20px; padding-top: 9px; padding-bottom: 7px; }
-    .aov-sheet section .aov-table tr.aov-row > td.acc { padding-top: 7px; }
-    .aov-sheet section .aov-table tr.aov-row > td:has(> .aov-st) { padding-top: 8px; }
-    .aov-sheet section .aov-table tr.aov-row > td.aov-note { padding-top: 6px; }
-    .aov-sheet section .aov-table tr.aov-row > td.aov-x-cell { padding-top: 7px; }
-    .aov-sheet section .aov-table tr.aov-row td.acc .aov-accrow { align-items: flex-start; }
-    .aov-sheet section .aov-table tr.aov-row td.acc .amap-caret { top: 7px; transform: none; }
-    .aov-sheet section .aov-table tr.aov-row td.acc .aov-acc { gap: 0; }
-    .aov-sheet section .aov-table tr.aov-row td.acc .aov-act { line-height: 14px; margin: 0; }
-    .aov-sheet section .aov-table tr.aov-row > td { padding-bottom: 5px; }
-    .aov-sheet .aov-block > .amap-campaigns, .aov-sheet .aov-block > .amap-campaigns :is(.hc-mount, .hc-mount > *) { margin-top: 0; margin-bottom: 0; }
     #amap-slot .amap-head { margin-top: 28px; align-items: center; }
     @media (min-width: 901px) {
       #amap-slot .amap-head > .amap-add { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
       #amap-slot .amap-head > .amap-add > input { min-width: 10rem; }
       #amap-slot .amap-head > .amap-add > select { flex: 0 1 14rem; }
       #amap-slot .amap-head > .amap-add > button { flex: none; white-space: nowrap; }
-    }
-    .aov-sheet section .aov-table td.acc .aov-acc { flex: 1 1 0; }
-    .aov-sheet .aov-table td.ct-result, .aov-sheet .aov-colhead th { white-space: normal; }
-    .aov-sheet .aov-open-wrap { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
-    .aov-sheet .aov-open-wrap .aov-open-msg:empty { display: none; }
-    .aov-sheet .aov-open-wrap .aov-open-msg { flex: 1 0 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: right; }
-    .aov-row.s-issue td { background: var(--adopy-warning-bg); } .aov-row.s-dead td { background: var(--adopy-danger-bg); }
-    .aov-row.s-dead td.acc { text-decoration: line-through; text-decoration-thickness: 1px; }
-    .aov-row.s-new td.acc, .aov-row.s-unknown td.acc { color: var(--adopy-text-muted); }
-    .aov-row td.why { color: var(--adopy-text-muted); } .aov-row.s-issue td.why, .aov-row.s-dead td.why { color: var(--adopy-text); }
-    .aov-row .aov-read.stale { color: var(--adopy-text-muted); opacity: .75; } .aov-nz { color: var(--adopy-text-muted); }
-    .aov-row.aov-hit td.acc { box-shadow: inset 3px 0 0 var(--adopy-primary); font-weight: 600; }
-    .aov-table tr.tot td { font-weight: 600; background: var(--adopy-surface-subtle); border-bottom: 0; }
-    .aov-foldrow td { text-align: center; background: var(--adopy-surface-subtle); }
-    .aov-more { border: 1px dashed var(--adopy-border-strong); background: transparent; color: var(--adopy-link); border-radius: 999px; min-height: 26px; padding: 0 12px; font: inherit; font-size: var(--adopy-text-sm); cursor: pointer; }
-    .aov-st { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 1px 9px; min-height: 22px; font-size: var(--adopy-text-sm); font-weight: 600; white-space: nowrap; }
-    .aov-ago { font-weight: 400; opacity: .8; }
-    .aov-st.active { background: var(--st-active-bg); color: var(--st-active); } .aov-st.issue { background: var(--st-issue-bg); color: var(--st-issue); }
-    .aov-st.dead { background: var(--st-dead-bg); color: var(--st-dead); } .aov-st.new { background: var(--st-new-bg); color: var(--st-new); }
-    .aov-st.unknown { background: var(--st-unknown-bg); color: var(--st-unknown); border: 1px dashed var(--adopy-border-strong); }
-    .aov-stline { display: block; margin-top: 2px; font-size: var(--adopy-text-xs, 11px); color: var(--adopy-text-muted, #6b7280); white-space: normal; overflow-wrap: anywhere; line-height: 1.3; } .aov-stline.stale { opacity: .8; }
-    .aov-empty { padding: 10px 14px; font-size: var(--adopy-text-table); color: var(--adopy-text-muted); }
-    .aov-warn { padding: 10px 14px; background: var(--adopy-danger-bg); color: var(--adopy-danger); font-size: var(--adopy-text-table); }
-    .aov-virtual { border-color: var(--adopy-danger); }
-    .aov-totalbar { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: baseline; padding: 10px 14px; border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md);
-      background: var(--adopy-surface-subtle); font-size: var(--adopy-text-table); }
-    .aov-totalbar small { color: var(--adopy-text-muted); font-size: var(--adopy-text-sm); }
-    /* Compact: крупные карточки-фильтры и плитки 128×62 */
-    .aov[data-view="compact"] .aov-fbar { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
-    .aov[data-view="compact"] .aov-fb { flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; min-height: 64px; border-radius: var(--adopy-radius-md); border-color: var(--adopy-border); }
-    .aov[data-view="compact"] .aov-fb small { color: var(--adopy-text-muted); } .aov[data-view="compact"] .aov-fb .aov-sw { display: none; } .aov[data-view="compact"] .aov-fb .aov-gl { display: inline; }
-    .aov[data-view="compact"] .aov-fb b { order: 2; font-size: var(--adopy-text-kpi); line-height: 1.1; letter-spacing: -.5px; }
-    .aov[data-view="compact"] .aov-fb.active b { color: var(--st-active); } .aov[data-view="compact"] .aov-fb.issue b { color: var(--st-issue); }
-    .aov[data-view="compact"] .aov-fb.dead b { color: var(--st-dead); } .aov[data-view="compact"] .aov-fb.new b { color: var(--st-new); }
-    .aov[data-view="compact"] .aov-fb.unknown.zero { display: none; }
-    .aov[data-view="compact"] .aov-fb[aria-pressed="true"] { outline: 2px solid var(--adopy-primary); outline-offset: -1px; background: var(--adopy-selected-bg); }
-    .aov[data-view="compact"] .aov-fnote { grid-column: 1 / -1; }
-    .aov-compact { border: 1px solid var(--adopy-border); border-radius: var(--adopy-radius-md); background: var(--adopy-surface); box-shadow: var(--adopy-shadow-sm); margin-bottom: 14px; }
-    .aov-crow { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 14px; padding: 10px 16px; border-bottom: 1px solid var(--adopy-border); align-items: start; }
-    .aov-crow:last-child { border-bottom: 0; }
-    .aov-who b { display: block; font-size: var(--adopy-text-body); }
-    .aov-who small { display: block; color: var(--adopy-text-muted); font-size: var(--adopy-text-sm); font-variant-numeric: tabular-nums; }
-    .aov-btn.sm { min-height: 24px; padding: 0; margin-top: 2px; }
-    .aov-tiles { display: flex; flex-wrap: wrap; gap: 6px; }
-    .aov-tile { width: 128px; height: 62px; border-radius: var(--adopy-radius-sm); padding: 4px 8px; border: 1px solid transparent; border-left-width: 4px; text-align: left;
-      display: flex; flex-direction: column; justify-content: center; min-width: 0; background: var(--adopy-surface-subtle); font: inherit; cursor: pointer; }
-    .aov-tile > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
-    .aov-tile .n { font-size: var(--adopy-text-sm); font-weight: 600; } .aov-tile .v { font-size: var(--adopy-text-sm); font-weight: 700; font-variant-numeric: tabular-nums; }
-    .aov-tile .w { font-size: var(--adopy-text-xs); opacity: .85; font-variant-numeric: tabular-nums; } .aov-tile .w.stale { opacity: .6; }
-    .aov-tile.active { background: var(--st-active-bg); color: var(--st-active); border-left-color: var(--st-active); }
-    .aov-tile.issue { background: var(--st-issue-bg); color: var(--st-issue); border-left-color: var(--st-issue); }
-    .aov-tile.dead { background: var(--st-dead-bg); color: var(--st-dead); border-left-color: var(--st-dead); } .aov-tile.dead .n { text-decoration: line-through; text-decoration-thickness: 1px; }
-    .aov-tile.new { background: var(--st-new-bg); color: var(--st-new); border-left-color: var(--st-new); }
-    .aov-tile.unknown { background: var(--st-unknown-bg); color: var(--st-unknown); border-left-color: var(--adopy-border-strong); border-style: dashed; border-left-width: 4px; }
-    .aov-tile.dim { opacity: .18; } .aov-tile.aov-hit { outline: 2px solid var(--adopy-primary); outline-offset: 1px; } .aov-tile[aria-expanded="true"] { outline: 2px solid var(--adopy-primary); outline-offset: 1px; }
-    .aov-pop { position: fixed; z-index: var(--adopy-z-popover); width: 300px; max-width: calc(100vw - 16px); padding: 12px 14px; border: 1px solid var(--adopy-border-strong);
-      border-radius: var(--adopy-radius-md); background: var(--adopy-surface-raised); color: var(--adopy-text); box-shadow: var(--adopy-shadow-popover); font-size: var(--adopy-text-table); }
-    .aov-pop h4 { margin: 6px 0 2px; font-size: var(--adopy-text-body); word-break: break-all; } .aov-pop .sub { color: var(--adopy-text-muted); font-size: var(--adopy-text-sm); }
-    .aov-pop dl { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px 8px; margin: 10px 0; } .aov-pop dt { font-size: var(--adopy-text-xs); color: var(--adopy-text-muted); }
-    .aov-pop dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; } .aov-pop .why { margin: 6px 0 10px; }
-    /* Колонки CPA / Campaigns / Note и дерево кампаний в таблице страны (ACL-2384). Дерево берёт те же классы, что в Manage. */
-    .aov-btn.danger { color: var(--adopy-danger-text, var(--adopy-danger, #b42318)); border-color: currentColor; }
-    .aov-table col.c10 { width: 15%; }
-    /* Home: Open — маленькая кнопка в ячейке аккаунта, «Take out» — крестик справа от заметки. */
-    .aov-table col.cx { width: 44px; }
-    .aov-table td.aov-x-cell { position: relative; overflow: visible; padding-left: 4px; padding-right: 10px; text-align: center; }
-    .aov-btn.aov-x { width: 24px; min-height: 24px; height: 24px; padding: 0; border-color: transparent; background: transparent; font-size: 18px; line-height: 1; }
-    .aov-btn.aov-x:hover { background: var(--adopy-danger-bg); border-color: currentColor; }
-    .aov-x-cell .acl-inline-err { position: absolute; right: 8px; top: 100%; z-index: 3; width: 13rem; white-space: normal; text-align: left; background: var(--adopy-surface); }
-    .aov-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-    /* Имя и номер кабинета читаются целиком: перенос вместо многоточия, номер мелкой второй строкой. */
-    .aov-table td.acc { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-    .aov-table td.acc .aov-accrow { display: inline-flex; align-items: flex-start; gap: 8px; vertical-align: middle; }
-    .aov-table td.acc .aov-acc { display: flex; flex-direction: column; flex: 0 0 11rem; min-width: 0; }
-    .aov-table td.acc .aov-act { color: var(--adopy-text-muted); font-size: var(--adopy-text-xs); font-variant-numeric: tabular-nums; }
-    /* ACL-2640: Open profile и строка его статуса остаются внутри ячейки аккаунта: переносятся под имя, длинный текст переносится, на колонки чисел не залезает. */
-    .aov-table td.acc .aov-accrow { display: inline-flex; flex-wrap: wrap; width: calc(100% - 1.5rem); min-width: 0; }
-    .aov-table td.acc .aov-acc { flex: 1 1 6rem; }
-    .aov-table td.acc .aov-acts { flex: 0 1 auto; min-width: 0; max-width: 100%; }
-    .aov-table td.acc .aov-open-msg { display: block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-    /* Хост таблицы кампаний нужен только как точка монтирования: без рамки и отступов он рисовался пустой скруглённой полосой над шапкой. */
-    .aov .hc.hc-scoped.amap-campaigns { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; border-radius: 0; }
-    .aov-table td.amap-list { color: var(--adopy-text-muted); } .aov-table td.amap-list .nodata, .aov-table td.amap-list .hc-snap { font-size: var(--adopy-text-sm); }
-    .aov-table td.aov-note { padding-top: 3px; padding-bottom: 3px; }
-    .aov-table td.aov-note .amap-note-box { height: 1.6rem; line-height: calc(1.6rem - 2px); }
-    .aov-table td.acc .amap-caret, .aov-table td.acc .amap-caret-off { margin-right: 4px; }
-    .aov-row.hc-acct-row { cursor: pointer; }
-    .aov-row[hidden] + .hc-acct-child { display: none; }
-    .aov-table tr.hc-acct-child > td { padding: 0; white-space: normal; background: var(--adopy-surface); }
-    /* На Home аккаунты не опрашиваются: кнопки чтения и открытия профиля дерева живут только в Manage. */
-    .aov .hc-rc:not([data-hold]), .aov .hc-ro, .aov .amap-pstate { display: none !important; }  /* ACL-2652: Retry stays for a profile with a hold */
-    @media (max-width: 699px) {
-      .aov { padding: 0 0 var(--adopy-space-3); }
-      .aov-view { width: 100%; height: var(--adopy-touch-target); } .aov-vbtn { flex: 1; justify-content: center; }
-      .aov-crow { grid-template-columns: 1fr; } .aov-tile { width: calc(50% - 3px); }
-      .aov[data-view="compact"] .aov-fbar { grid-template-columns: repeat(2, 1fr); }
-      .aov-pop { left: 8px !important; right: 8px; bottom: 8px; top: auto !important; width: auto; max-width: none; }
     }
     .amap td { padding: 0.42rem 0.85rem; border-bottom: 1px solid var(--border); }
     .amap tbody tr:last-child td { border-bottom: 0; }
@@ -4769,7 +4588,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
   <div class="head-meta">
     <dl class="brand-meta">
       <div><dt>Last updated:</dt>
-      <dd id="acl-built-at" title="Source: {{ report.source_info.source if report.source_info else '' }}{% if wr_admin and wr %} · Version: {{ rel.tag or rel.short or 'unknown build' }}{% endif %}">{{ built_at or report.date }}</dd></div>
+      <dd id="acl-built-at" title="Source: {{ report.source_info.source if report.source_info else '' }}{% if wr_admin and wr %} · Version: {{ rel.tag or rel.short or 'Unverified Web build. Rebuild it with acl_web_export.py --zip and restart with Python -B' }}{% endif %}">{{ built_at or report.date }}</dd></div>
       {%- if report.source_info %}
       {#- ACL-3526: в Web не показываем, но источник и валюту отсюда читает код страницы. -#}
       <div{% if wr %} hidden{% endif %}><dt>Figures:</dt>
@@ -15658,9 +15477,6 @@ function amapSearchApply() {
       d.open = d.dataset.wasOpen === '1'; delete d.dataset.searchOpen; delete d.dataset.wasOpen;
     }
   });
-  // Home «таблица как в Google»: блоки и плитки считает aovSearch (только активный вид — плитки не удваивают счёт).
-  var aov = typeof window.aovSearch === 'function' ? window.aovSearch(words) : null;
-  if (aov && active) { shownRows += aov.rows; shownCountries += aov.countries; }
   var count = document.getElementById('amap-search-count'), empty = document.getElementById('amap-search-empty');
   if (count) count.textContent = active ? shownRows + ' account' + (shownRows === 1 ? '' : 's') + ' in ' + shownCountries + ' countr' + (shownCountries === 1 ? 'y' : 'ies') : '';
   if (empty) {
@@ -15684,231 +15500,6 @@ if (document.readyState === 'loading') {
   amapSearchInit();
 }
 document.addEventListener('acl:viewchange', function () { setTimeout(function () { amapSearchInit(); amapSearchApply(); }, 0); });
-</script>
-<script>
-/* ── Home: Account map, два вида (Expanded / Compact). Один фильтр по состоянию, один поиск (`amapSearchApply` зовёт `aovSearch`),
-   «Show N more», поповер плитки. Состояние фильтра и слов поиска живёт в `window.__aov` и переживает подмену `#amap-slot`;
-   вид — в `acl.aov.view`, раскрытые блоки — в `acl.aov.open` (ключ не пересекается с `acl.amap.open`). Каждая функция терпит
-   «ноль совпадений»: на странице без #aov (сравнение периодов) ничего не делает. ── */
-(function () {
-  var VIEW_KEY = 'acl.aov.view', OPEN_KEY = 'acl.aov.open';
-  var st = window.__aov = window.__aov || { filter: 'all', words: [], popFor: null };
-  var NAMES = { active: 'active', issue: 'issue', dead: 'dead', new: 'new', unknown: 'unknown' };
-
-  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
-  function openList() {
-    try { var l = JSON.parse(lsGet(OPEN_KEY) || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; }
-  }
-  function root() { return document.getElementById('aov'); }
-  function narrow() { return window.matchMedia && window.matchMedia('(max-width: 699px)').matches; }
-  function chosenView() { var v = lsGet(VIEW_KEY); return v === 'expanded' || v === 'compact' ? v : ''; }
-  function effectiveView() { return chosenView() || 'expanded'; }
-  function matches(el, attr) {
-    if (st.filter !== 'all' && el.getAttribute('data-state') !== st.filter) return false;
-    var hay = el.getAttribute(attr) || '';
-    return st.words.every(function (w) { return hay.indexOf(w) !== -1; });
-  }
-
-  function apply() {
-    var r = root();
-    if (!r) return { rows: 0, countries: 0 };
-    var view = effectiveView();
-    r.dataset.view = view;
-    var ex = document.getElementById('aov-expanded'), co = document.getElementById('aov-compact');
-    if (ex) ex.hidden = view !== 'expanded';
-    if (co) co.hidden = view !== 'compact';
-    Array.prototype.forEach.call(document.querySelectorAll('[data-aov-view]'), function (b) {
-      var on = b.getAttribute('data-aov-view') === view;
-      b.setAttribute('aria-checked', on ? 'true' : 'false');
-      b.tabIndex = on ? 0 : -1;
-    });
-    Array.prototype.forEach.call(r.querySelectorAll('[data-aov-filter]'), function (b) {
-      b.setAttribute('aria-pressed', b.getAttribute('data-aov-filter') === st.filter ? 'true' : 'false');
-    });
-    var searching = st.filter !== 'all' || st.words.length > 0, open = openList();
-    var rowsShown = 0, countriesShown = 0;
-    if (view === 'expanded') {
-      Array.prototype.forEach.call(r.querySelectorAll('.aov-block'), function (blk) {
-        var hits = 0;
-        Array.prototype.forEach.call(blk.querySelectorAll('tr.aov-row'), function (tr) {
-          var ok = matches(tr, 'data-search');
-          var folded = tr.hasAttribute('data-folded');
-          var expanded = open.indexOf(blk.getAttribute('data-aov-country')) !== -1;
-          tr.hidden = searching ? !ok : (folded && !expanded);
-          tr.classList.toggle('aov-hit', st.words.length > 0 && ok);
-          if (ok) hits++;
-        });
-        var more = blk.querySelector('[data-aov-more]');
-        if (more) {
-          var isOpen = open.indexOf(blk.getAttribute('data-aov-country')) !== -1;
-          more.closest('tr').hidden = searching;
-          more.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-          more.textContent = isOpen ? 'Show fewer' : more.getAttribute('data-more');
-        }
-        blk.hidden = searching && hits === 0;
-        if (hits) { countriesShown++; rowsShown += hits; }
-      });
-    } else {
-      Array.prototype.forEach.call(r.querySelectorAll('.aov-crow'), function (row) {
-        var alive = 0;
-        Array.prototype.forEach.call(row.querySelectorAll('.aov-tile'), function (t) {
-          var stateOk = st.filter === 'all' || t.getAttribute('data-state') === st.filter;
-          var searchOk = st.words.every(function (w) { return (t.getAttribute('data-search-tile') || '').indexOf(w) !== -1; });
-          t.hidden = !searchOk;
-          t.classList.toggle('dim', searchOk && !stateOk);
-          t.classList.toggle('aov-hit', st.words.length > 0 && searchOk && stateOk);
-          if (searchOk && stateOk) alive++;
-        });
-        row.hidden = searching && alive === 0;
-        if (alive) { countriesShown++; rowsShown += alive; }
-      });
-    }
-    var live = document.getElementById('aov-live');
-    if (live) {
-      live.textContent = st.filter === 'all' ? '' :
-        'Showing ' + rowsShown + ' ' + NAMES[st.filter] + ' account' + (rowsShown === 1 ? '' : 's') +
-        ' in ' + countriesShown + ' countr' + (countriesShown === 1 ? 'y' : 'ies');
-    }
-    /* ACL-3252: buyer groups open while a search or filter matches inside them (buyer_groups.js). */
-    if (window.aclBuyerGroups) window.aclBuyerGroups.afterApply(st);
-    mountTrees();
-    document.dispatchEvent(new CustomEvent('acl:aov-applied'));    // ACL-3554: запуски прячутся вместе с аккаунтом
-    return { rows: rowsShown, countries: countriesShown };
-  }
-
-  /* Дерево кампаний создаётся для видимых блоков (хосты в скрытом виде не монтируются), только сохранённое. */
-  function mountTrees() {
-    if (typeof window.amapCampaignMountVisible === 'function' && window.AMAP_CAMPAIGN_TABLE) {
-      try { window.amapCampaignMountVisible(); } catch (e) {}
-    }
-  }
-
-  function setView(v, persist) {
-    if (persist) lsSet(VIEW_KEY, v);
-    closePop(false);
-    apply();
-    var live = document.getElementById('aov-view-live');
-    if (live) live.textContent = (v === 'compact' ? 'Compact' : 'Expanded') + ' view';
-  }
-
-  /* поповер плитки */
-  function pop() { return document.getElementById('aov-pop'); }
-  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
-  function closePop(restore) {
-    var p = pop();
-    if (!p || p.hidden) return;
-    p.hidden = true;
-    var t = st.popFor; st.popFor = null;
-    if (t) { t.setAttribute('aria-expanded', 'false'); if (restore && document.body.contains(t)) t.focus(); }
-  }
-  function openPop(tile) {
-    var p = pop();
-    if (!p) return;
-    if (st.popFor === tile && !p.hidden) { closePop(true); return; }
-    closePop(false);
-    var d = tile.dataset;
-    p.textContent = '';
-    p.appendChild(el('span', 'aov-st ' + d.key, d.label));
-    p.appendChild(el('h4', '', d.name));
-    p.appendChild(el('div', 'sub', (d.alias ? 'Statistics: ' + d.alias + ' · ' : '') + d.country));
-    var dl = el('dl');
-    [['Spend', d.spend], ['Leads', d.leads], ['CPL', d.cpl], ['FTDs', d.ftd], ['CPA', d.cpa]].forEach(function (kv) {
-      var box = el('div'); box.appendChild(el('dt', '', kv[0])); box.appendChild(el('dd', '', kv[1])); dl.appendChild(box);
-    });
-    p.appendChild(dl);
-    var why = d.why || (d.key === 'active' ? 'Spending in the selected period.' : '');
-    p.appendChild(el('div', 'why', 'What happened: ' + (why || '—') + (d.read ? ' · read ' + d.read : '')));
-    /* ACL-3252: a watched buyer's tile is read-only: Open only, no own-account actions (buyer_groups.js). */
-    var focusTo;
-    if (d.bgBuyer && window.aclBuyerGroups) {
-      focusTo = window.aclBuyerGroups.popActions(p, tile);
-    } else {
-      /* ACL-2557/2560: действия аккаунта стопкой — Open profile (если есть профиль), Take out of <country>. Поведение — warm_sessions.js */
-      var wrap = el('span', 'aov-acts aov-open-wrap');
-      if (d.profile) {
-        var ob = el('button', 'aov-btn aov-open', 'Open profile');
-        ob.type = 'button'; ob.hidden = true; ob.setAttribute('data-aov-open', d.name);
-        wrap.appendChild(ob);
-      }
-      var tb = el('button', 'aov-btn danger aov-takeout', 'Take out of ' + d.country);
-      tb.type = 'button'; tb.setAttribute('data-aov-takeout', d.name); tb.setAttribute('data-aov-ckey', d.ckey || d.country);
-      tb.setAttribute('data-aov-cname', d.country);
-      tb.title = 'Take this account out of ' + d.country + '. It stays in ACL and moves to Available accounts.';
-      wrap.appendChild(tb);
-      if (d.profile) {
-        var om = el('small', 'aov-open-msg'); om.setAttribute('role', 'status'); om.setAttribute('aria-live', 'polite');
-        wrap.appendChild(om);
-      }
-      if (d.profile && window.aclBuyerHold) wrap.appendChild(window.aclBuyerHold.slot(d.name));
-      p.appendChild(wrap);
-      if (d.profile && window.aclWarmHome) window.aclWarmHome.paint();
-      var go = el('button', 'aov-btn', 'Open in Manage →');
-      go.type = 'button'; go.setAttribute('data-aov-go', d.slug);
-      p.appendChild(go);
-      focusTo = go;
-    }
-    p.hidden = false;
-    tile.setAttribute('aria-expanded', 'true');
-    st.popFor = tile;
-    var rc = tile.getBoundingClientRect();
-    if (!narrow()) {
-      var w = p.offsetWidth, h = p.offsetHeight;
-      var left = Math.max(8, Math.min(rc.left, window.innerWidth - w - 8));
-      var top = rc.bottom + 6;
-      if (top + h > window.innerHeight - 8) top = Math.max(8, rc.top - h - 6);
-      p.style.left = left + 'px'; p.style.top = top + 'px';
-    }
-    if (focusTo && !focusTo.disabled) focusTo.focus();
-  }
-
-  function goManage(slug) {
-    var link = document.querySelector('.sidebar-link[data-view="country-' + slug + '-manage"]');
-    if (link) { closePop(false); link.click(); }
-  }
-
-  document.addEventListener('click', function (e) {
-    var t = e.target.closest ? e.target : e.target.parentNode;
-    var f = t.closest('[data-aov-filter]');
-    if (f) { var k = f.getAttribute('data-aov-filter'); st.filter = (k === st.filter ? 'all' : k); closePop(false); apply(); return; }
-    var v = t.closest('[data-aov-view]');
-    if (v) { setView(v.getAttribute('data-aov-view'), true); return; }
-    var m = t.closest('[data-aov-more]');
-    if (m) {
-      var key = m.closest('.aov-block').getAttribute('data-aov-country'), l = openList(), i = l.indexOf(key);
-      if (i === -1) l.push(key); else l.splice(i, 1);
-      lsSet(OPEN_KEY, JSON.stringify(l)); apply(); return;
-    }
-    var g = t.closest('[data-aov-go]');
-    if (g) { goManage(g.getAttribute('data-aov-go')); return; }
-    var tile = t.closest('.aov-tile');
-    if (tile) { openPop(tile); return; }
-    if (!t.closest('#aov-pop')) closePop(false);
-  });
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') { var p = pop(); if (p && !p.hidden) { closePop(true); e.stopPropagation(); } return; }
-    var rb = e.target.closest && e.target.closest('[data-aov-view]');
-    if (rb && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-      e.preventDefault();
-      var next = rb.getAttribute('data-aov-view') === 'expanded' ? 'compact' : 'expanded';
-      setView(next, true);
-      var nb = document.querySelector('[data-aov-view="' + next + '"]');
-      if (nb) nb.focus();
-    }
-  }, true);
-
-  /* вызывается поиском соседа (amapSearchApply): слова уже в нижнем регистре */
-  window.aovSearch = function (words) {
-    st.words = words || [];
-    return root() ? apply() : null;
-  };
-  window.aovApply = apply;
-
-  function again() { setTimeout(function () { if (st.popFor && !document.body.contains(st.popFor)) st.popFor = null; apply(); }, 0); }
-  document.addEventListener('htmx:afterSwap', again);
-  document.addEventListener('acl:viewchange', again);
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
-})();
 </script>
 <script>
 
@@ -16173,7 +15764,7 @@ function amapRefreshCountryLines(per) {
       var totNow = fresh.querySelector('#amap-totals .amap-cell-read');
       if (totWas && totNow) totWas.innerHTML = totNow.innerHTML;
       var count = map.querySelector('.amap-head > .amap-note');
-      if (count) count.textContent = (map.querySelectorAll('details.amap-country[data-country]').length || map.querySelectorAll('.aov-block').length) + ' countries · numbers from ' + AMAP_SOURCE;
+      if (count) count.textContent = map.querySelectorAll('details.amap-country[data-country]').length + ' countries · numbers from ' + AMAP_SOURCE;
       if (typeof amapWatchOpen === 'function') amapWatchOpen();
       if (typeof amapSearchApply === 'function') amapSearchApply();
       if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627
@@ -17489,7 +17080,7 @@ document.addEventListener('click', function (e) {
 
 /* ── Кампании страны: одна командная таблица под списком аккаунтов (ACL-1800) ─────
    Компонент `_campaign_table.html` (`hcMount`) стоит в блоке каждой страны — и в карте
-   аккаунтов на Home, и на странице страны. Это та же таблица Campaign > Ad set > Ad с
+   аккаунтов при сравнении периодов, и на странице страны. Это та же таблица Campaign > Ad set > Ad с
    командами и подтверждением; аккаунты страны стоят в ней полосами, у каждой своя
    кнопка «Read campaigns». Прежний список «in the account», который рисовался из
    чтения спенда, убран: отдельной секции кампаний на Home тоже нет.
@@ -17528,7 +17119,7 @@ function amapCampaignTree(grid, accounts) {
     var child = document.createElement('tr');
     child.className = 'hc-acct-child'; child.hidden = true;
     var td = document.createElement('td');
-    td.colSpan = row.querySelectorAll(':scope > td:not([hidden])').length;   // спрятанная ячейка (снимок списка на Home) колонку не занимает
+    td.colSpan = row.querySelectorAll(':scope > td:not([hidden])').length;   // a hidden cell takes no column
     td.innerHTML = '<div class="hc hc-embed"><div class="hc-frame"><div class="hc-top" aria-hidden="true"><div></div></div>' +
       '<div class="hc-scroll" tabindex="0" role="region"><table class="hc-table"></table></div></div></div>';
     child.appendChild(td);
@@ -17560,11 +17151,11 @@ function amapCampaignMount(host) {
   host.dataset.periodTo = per.to || '';
   host.dataset.periodSpan = per.span || '';
   var seen = {}, accounts = [];
-  scope.querySelectorAll('table.amap-grid td.amap-list[data-account], table.aov-table td.amap-list[data-account]').forEach(function (c) {
+  scope.querySelectorAll('table.amap-grid td.amap-list[data-account]').forEach(function (c) {
     var a = c.dataset.account;
     if (a && !seen[a]) { seen[a] = true; accounts.push(a); }
   });
-  var grid = scope.querySelector('table.amap-grid, table.aov-table');
+  var grid = scope.querySelector('table.amap-grid');
   host._hc = window.hcMount(host, {seed: [{country: host.dataset.country || '', accounts: accounts}],
                                    rows: grid ? amapCampaignTree(grid, accounts) : {}});
   host._hc.ready = host._hc.init();
@@ -17585,27 +17176,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && window.A
   /* `toggle` не всплывает — слушаем на погружении (так же, как раньше слушали ширины дерева). */
   document.addEventListener('toggle', function () { setTimeout(amapCampaignMountVisible, 0); }, true);
   document.addEventListener('acl:viewchange', function () { setTimeout(amapCampaignMountVisible, 0); });
-}
-
-/* «Read campaigns in <Country>»: аккаунты страны по очереди, одним нажатием. */
-function amapReadCampaigns(btn) {
-  var per = typeof amapPeriod === 'function' ? amapPeriod() : {};
-  if (!per.from || per.span === 'all') {
-    btn.title = 'Select dates to read campaigns; Maximum is not supported';
-    return;
-  }
-  var scope = btn.closest('details.amap-country') || btn.closest('.amap');
-  var host = scope && scope.querySelector('.amap-campaigns');
-  var inst = host && amapCampaignMount(host);
-  if (!inst || (typeof window.hcReadBusy === 'function' && window.hcReadBusy())) return;
-  var label = btn.textContent;
-  btn.disabled = true;
-  Promise.resolve(inst.ready).then(function () {
-    return inst.readAll(function (n, of) { btn.textContent = 'Reading campaigns ' + n + ' of ' + of + '…'; });
-  }).then(function () {}, function () {}).then(function () {
-    btn.textContent = label;
-    btn.disabled = false;
-  });
 }
 
 function amapPollSpend(account, cell, btn, tries, per, pressed) {
@@ -18137,7 +17707,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     document.dispatchEvent(new CustomEvent('acl:note-state', { detail: { kind: kind, key: key, text: text, error: error || '' } }));
   }
   function why(e) { return e && e.status ? e.message : 'Could not reach the dashboard.'; }
-  window.aclAccountNotes = { failed: function (account) { return failed['account|' + account]; } };
+  window.aclAccountNotes = { failed: function (key, kind) { return failed[(kind || 'account') + '|' + key]; } };
   var pop = null, toast = null, cur = null, saving = 0, hideTimer = null, toastTimer = null;
   // cur: {kind, label, original, cell, conflict, busy, sent, again}; undo: то, что вернёт Undo (одна запись за раз)
   var undo = null;
@@ -18170,14 +17740,19 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     asideTimer = setTimeout(function () { aside.hidden = true; }, 15000);
   }
 
-  function post(kind, label, text, ifEmpty, was) {
+  // ACL-3635: `team` — заметка аккаунта команды: `key` — назначение, заметка лежит у байера.
+  function post(kind, label, text, ifEmpty, was, key) {
+    if (kind === 'team') return send('/api/team-accounts/note', { assignment_ref: key, text: text, was: was || '' });
     var body = { text: text }; body[kind] = label;
     if (ifEmpty) body.if_empty = true;
     if (was !== undefined) body.was = was;
+    return send('/api/account-notes', body);
+  }
+  function send(url, body) {
     var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 30000);      // no answer: not saved, the text stays
-    return fetch('/api/account-notes', {
+    return fetch(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: stop.signal
-    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok && j.ok, j: j, status: r.status }; }); })
+    }).then(function (r) { return r.json().then(function (j) { if (j && typeof j.note === 'string') j.text = j.note; return { ok: r.ok && j.ok, j: j, status: r.status }; }); })
       .finally(function () { clearTimeout(timer); })
       .then(function (res) { if (!res.ok) { var e = new Error((res.j && res.j.error) || 'failed'); e.status = res.status; if (res.j) e.current = res.j.text; throw e; } if (res.j && res.j.warning) notifyAside(res.j.warning); return res.j; });
   }
@@ -18273,7 +17848,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     if (text === c.original) { letGo(c); return Promise.resolve(); }
     state('Saving', false);
     sending(c, text);
-    return post(c.kind, c.label, text, false, c.original).then(function (j) {
+    return post(c.kind, c.label, text, false, c.original, c.key).then(function (j) {
       settled(c);
       saved(c, j.key || c.key, j.text || '');
     }, function (err) {
@@ -18285,7 +17860,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
 
   function showToast(c, previous) {
     if (!toast) { toast = document.createElement('div'); toast.className = 'amap-note-toast'; toast.setAttribute('role', 'status'); document.body.appendChild(toast); }
-    undo = { kind: c.kind, label: c.label, previous: previous };
+    undo = { kind: c.kind, label: c.label, key: c.key, previous: previous };
     toast.hidden = false; toast.textContent = 'Deleted \u2014 ';
     var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Undo'; toast.appendChild(b);
     clearTimeout(toastTimer);
@@ -18296,8 +17871,8 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
       clearTimeout(toastTimer);
       saving += 1;
       // if_empty: сервер вернёт заметку, только если её по-прежнему нет.
-      post(u.kind, u.label, u.previous, true).then(function (j) {
-        paint(u.kind, j.key || u.label, j.text || ''); hideToast();
+      post(u.kind, u.label, u.previous, true, undefined, u.key).then(function (j) {
+        paint(u.kind, j.key || (u.kind === 'team' ? u.key : u.label), j.text || ''); hideToast();
       }).catch(function (err) {
         if (err && err.status === 409) { hideToast(); return; } // успели написать заново — молча
         toast.textContent = 'Undo failed'; toastTimer = setTimeout(hideToast, 3000);
@@ -18309,7 +17884,7 @@ async function amapSend(body, msgEl, errorAnchor, onOk) {
     if (!cur || cur.busy) return;
     var c = cur, field = pop.querySelector('textarea').value, previous = c.original || field;
     sending(c, field);
-    post(c.kind, c.label, '', false, c.original).then(function (j) {
+    post(c.kind, c.label, '', false, c.original, c.key).then(function (j) {
       settled(c);
       saved(c, j.key || c.key, '');
       if (previous.trim()) showToast(c, previous);

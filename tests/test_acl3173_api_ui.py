@@ -152,13 +152,17 @@ def test_report_includes_the_partial_only_behind_the_web_check():
 
 
 @pytest.mark.parametrize("needle", [
-    "if (d.profile && window.aclBuyerHold) wrap.appendChild(window.aclBuyerHold.slot(d.name));",       # Home card
-    "if (window.aclBuyerHold && a) act.appendChild(window.aclBuyerHold.slot(a));",                     # Home row
+    "if (window.aclBuyerHold && a) act.appendChild(window.aclBuyerHold.slot(a));",                     # Rules and history row
     "(bhAcc ? window.aclBuyerHold.slotHtml(bhAcc) : '')",                                             # Pre-flight
     "window.aclBuyerHold.slotHtml(job.account_label, job.job_id || '')",                              # kept window
 ])
 def test_every_place_has_its_slot(needle):
     assert needle in REPORT.read_text(encoding="utf-8")
+
+
+def test_the_home_feed_has_its_slot():
+    feed = (REPORT.parent.parent / "static" / "company_traffic.js").read_text(encoding="utf-8")
+    assert "window.aclBuyerHold.slot(node._account)" in feed
 
 
 def test_preflight_slot_sits_next_to_check_with_meta():

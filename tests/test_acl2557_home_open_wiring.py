@@ -10,8 +10,7 @@ sys.path.insert(0, str(ROOT))
 from src.web import account_links as links  # noqa: E402
 from tests import _home_overview_site as site  # noqa: E402
 
-HOME = (ROOT / "src" / "web" / "templates" / "_home_accounts.html").read_text(encoding="utf-8")
-REPORT = (ROOT / "src" / "web" / "templates" / "report.html").read_text(encoding="utf-8")
+FEED_JS = (ROOT / "src" / "web" / "static" / "company_traffic.js").read_text(encoding="utf-8")
 WARM_JS = (ROOT / "src" / "web" / "static" / "warm_sessions.js").read_text(encoding="utf-8")
 APP = (ROOT / "src" / "web" / "app.py").read_text(encoding="utf-8")
 
@@ -39,23 +38,13 @@ def test_rows_know_whether_the_account_has_a_profile(monkeypatch, tmp_path):
     assert rows["Facebook_DQ-217"]["has_profile"] is False
 
 
-def test_button_is_rendered_only_for_accounts_with_a_profile(monkeypatch, tmp_path):
-    amap, _web = build(monkeypatch, tmp_path)
-    html = site.page_html(amap)
-    assert html.count('data-aov-open="Facebook_DQ-214"') == 1
-    assert 'data-aov-open="Facebook_DQ-217"' not in html
-    assert html.count('data-profile="1"') == 1             # плитка Compact: только у аккаунта с профилем
-    assert "hidden>Open</button>" in html                  # кнопка скрыта, пока страница не узнала про API
-
-
 def test_home_reuses_the_manage_open_path_without_a_new_route():
     # тот же POST /warm/open с confirm_reopen, никаких новых маршрутов под Home
     assert "post('/warm/open', { accounts: [account], confirm_reopen: confirmed === true })" in WARM_JS
     assert "'/warm/job/'" in WARM_JS and "open_by_hand" in WARM_JS
     assert "/home/open" not in APP and "/home/open" not in WARM_JS
-    # поповер плитки получает кнопку только для плитки с профилем
-    assert "if (d.profile)" in REPORT and "data-aov-open" in REPORT
-    assert "data-aov-open" in HOME and "{% if r.has_profile %}" in HOME
+    # the feed draws the button only for an account with a profile
+    assert "!profile ? '' : openControl(name, entry.key)" in FEED_JS and "data-aov-open" in FEED_JS
 
 
 def test_home_open_has_no_timers_on_live_accounts():

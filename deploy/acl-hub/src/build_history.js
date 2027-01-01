@@ -31,7 +31,8 @@ export const RECORD = {
   ...some("build_id published_at account_name ad_account_id country asset partial source read_at"), omitted_fields: [T],
   missing_fields: [T],
   campaign: { ...some("id name base_name builder_name bid_strategy target_cpa"), budget: some("level type amount currency") },
-  ad_sets: [{ ...AUDIENCE, ...some("id page_id pixel_id language"), ads: [{
+  // ACL-3691: из sent наружу идёт только ставка (в младших единицах валюты), остальные поля Meta остаются в Hub.
+  ad_sets: [{ ...AUDIENCE, ...some("id page_id pixel_id language"), sent: some("bid_amount"), ads: [{
     ...some("id index name kind file file_ref file_md5 button"), primary_texts: [T], headlines: [T], descriptions: [T],
   }] }],
   form: { fields: ANY, shown: ANY, hint: T, hints: [T], ads: T },

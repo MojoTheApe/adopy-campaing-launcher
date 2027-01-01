@@ -80,8 +80,11 @@ def test_the_dead_end_text_is_gone():
 def _render(virtual: bool):
     """Отрисовать карту с одной страной — настоящей или только из книги."""
     from src.web.app import templates
+    from src.web.period_compare import PeriodCompare
 
     # Окружение приложения, а не своё: оно знает все фильтры шаблона.
+    # ACL-3636: список стран Home рисует только при сравнении периодов.
+    earlier = PeriodCompare({"mode": "prev", "date_from": "2026-01-01", "date_to": "2026-01-02"}, {}, None)
     country = {
         "country": "Guatemala", "key": "" if virtual else "GT", "virtual": virtual,
         "rows": [], "spend": 1894, "deposits": 4, "leads": 82,
@@ -90,7 +93,7 @@ def _render(virtual: bool):
     return templates.env.get_template("_account_map.html").render(
         amap={"countries": [country], "available": [], "all_accounts": ["FacebookDQ438"],
               "dates": [], "date_from": "", "date_to": "", "span": ""},
-        mlx={"A": "Inhouse", "B": "Agency"},
+        compare=earlier, mlx={"A": "Inhouse", "B": "Agency"},
     )
 
 

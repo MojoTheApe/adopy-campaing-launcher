@@ -147,8 +147,8 @@ def test_a_lead_sees_campaigns_status_note_and_read_time_of_a_member(cfg, client
     assert code == 200 and data["ok"]
     got = by_ref(data)[BUYER_ROW["assignment_ref"]]
     assert got == {"assignment_ref": BUYER_ROW["assignment_ref"], "account_name": "Demo One", "own": False,
-                   "note": "call them", "saved_at": "2026-12-01T08:00:00+00:00",
-                   "status": {"account_status": 1, "failed": {"code": "rate_limited", "stop": "rate_limited",
+                   "owner": BUYER, "ready": True, "note_doubt": "", "note": "call them", "saved_at": "2026-12-01T08:00:00+00:00",
+                   "status": {"account_status": 1, "disable_reason": None, "failed": {"code": "rate_limited", "stop": "rate_limited",
                                                               "at": "2026-12-02T09:00:00+00:00"}},
                    "counts": {"campaigns": 1, "adsets": 1, "ads": 2}}
     assert by_ref(data)[LEAD_ROW["assignment_ref"]]["own"] is True
@@ -175,7 +175,7 @@ def test_a_never_read_account_is_listed_and_no_folder_appears(cfg, client):
     code, data = call(client, "/team/accounts", LEAD)
     got = by_ref(data)[MATE_ROW["assignment_ref"]]
     assert code == 200 and got["saved_at"] is None and got["note"] == "" and got["counts"] is None
-    assert got["status"] == {"account_status": None, "failed": None}
+    assert got["status"] == {"account_status": None, "disable_reason": None, "failed": None}
     code, data = call(client, "/team/inventory", LEAD, {"assignment_ref": MATE_ROW["assignment_ref"]})
     assert code == 200 and data["snapshot"] is None and data["saved_at"] is None
     code, _ = call(client, "/team/note", LEAD, {"assignment_ref": MATE_ROW["assignment_ref"], "text": "", "was": ""})

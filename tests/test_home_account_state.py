@@ -65,14 +65,13 @@ def test_short_reason():
     assert A.short_reason("", "whatever") == "problem"
 
 
-def test_counts_and_sort():
+def test_counts():
     rows = [
         {"account": "b", "spend": 5, "state": {"key": "unknown"}},
         {"account": "a", "spend": 1, "state": {"key": "active"}},
         {"account": "c", "spend": 9, "state": {"key": "active"}},
         {"account": "d", "spend": 0, "state": {"key": "issue"}},
     ]
-    assert [r["account"] for r in A.sort_rows(rows)] == ["c", "a", "d", "b"]
     c = A.state_counts(r["state"] for r in rows)
     assert c == {"active": 2, "issue": 1, "dead": 0, "new": 0, "unknown": 1, "all": 4}
 
