@@ -292,6 +292,7 @@ def dry_run_result(outcome: Outcome) -> dict[str, Any]:
     failure = outcome.failure if outcome.error else None
     return {
         "campaign_name": outcome.campaign_name, "published_as": _published_as(outcome),
+        "name_reason": dict(outcome.name_reason),
         "backend": "api", "dry_run": True, "status": "",
         "success": ok, "publishable": False,
         "warnings": list(outcome.warnings) + (["Dry run: nothing was created"] if ok else []),
