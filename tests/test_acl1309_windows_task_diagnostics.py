@@ -56,10 +56,10 @@ def test_every_actual_flushed_phase_survives_timeout_redacted(monkeypatch):
     assert len(phases) > 30
     for phase in phases:
         def timeout(command, **kwargs):
-            assert kwargs["timeout"] == 30
+            assert kwargs["timeout"] == 90
             assert "synthetic-private-password" not in str(command)
             assert json.loads(kwargs["input"])["password"] == "synthetic-private-password"
-            raise subprocess.TimeoutExpired(command, 30, stderr=(
+            raise subprocess.TimeoutExpired(command, 90, stderr=(
                 "ACL2063_TASK_PHASE:powershell.begin\nACL2063_TASK_PHASE:" + phase +
                 "\nuntrusted synthetic-private-password\nACL2063_TASK_PHASE:synthetic-private-password\n").encode())
         monkeypatch.setattr(subprocess, "run", timeout)
