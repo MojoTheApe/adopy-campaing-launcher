@@ -139,6 +139,15 @@ class MultiloginLauncher:
         from src.web import buyer_holds
 
         buyer_holds.check_profile_id(profile_id, "multilogin start")
+        # ACL-3639: данные профиля на этой машине называют его слот — в другом слоте его не открываем.
+        from src.web import mlx_slots
+
+        own_slot = mlx_slots.profile_binding(profile_id)[1]
+        used_slot = getattr(self.config, "instance_id", "")
+        if own_slot and used_slot and own_slot != used_slot:
+            raise MultiloginLauncherError(
+                f"This Multilogin profile belongs to slot {own_slot}, and the account is set to slot {used_slot}. "
+                "Connect the account again in Accounts.")
         headless_str = 'true' if headless else 'false'
         resolved_folder = (folder_id or "").strip() or None
 
@@ -206,6 +215,11 @@ class MultiloginLauncher:
                         folder_id=resolved_folder or "",
                         port=running_port,
                     )
+            if r.status_code == 404:
+                log.warning("Multilogin start HTTP 404 for profile %s: %s", profile_id, r.text[:500])
+                raise MultiloginLauncherError(
+                    "This Multilogin profile was removed or belongs to another workspace. "
+                    "Find it by name in Accounts and connect it again.", status=404, error_code=error_code)
             raise MultiloginLauncherError(f"Start profile failed HTTP {r.status_code}: {msg}",
                                           status=r.status_code, error_code=error_code)
 

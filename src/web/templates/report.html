@@ -28964,7 +28964,9 @@ function aclPickerSearchAll(text, insts) {
     accs.forEach(function (a) {
       var pill = a.connected
         ? '<span class="acc-pill ok">connected</span>'
+        /* ACL-3639: в Web сервер называет недостающее словами и говорит, что сделать. */
         : '<span class="acc-pill todo">missing: ' + esc(a.missing.join(', ')) + '</span>';
+      if (!a.connected && a.missing_text) pill = '<span class="acc-pill todo">' + esc(a.missing_text) + '</span>';
       var local = a.local_only ? ' <span class="acc-pill local">only here</span>' : '';
       html += '<tr data-label="' + esc(a.label) + '">'
         /* Галочка у каждой строки: выбирают и убирают одинаково, а

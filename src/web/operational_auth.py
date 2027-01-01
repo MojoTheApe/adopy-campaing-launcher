@@ -385,7 +385,39 @@ def project_account(assignment_ref: str) -> dict:
         return {"ok": True, "changed": bool(result.get("changed"))}
 
 
+_BINDING_NAMES = {"ad_account_id": "ad account number", "profile_id": "Multilogin profile",
+                  "folder_id": "Multilogin folder", "multilogin_instance": "Multilogin slot"}
+
+
+def missing_fields(row: dict) -> list[str]:
+    """ACL-3639: what of the connection is empty in the Hub row."""
+    return [field for field in _BINDING_NAMES if not _text(row.get(field))]
+
+
+def missing_message(missing: list[str]) -> str:
+    """What is missing and what to do, in the person's words."""
+    steps = []
+    if "profile_id" in missing:
+        steps.append("connect the Multilogin profile in Accounts")
+    if "folder_id" in missing or "multilogin_instance" in missing:
+        steps.append("open ACL on the computer that has this Multilogin profile, signed in to its Multilogin "
+                     "workspace, so it can fill them in")
+    if "ad_account_id" in missing:
+        steps.append("add the ad account number in Accounts")
+    todo = "; ".join(steps)
+    return (f"Missing: {', '.join(_BINDING_NAMES[f] for f in missing)}. "
+            f"{todo[:1].upper()}{todo[1:]}.")
+
+
+def _refuse_missing(row: dict, *, allow: tuple[str, ...] = ()) -> None:
+    missing = [field for field in missing_fields(row) if field not in allow]
+    if missing:
+        # Пустой слот не равен A: без этой проверки `_instance` подставил бы A.
+        raise Denied(403, "This account is not ready. " + missing_message(missing))
+
+
 def _grant(data: dict, row: dict) -> Grant:
+    _refuse_missing(row)
     if (row.get("ready") is not True or not _canonical(row.get("canonical_id"))
             or _canonical(row.get("ad_account_id")) != row.get("canonical_id")
             or not _profile_id(row.get("profile_id")) or not _valid_binding(row.get("folder_id"))
@@ -402,6 +434,7 @@ def _profile_grant(data: dict, row: dict) -> Grant:
     """A ready account, or one whose linked profile may be opened only to read its ad account number."""
     if row.get("ready") is True or row.get("preparable") is not True:
         return _grant(data, row)
+    _refuse_missing(row, allow=("ad_account_id",))
     if (_text(row.get("ad_account_id")) or not _profile_id(row.get("profile_id"))
             or not _valid_binding(row.get("folder_id")) or not _instance(row.get("multilogin_instance"))
             or not _text(row.get("user_email")) or not re.fullmatch(r"[0-9a-f]{64}", _text(row.get("assignment_ref")))):
@@ -582,6 +615,7 @@ def visible_grants() -> dict[str, Grant] | None:
     # ACL-3592: the accounts assigned to the person, also when a colleague's row of a shared account was picked above.
     grants.own_rows = [row for row in _all_rows(data) if row.get("user_email") == actor["email"]]
     grants.own = _keys(grants.own_rows)
+    grants.missing = {account_key(row.get("account_name")): missing_fields(row) for row in _rows(data)}
     return grants
 
 

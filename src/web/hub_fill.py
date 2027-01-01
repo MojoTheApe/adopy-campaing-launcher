@@ -1,7 +1,8 @@
 """ACL-3603: connection fields this computer knows and the Hub row of the same person does not have.
 
 Runs before the Hub list is merged into the map, through the existing `POST /v1/my-accounts/binding`. Only fields that
-are empty in the Hub are sent. A row whose profile or ad account differs from the Hub is another connection: nothing of
+are empty in the Hub are sent. ACL-3639: a folder and a slot nobody has filled are read from the profile's data
+on this computer. A row whose profile or ad account differs from the Hub is another connection: nothing of
 it is sent. The Hub writes a shared account for everybody at once, so a value a visible colleague already has differently
 is not sent either; for a colleague this person cannot see, the Hub itself refuses.
 """
@@ -14,7 +15,7 @@ import os
 from pathlib import Path
 
 from config import signed_in
-from src.web import account_move, user_accounts as ua
+from src.web import account_move, mlx_slots, user_accounts as ua
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +46,11 @@ def _stamp() -> list:
 
 
 def map_changed() -> bool:
-    """The map was written after the last comparison, so an unchanged Hub list has to be compared again."""
-    return ua._load_json(ua._own(STATE_FILE)).get("map") != _stamp()
+    """The map was written after the last comparison, or a profile that lacked data now has it (ACL-3639), so an
+    unchanged Hub list has to be compared again."""
+    state = ua._load_json(ua._own(STATE_FILE))
+    return state.get("map") != _stamp() or any(
+        list(mlx_slots.profile_binding(p)) != seen for p, seen in (state.get("unfinished") or {}).items())
 
 
 def remember_map() -> None:
@@ -67,7 +71,7 @@ def _pairs(accounts: list) -> list[tuple[dict, dict]]:
         with open(_map_path(), encoding="utf-8-sig", newline="") as f:
             rows = [r for r in csv.DictReader(f) if (r.get("account_name") or "").strip()]
     except OSError:
-        return []
+        rows = []
     hub = {str(a.get("account_name") or "").strip(): a for a in accounts
            if isinstance(a, dict) and str(a.get("account_name") or "").strip() and not a.get("removed_at")}
     found: dict[str, list[dict]] = {}
@@ -79,7 +83,31 @@ def _pairs(accounts: list) -> list[tuple[dict, dict]]:
         own = [r for r in here if ua._name_key(r["account_name"]) == ua._name_key(name)] or here
         if len(own) == 1:
             out.append((own[0], hub[name]))
-    return out
+    # ACL-3639: a Hub row this computer has no map row for yet can still be completed from its profile.
+    return out + [({"account_name": name}, row) for name, row in hub.items() if name not in found]
+
+
+def _from_profile(here: dict, there: dict, fields: dict) -> bool:
+    """Add the folder and slot that are empty here and in the Hub. False - the Hub row stays without one of them."""
+    profile = there["profile_id"] or here["profile_id"]
+    if not profile or (there["folder_id"] and there["multilogin_instance"]):
+        return True
+    folder, slot = mlx_slots.profile_binding(profile)
+    filled = there["multilogin_instance"] or here["multilogin_instance"]
+    if slot and filled and not _same("multilogin_instance", slot, filled):
+        # The filled slot contradicts the profile data: nothing is replaced, and nothing makes the row usable.
+        if not there["multilogin_instance"]:
+            fields.pop("multilogin_instance", None)
+        if not there["folder_id"]:
+            fields.pop("folder_id", None)
+        return False
+    if slot and not filled:
+        fields["multilogin_instance"] = slot
+    # The Hub reads an empty slot as A, so a folder never goes alone: without a slot the row must stay not ready.
+    if folder and not there["folder_id"] and not here["folder_id"] and (filled or slot):
+        fields["folder_id"] = folder
+    return bool((there["folder_id"] or fields.get("folder_id"))
+                and (there["multilogin_instance"] or fields.get("multilogin_instance")))
 
 
 def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> bool:
@@ -90,6 +118,7 @@ def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> boo
     waiting = {ua._name_key(r["account_name"]) for r in ua.load_pending(email)}
     email_id, aside = signed_in.person_id(email), []
     notes, todo, before = [], [], json.dumps(settled, sort_keys=True)
+    unfinished: dict[str, list[str]] = {}
     for row, hub in _pairs(accounts):
         name = ua._name_key(row["account_name"])
         if name in waiting:
@@ -101,6 +130,9 @@ def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> boo
         if not here["profile_id"]:
             fields.pop("folder_id", None)        # a slot or a folder says nothing without its profile
             fields.pop("multilogin_instance", None)
+        if not any(f in SHARED for f in differ) and not _from_profile(here, there, fields):
+            profile = there["profile_id"] or here["profile_id"]
+            unfinished[profile] = list(mlx_slots.profile_binding(profile))
         fields = {f: v for f, v in fields.items() if (settled.get(name) or {}).get(f) != v}
         if report and differ:
             notes.append({"account_name": row["account_name"], "reason": "differs", "error": "; ".join(
@@ -116,8 +148,8 @@ def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> boo
         account_move.set_aside(aside)            # the Hub value replaces these in the map
     complete = _send(http, key, email, todo, settled, notes) if todo else True
     ua.add_notes(email, notes)
-    if json.dumps(settled, sort_keys=True) != before:
-        _save({**state, "settled": settled})
+    if json.dumps(settled, sort_keys=True) != before or (state.get("unfinished") or {}) != unfinished:
+        _save({**state, "settled": settled, "unfinished": unfinished})
     return complete
 
 

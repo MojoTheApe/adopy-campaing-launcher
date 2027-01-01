@@ -17,6 +17,7 @@ token never leaves the machine) and answers three questions:
 from __future__ import annotations
 
 import os
+import re
 from typing import Mapping
 
 SLOTS = ("A", "B")
@@ -109,6 +110,35 @@ def other_slot_with(workspace: str, slot: str, env: Mapping[str, str] | None = N
     if want and has_token(other, env) and workspace_id(other, env) == want:
         return other
     return ""
+
+
+def profile_binding(profile_id: str) -> tuple[str, str]:
+    """(folder, slot) of a profile, read from its data on this computer: profiles/<workspace>/<folder>/<profile>.
+
+    No network. The slot is the one whose token was issued for that workspace; anything unclear (no data, several
+    places, no such token, both slots in one workspace) gives "" - it is never guessed (ACL-3639).
+    """
+    from config import paths
+    from src.fb_ads_rpa import mlx_profiles
+
+    pid = (profile_id or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", pid):
+        return "", ""
+    try:
+        found = [p for p in mlx_profiles._profiles_root().glob(f"*/*/{pid}") if p.is_dir()]
+    except OSError:
+        return "", ""
+    folders = {p.parent.name for p in found}
+    workspaces = {p.parent.parent.name.lower() for p in found}
+    folder = folders.pop() if len(folders) == 1 else ""
+    if len(folder) != 36 or folder.count("-") != 4:
+        folder = ""
+    if len(workspaces) != 1:
+        return folder, ""
+    paths.refresh_shared_multilogin()
+    workspace = workspaces.pop()
+    slots = [s for s in SLOTS if claim_workspace(s) == workspace]
+    return folder, slots[0] if len(slots) == 1 else ""
 
 
 def disconnect(slot: str) -> None:
