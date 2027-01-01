@@ -8,6 +8,7 @@
 import { json } from "./respond.js";
 import { sha256hex } from "./auth.js";
 import { actorFrom, canManage } from "./users.js";
+import { countriesOf } from "./countries.js";
 
 export const MAX_RANGE_DAYS = 120;          // столько хранятся снимки (snapshots.js RETENTION_DAYS)
 export const CAMPAIGN_DAYS = 14;
@@ -109,10 +110,10 @@ async function overviewBody(env, users, range) {
     const ACTIVE = `SELECT account_name FROM account_assignments WHERE removed_at IS NULL AND user_email ${IN_LIST}`;
     const [accounts, links, sums, latest] = await Promise.all([
       env.DB.prepare(
-        "SELECT a.user_email, a.account_name, a.ad_account_id, a.profile_id, a.folder_id, a.multilogin_instance, a.country "
-        + `FROM account_assignments a WHERE a.removed_at IS NULL AND a.user_email ${IN_LIST}`).bind(list).all(),
+        "SELECT a.user_email, a.account_name, a.ad_account_id, a.profile_id, a.folder_id, a.multilogin_instance, a.country, "
+        + `a.assigned_at FROM account_assignments a WHERE a.removed_at IS NULL AND a.user_email ${IN_LIST}`).bind(list).all(),
       env.DB.prepare(
-        `SELECT user_email, account_name, value FROM user_links WHERE kind = 'country' AND removed_at IS NULL AND user_email ${IN_LIST}`)
+        `SELECT user_email, account_name, value, removed_at FROM user_links WHERE kind = 'country' AND user_email ${IN_LIST}`)
         .bind(list).all(),
       // Цифры — сумма за период; NULL (дня без цифр) не считается.
       env.DB.prepare(
@@ -131,7 +132,7 @@ async function overviewBody(env, users, range) {
     for (const l of links.results) {
       const k = `${l.user_email}\n${lower(l.account_name)}`;
       if (!linksOf.has(k)) linksOf.set(k, []);
-      linksOf.get(k).push(l.value);
+      linksOf.get(k).push(l);
     }
     // country → buyer → [account]
     const grouped = new Map();
@@ -145,7 +146,7 @@ async function overviewBody(env, users, range) {
         spend: s ? money(Number(s.spend) || 0) : 0, leads: s ? Number(s.leads) || 0 : 0, ftd: s ? Number(s.ftd) || 0 : 0,
         snapshot_at: last ? last.at : null };
       const ccs = new Set();
-      for (const v of [a.country, ...(linksOf.get(`${a.user_email}\n${key}`) || [])]) {
+      for (const v of countriesOf(a, linksOf.get(`${a.user_email}\n${key}`) || [])) {
         const cc = String(v ?? "").trim().toUpperCase();
         if (cc) ccs.add(cc);
       }
