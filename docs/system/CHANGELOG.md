@@ -1,5 +1,49 @@
 # System history
 
+## ACL-3653 — A large campaign history is read in parts — 2026-12-31
+
+The Hub gives the campaign history of a country in one bounded answer, so for a large country the older campaigns were
+missing and their names were not shown on Home. `GET /v1/build-history` takes a `cursor` now and says with `next` where
+the following part begins; records that come in between do not change the parts of a reading that has begun. Home reads
+up to 10 parts for up to 20 seconds, and keeps at most about 32 MB of history in memory as JSON. When a part fails or the bound is reached, what was loaded is shown and `names` is
+`incomplete`; a failed part is asked again after 5 seconds. Without `cursor` the answer is the same as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2653).
+
+## ACL-3627 — Home: all accounts of the selected buyers in Company traffic — 2026-12-30
+
+Company traffic lists the accounts under each country, own accounts first, with their state, also those without
+spend. A country line has one dot per own account and "N my / M"; new My accounts buttons show own accounts by state;
+a new Compact view shows one chip per account and opens it in List. Totals moved to the end of the table. Own
+accounts and states come from the account map the page already builds; nothing new is asked of the Hub or Meta. My
+campaigns below is unchanged. In List "Check CPL" is now a button: a press shows the reason under it, so it can
+be read on a phone too. Traffic whose name fits two own accounts of one number is listed under its own name with
+the words "could be … or …" and is not counted as one more account. "Me" is only the signed-in person: a team member's
+account on the map of a lead, or another Workspace buyer on Desktop, does not become an own account.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2627).
+
+## ACL-3214 — An identical Stories / Reels copy publishes as one file — 2026-12-29
+
+A one-ad Website ad set with several texts is no longer refused when the Stories / Reels file has another path but
+the same bytes as the main file. It goes as one file carrying both placement labels, as the page already treats it.
+Files with different bytes and unreadable files behave as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2214).
+
+## ACL-3181 — The publish review says what changed and why a campaign is "copy N" — 2026-12-28
+
+The "Campaigns changed since this review" notice lists campaign, field, before and after. A "copy N" campaign
+names the campaign already on the account (created, status, whether it looks like an earlier ACL attempt), and
+the review states whether publishing now can create duplicates. Every changed field is listed (after six they fold).
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2181).
+
+## ACL-3135 — A Page restricted from advertising is named, not shown as a temporary block — 2026-12-28
+
+Meta's 368/1404155 is now a definite refusal of one Facebook Page: the stop names the Page and says to use
+another Page or appeal (https://fb.me/PageAdRestricted). It no longer pauses the account. "Automatic Facebook
+Page" skips that Page for the rest of the job and names both Pages. Instant Form campaigns keep their Page (the
+form belongs to it) and show the same stop if Meta refuses it.
+A profile Page refused at the Page check before creation is remembered the same way and gets the same stop.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2135).
+
 ## ACL-3651 — A country removed from an account does not come back — 2026-12-31
 
 The company account list and the team list of the Hub showed the country of the assignment also after the buyer had
