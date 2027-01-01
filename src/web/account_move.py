@@ -67,7 +67,7 @@ def leave_signed_out(email: str, hub: "dict | None") -> set[str]:
         mine = [str(a.get("account_name") or "") for a in listed if isinstance(a, dict) and not a.get("removed_at")]
     else:                                        # not changed since the last reading
         state = ua.load_state()
-        mine = [n for n in state["names"] if n not in state["sync_hidden"]]
+        mine = [n for n in state["names"] if not ua.is_removed(n)]
     mine += [r["account_name"] for r in ua.load_pending(email)]
     fresh = {ua._name_key(n) for n in new}
     with signed_in.settings_folder():
@@ -146,6 +146,10 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
         listed = [a for a in data["accounts"] if isinstance(a, dict) and str(a.get("account_name") or "").strip()]
         active = [str(a["account_name"]) for a in listed if not a.get("removed_at")]
         gone = [str(a["account_name"]) for a in listed if a.get("removed_at")]
+        # ACL-3601: an account an older version marked as hidden here and nobody has is removed, not offered. Its
+        # row is kept with the accounts that were not moved.
+        marked = [r for r in rows if hidden_accounts._key(r["account_name"]) in hidden
+                  and not ua.hub_name(active, r["account_name"])]
         offer = [r for r in rows if hidden_accounts._key(r["account_name"]) not in hidden
                  and not ua.hub_name(active, r["account_name"]) and not ua.hub_name(gone, r["account_name"])]
         # An account another person of this computer added and the Hub does not have yet is theirs.
@@ -169,7 +173,7 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
         if own_folder or claims:
             taken += kept
         if own_folder:
-            _leave_out(me, taken + [(r, "") for r in free])
+            _leave_out(me, taken + [(r, "") for r in free + marked])
         else:
             others = _listed_here()              # known to be somebody's: nothing to choose
             free = [r for r in free if ua._name_key(r["account_name"]) not in others]
@@ -266,7 +270,7 @@ def _still(links: list[dict], removed: "list[tuple[str, str, str]]") -> list[dic
 
 def _bring(columns: list[str], kept: list[dict], removed: "list[tuple[str, str, str]]") -> None:
     """Put accounts left on this computer into the person's own list, with everything saved about them."""
-    from src.web import account_links, hidden_accounts
+    from src.web import account_links
 
     _path, _columns, own = _read_map()
     have = [r["account_name"] for r in own]
@@ -281,8 +285,7 @@ def _bring(columns: list[str], kept: list[dict], removed: "list[tuple[str, str, 
     for k in kept:
         for x in _still(k["links"], removed):
             account_links.link(k["row"]["account_name"], x["kind"], x["value"], buyer="")
-        if hidden_accounts.is_hidden(k["row"]["account_name"]):
-            hidden_accounts.set_hidden(k["row"]["account_name"], False)
+    ua.restore(k["row"]["account_name"] for k in kept)
 
 
 def complete_offered(http: ua.Http, key: str, accounts: list) -> bool:

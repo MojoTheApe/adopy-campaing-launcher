@@ -451,6 +451,19 @@ def test_every_column_and_button_of_company_traffic_fits_without_scrolling(home,
     assert not cut, cut
 
 
+@pytest.mark.parametrize("width", [1366, 390])
+def test_a_campaign_name_goes_on_to_a_second_line_in_a_wider_font(home, width):
+    """The font of a Linux computer is wider than each one here, so the letters are spread."""
+    page = home(width=width, font='Verdana, sans-serif')
+    page.add_style_tag(content="#ct-root .ct-row b { letter-spacing: 1.5px; }")
+    site.open_accounts(page)
+    names = page.locator("#ct-body tr.ct-row td:first-child")
+    expect(names.first).to_be_visible()
+    assert names.evaluate_all("""all => all.filter(e => e.scrollWidth > e.clientWidth
+      || e.querySelector('b').scrollHeight > e.querySelector('b').clientHeight + 1 && getComputedStyle(e.querySelector('b')).display !== 'inline')
+      .map(e => e.innerText)""") == []
+
+
 @pytest.mark.parametrize("font", FONTS)
 @pytest.mark.parametrize("width", [1366, 1440, 1920])
 @pytest.mark.parametrize("currency", ["USD", "EUR"])

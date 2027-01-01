@@ -4,7 +4,7 @@
 // POST /v1/backfill — владелец переносит историю (OWNER_KEY).
 // GET  /api/*       — владелец читает события и выводы (OWNER_KEY).
 //
-// POST /v1/session, GET /v1/my-accounts, POST /v1/my-accounts/seed (ACL-2901), GET/POST /v1/my-settings (ACL-3040), GET /v1/library-access (ACL-2914), POST /v1/my-snapshots (ACL-3244), POST/GET /v1/builds, GET /v1/builds/<id> (ACL-3532), GET /v1/build-history (ACL-3534) — юзеры ACL (ключ юзера); /api/users, /api/assignments* — админ (ACL-2898), /api/assignments* ещё и тимлид для байеров из своего списка (ACL-3242).
+// POST /v1/session, GET /v1/my-accounts, POST /v1/my-accounts/seed (ACL-2901), POST /v1/my-accounts/remove и /api/hidden-conversion (ACL-3601), GET/POST /v1/my-settings (ACL-3040), GET /v1/library-access (ACL-2914), POST /v1/my-snapshots (ACL-3244), POST/GET /v1/builds, GET /v1/builds/<id> (ACL-3532), GET /v1/build-history (ACL-3534) — юзеры ACL (ключ юзера); /api/users, /api/assignments* — админ (ACL-2898), /api/assignments* ещё и тимлид для байеров из своего списка (ACL-3242).
 // GET/POST /v1/my-watch, GET /v1/company-buyers — тимлид; GET/POST /api/watch?lead_email= — админ (ACL-3242).
 // GET /v1/company-teams — любой активный юзер: команды и имена байеров без email и ролей (ACL-3556).
 // GET /v1/company-accounts — любой активный юзер: назначенные аккаунты байеров со страной, без email, ролей и профилей (ACL-3633).
@@ -32,7 +32,8 @@ import { handleMySnapshots, pruneSnapshots } from "./snapshots.js";
 import { handleBuilds } from "./builds.js";
 import { handleBuildHistory } from "./build_history.js";
 import { handleOperationalState, handleOperationalEvent, handleOperationalAudit, pruneOperationalState } from "./operational_state.js";
-import { handleSelfAdd } from "./self_assign.js";
+import { handleSelfAdd, handleSelfRemove } from "./self_assign.js";
+import { handleHiddenConversion } from "./hidden_conversion.js";
 import { handleBiPush } from "./bi.js";
 import { handleAdminWatch, handleCompanyBuyers, handleMyWatch } from "./watch.js";
 import { handleTransfer } from "./transfer.js";
@@ -97,6 +98,8 @@ export default {
     if (method === "POST" && url.pathname === "/v1/my-accounts/seed") return handleSeed(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/add") return handleSelfAdd(request, env);
     if (method === "POST" && url.pathname === "/v1/my-accounts/binding") return handleBinding(request, env);
+    if (method === "POST" && url.pathname === "/v1/my-accounts/remove") return handleSelfRemove(request, env);
+    if (method === "POST" && url.pathname === "/api/hidden-conversion") return handleHiddenConversion(request, env);
     if (method === "GET" && url.pathname === "/v1/my-settings") return handleMySettings(request, env);
     if (method === "POST" && url.pathname === "/v1/my-settings") return handleMySettingsWrite(request, env);
     if (method === "GET" && url.pathname === "/v1/library-access") return handleLibraryAccess(request, env);

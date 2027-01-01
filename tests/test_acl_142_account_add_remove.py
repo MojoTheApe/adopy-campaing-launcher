@@ -89,6 +89,7 @@ def machine(tmp_path, monkeypatch):
     account_links.link("Acc A", "country", "Chile")
     account_links.link("Acc A", "country", "Peru")
     account_links.link("Acc B", "country", "Chile")
+    monkeypatch.setattr("src.web.user_accounts.me", lambda: "buyer@adopy.test")   # a removal belongs to a person
     with patch("src.web.app.get_ad_account_map_path", return_value=str(csv_path)):
         yield csv_path
 
@@ -113,10 +114,10 @@ def test_remove_from_acl_drops_the_row_and_every_placement(machine):
     assert account_links.values_for("Acc B", "country") == ["Chile"], "other accounts keep their place"
 
 
-def test_the_plain_map_removal_is_unchanged(machine):
+def test_removing_an_account_takes_it_out_of_every_country(machine):
     out = _remove({"account_name": "Acc A"})
-    assert out["ok"] and out["unlinked"] == []
-    assert account_links.values_for("Acc A", "country") == ["Chile", "Peru"]
+    assert out["ok"] and [u["value"] for u in out["unlinked"]] == ["Chile", "Peru"]
+    assert account_links.values_for("Acc A", "country") == []
 
 
 def test_the_country_row_offers_both_actions_in_plain_words():
@@ -195,6 +196,7 @@ def test_full_removal_then_reconnect_does_not_restore_old_placements(machine, mo
 
 
 def test_remove_from_acl_works_when_this_machine_has_no_map_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.web.user_accounts.me", lambda: "buyer@adopy.test")
     monkeypatch.setattr(account_links, "links_path", lambda: tmp_path / "account_links.csv")
     account_links.link("Orphan", "country", "Peru")
     with patch("src.web.app.get_ad_account_map_path", return_value=str(tmp_path / "missing.csv")):

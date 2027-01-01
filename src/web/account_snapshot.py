@@ -213,7 +213,8 @@ def send(items: list[dict], df, *, http=None, today: date | None = None) -> dict
     synced = ua.load_state()
     etag = synced["etag"]
     # Сначала дёшево, по файлу синхронизации: аккаунты, добавленные только на этой машине, не идут дальше.
-    known = {n.casefold() for n in synced["names"]} - {n.casefold() for n in synced["sync_hidden"]}
+    removed = ua.removed_keys()
+    known = {n.casefold() for n in synced["names"] if not ua.is_removed(n, removed)}
     skip = set(state["skip"]) | {k for k, v in state["inactive"].items() if v == etag}
     rows = []
     hub_names = [n for n in synced["names"] if n.casefold() in known]
