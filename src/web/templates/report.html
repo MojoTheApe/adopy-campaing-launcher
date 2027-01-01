@@ -11173,6 +11173,33 @@ window.cbTree = (function () {
       + '</div>';
   }
 
+  /* ACL-3654: кнопки рейла пересоздаются при перерисовке — запоминаем, на какой стоял
+     фокус, и возвращаем его на такую же, только если он никуда больше не перешёл. */
+  /* Перерисовка с фокусом на кнопке каждый раз чуть сдвигала список, поэтому на это время якорь прокрутки
+     выключен. Только на два кадра: потом подпись, выросшая выше видимой части, не должна двигать строки. */
+  var anchorFrame = 0;
+  function holdScroll() {
+    cancelAnimationFrame(anchorFrame);
+    body.style.overflowAnchor = 'none';
+    anchorFrame = requestAnimationFrame(function () {
+      anchorFrame = requestAnimationFrame(function () { body.style.overflowAnchor = ''; });
+    });
+  }
+  function railKey() {
+    var a = document.activeElement;
+    if (!a || !body.contains(a) || connectHost.contains(a) || !a.matches('button, input[type="checkbox"]')) return '';
+    function attr(el, n) { return el.hasAttribute(n) ? '[' + n + '="' + CSS.escape(el.getAttribute(n)) + '"]' : ''; }
+    holdScroll();
+    var box = a.closest('.cbd-camp') || a.closest('.cbd-acc');
+    return (box ? attr(box, box.classList.contains('cbd-camp') ? 'data-camp' : 'data-acc') + ' ' : '')
+      + '.' + CSS.escape(a.classList[0]) + attr(a, 'data-set') + attr(a, 'data-country');
+  }
+  function railRestore(key) {
+    var a = document.activeElement;
+    var b = key && (!a || a === document.body) && body.querySelector(key);
+    if (b) b.focus({ preventScroll: true });
+  }
+
   function paint() {
     /* ACL-1345: пока тащат карточку, дерево не перерисовывается (опрос сборки
        каждые 3 с убил бы перетаскивание); перерисовка - после dragend. */
@@ -11182,6 +11209,7 @@ window.cbTree = (function () {
     var focused = document.activeElement;
     var keepFocus = focused && (host.contains(focused) || connectHost.contains(focused));
     var selection = keepFocus ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+    var rail = railKey();
     /* ACL-3007: открытое поле имени переживает перерисовку: узел снимается и ставится на
        место в новом дереве с тем, что уже набрано (blur на время снятия не сохраняет). */
     var editing = body.querySelector('.cb-name-edit');
@@ -11273,6 +11301,7 @@ window.cbTree = (function () {
       }
       cbdPlaceDropdowns();
     }
+    railRestore(rail);
     refocusRail();
   }
 
@@ -13102,7 +13131,11 @@ window.cbTree = (function () {
     var setsEl = card.querySelector('.cbd-sets');
     if (setsEl) {
       var setsHtmlNow = setsHtml(c);
-      if (setsEl.innerHTML !== setsHtmlNow) setsEl.innerHTML = setsHtmlNow;
+      if (setsEl.innerHTML !== setsHtmlNow) {
+        var rail = railKey();
+        setsEl.innerHTML = setsHtmlNow;
+        railRestore(rail);
+      }
     }
     var metaEl = card.querySelector('.cbd-camp-meta');
     if (metaEl) metaEl.textContent = L.campMeta(c);
