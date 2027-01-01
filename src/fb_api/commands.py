@@ -623,6 +623,7 @@ def execute(store: OperationStore, open_session: OpenSession, *, revision_id: st
         op["idempotency_key"] = key
         op["state"] = RUNNING
         op["message"] = "Re-reading current values"
+        op["confirmed_at"] = store.now_iso(store.clock())     # ACL-3656: «последний» — по подтверждению, не по превью
         if after_write is not None or on_stale is not None or after_release is not None:
             op["refresh_pending"] = True
         for item in op["affected"]:

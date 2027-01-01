@@ -18,6 +18,8 @@ KEY_HEADER = "x-acl-user-key"
 NOTE_UNKNOWN_MESSAGE = "It is not known whether the note was saved. Refresh the page before you write it again."
 #: Шлюз сам ждёт Hub до 10 секунд и файл заметок до 5.
 TIMEOUT_S = 20.0
+#: ACL-3656: без имён кампании и история показываются всё равно — долго их не ждут.
+CHANGES_TIMEOUT_S = 5.0
 
 
 def _remote():
@@ -37,7 +39,7 @@ def call(path: str, body: dict) -> tuple[int, dict]:
     try:
         remote = _remote()
         status, data = remote._http_post(path, body, headers={KEY_HEADER: key},  # noqa: SLF001
-                                         timeout=TIMEOUT_S)
+                                         timeout=CHANGES_TIMEOUT_S if path == "/team/changes" else TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 - шлюз недоступен или клиента нет
         log.warning("Team data: the gateway did not answer (%s)", type(exc).__name__)
         return 503, {"ok": False, "error": NOTE_UNKNOWN_MESSAGE if path == "/team/note" else UNAVAILABLE_MESSAGE}
@@ -89,6 +91,16 @@ def listed() -> tuple[int, dict]:
         item["key"] = account_names.account_key(item["account_name"])
         item["state"] = _state(item)
     return 200, {"ok": True, "accounts": items}
+
+
+def changes(**which) -> list[dict] | None:
+    """ACL-3656: the campaign commands of everybody in one account (``assignment_ref``, or ``account`` for an own one).
+
+    Only on the website. None: they could not be read (no answer, a refusal, an older gateway)."""
+    if not web_child.is_web_child():
+        return []
+    status, data = call("/team/changes", which)
+    return data.get("changes") or [] if status == 200 and data.get("ok") else None
 
 
 def saved_list(ref: str, account: str):

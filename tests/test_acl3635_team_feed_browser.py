@@ -50,6 +50,7 @@ class Stand(managed.Stand):
         self.warm, self.note_answer = {}, None
         self.hold, self.taken, self.closed = {"known": True, "held": False}, [], None
         self.window_open = False
+        self.history_more = {}                  # ACL-3656: what else the history answer says
         for key in ("campaigns", "adsets", "ads"):
             for x in self.data[key]:
                 x["account"] = TEAM
@@ -104,7 +105,7 @@ class Stand(managed.Stand):
                 "status_note": "The status is updated when the buyer's page reads the account."}}})
         if path == "/campaign-commands/history":
             assert query == {"account": [TEAM]}
-            return r.fulfill(json={"ok": True, "entries": self.history})
+            return r.fulfill(json={"ok": True, "entries": self.history, **self.history_more})
         return super().route(r)
 
 
@@ -195,9 +196,44 @@ def test_a_team_account_has_the_history_only(feed):
     acts(page, TEAM, "Peru")
     box = opened(page, TEAM, "Peru")
     box.get_by_role("button", name="History", exact=True).click()
-    expect(dialog(page)).to_contain_text("Changes you made")
+    expect(dialog(page)).to_contain_text("History of changes")
     expect(dialog(page).locator("li")).to_have_count(1)
     expect(dialog(page).locator(".hc")).to_have_count(0)
+    assert not page.errors, page.errors
+
+
+def test_the_row_and_the_history_name_another_person(feed):
+    """ACL-3656: the name stands in the row and in the history, and leaves the row after the viewer's own change."""
+    def adjust(s):
+        s.data["campaigns"][0]["changed"] = {"by": "Nora Vale", "at": "2026-03-04T12:00:00Z"}
+        s.history = [{"created_at": "2026-03-04T12:00:00Z", "summary": "1 to change (status)", "state": "Succeeded",
+                      "by": "Nora Vale"},
+                     {"created_at": "2026-03-03T12:00:00Z", "summary": "older", "state": "Succeeded", "actor": "Some label"}]
+    page = feed(adjust=adjust)
+    acts(page, TEAM, "Peru")
+    box = opened(page, TEAM, "Peru")
+    first = row(box, page.served.data["campaigns"][0]["key"])
+    expect(first).to_contain_text("Changed by Nora Vale, 4 Mar")
+    expect(box.get_by_text("Changed by")).to_have_count(1)
+    box.get_by_role("button", name="History", exact=True).click()
+    expect(dialog(page).locator("li").first).to_contain_text("by Nora Vale")
+    expect(dialog(page).locator("li").nth(1)).not_to_contain_text("Some label")
+    dialog(page).get_by_role("button", name="Close").click()
+    switch(box, "c:100001").click()
+    dialog(page).get_by_role("button", name="Confirm").click()
+    expect(switch(box, "c:100001")).to_have_attribute("aria-checked", "false")
+    expect(box.get_by_text("Changed by")).to_have_count(0)
+    assert not page.errors, page.errors
+
+
+def test_the_history_says_when_other_peoples_changes_could_not_be_read(feed):
+    def adjust(s):
+        s.history, s.history_more = [], {"others_unread": True}
+    page = feed(adjust=adjust)
+    acts(page, TEAM, "Peru")
+    opened(page, TEAM, "Peru").get_by_role("button", name="History", exact=True).click()
+    expect(dialog(page).locator("li")).to_have_text(["Changes made by other people could not be read."])
+    expect(dialog(page)).not_to_contain_text("Nothing has been changed")
     assert not page.errors, page.errors
 
 

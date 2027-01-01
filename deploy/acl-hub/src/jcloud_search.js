@@ -47,7 +47,7 @@ export async function findStocks(api, raw) {
     return { ok: true, matches: matches.length, stocks: matches.slice(0, 8) };
   } catch (err) {
     if (err instanceof CheckError && err === api.refusal) {
-      return { ok: false, error: { code: "upstream_error", retry_after_seconds: err.retryAfter } };
+      return { ok: false, error: { code: "upstream_error", retry_after_seconds: err.retryAfter, paused: true } };
     }
     if (err instanceof CheckError) return { ok: false, error: {} };
     throw err;
@@ -156,7 +156,7 @@ class Search {
         } catch (err) {
           const error = upstream(err);
           // A refusal belongs to the Hub or to one person, not to this search: others may continue it.
-          if (!(error instanceof SearchError) || err === this.api.refusal) throw error;
+          if (!(error instanceof SearchError) || this.api.refusal) throw error;
           await this.db.prepare(`UPDATE jcloud_catalogs SET complete = 0, error_code = ?, error_retry = ?, expires_at = ?
             WHERE scope = ? AND lease_owner = ?`).bind(error.code, error.retry,
             Date.now() + (error.retry ?? RETRY_S) * 1000, scope.key, this.owner).run();
@@ -335,8 +335,14 @@ export async function searchLandings(db, api, args) {
   try {
     return await search.run(args);
   } catch (err) {
-    const error = upstream(err);
-    if (error instanceof SearchError) return { ok: false, error: { code: error.code, retry_after_seconds: error.retry } };
+    let error = upstream(err);
+    if (error instanceof SearchError) {
+      // `paused`: the seconds are a real pause, not the default one before repeating a failed read. A parallel
+      // read may have failed otherwise: the pause decides both the code and the seconds.
+      if (api.refusal) error = upstream(api.refusal);
+      const paused = api.refusal ? { paused: true } : {};
+      return { ok: false, error: { code: error.code, retry_after_seconds: error.retry, ...paused } };
+    }
     throw err;
   } finally {
     await search.release();

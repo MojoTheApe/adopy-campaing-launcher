@@ -173,7 +173,7 @@
         // ACL-3635: rules are each person's own, so a lead has only the history of a team account
         var team = (feed.entry(entry) || {}).team;
         return html + '<button type="button" class="ct-fm-tools" data-fm="tools" data-fm-of="' + esc(entry) + '" data-f="fm:tools:' + esc(entry) +
-          '" title="' + (team ? 'The changes you made in this account">History' : 'Rules, sorting by rejected ads and the history of changes of this account">Rules and history') + '</button></span>';
+          '" title="' + (team ? 'The history of changes of this account">History' : 'Rules, sorting by rejected ads and the history of changes of this account">Rules and history') + '</button></span>';
       }
     };
   }
@@ -233,6 +233,8 @@
         data[list].forEach(function (x) {
           res.applied.forEach(function (a) {
             if (String(x.id) !== String(a.id)) return;
+            // ACL-3656: now the last change of this row and of those above it is the viewer's own
+            for (var up = x; up; up = data.adsets.concat(data.campaigns).find(function (p) { return p.key === up.parent; })) delete up.changed;
             if (a.field === 'status') x.status = x.effective_status = a.saved;
             else if (x.budget && (a.field === 'daily_budget' || a.field === 'lifetime_budget')) x.budget.amount = a.saved / a.unit;
           });
@@ -518,14 +520,17 @@
   function historyInto(list, account) {
     list.textContent = 'Loading the history…';
     fetch('/campaign-commands/history?account=' + encodeURIComponent(account), { credentials: 'same-origin', cache: 'no-store' })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ''); return j.entries; }); })
-      .then(function (entries) {
-        list.textContent = entries.length ? '' : 'Nothing has been changed in this account from here.';
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ''); return j; }); })
+      .then(function (j) {
+        var entries = j.entries;
+        list.textContent = entries.length || j.others_unread ? '' : 'Nothing has been changed in this account from here.';
         entries.forEach(function (e) {
           var when = new Date(typeof e.created_at === 'number' ? e.created_at * 1000 : e.created_at);
-          list.appendChild(el('li', [isNaN(when) ? e.created_at : when.toLocaleString('en-GB'), e.summary || e.command, e.state, e.message, e.actor]
+          // ACL-3656: a name only for another person's change, never the label of «Logged as»
+          list.appendChild(el('li', [isNaN(when) ? e.created_at : when.toLocaleString('en-GB'), e.summary || e.command, e.state, e.message, e.by && 'by ' + e.by]
             .filter(Boolean).join(' · ')));
         });
+        if (j.others_unread) list.appendChild(el('li', 'Changes made by other people could not be read.'));
       }).catch(function () { list.textContent = 'The history could not be read.'; });
   }
   /* The campaign table of the account map (_campaign_table.html) for this one account. Built once, kept. */
@@ -563,7 +568,7 @@
       shut.type = 'button';
       shut.addEventListener('click', function () { d.close(); });
       head.append(el('h2', account), shut);
-      var host = el('div'), title = el('h3', e.team ? 'Changes you made' : 'History of changes'), list = el('ul', null, 'ct-fm-history');
+      var host = el('div'), title = el('h3', 'History of changes'), list = el('ul', null, 'ct-fm-history');
       d.append(head, host, title, list);
       d.addEventListener('close', function () { feed.reload(entry); });
       document.body.appendChild(d);

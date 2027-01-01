@@ -10725,9 +10725,9 @@ async def campaign_commands_history(request: Request) -> JSONResponse:
     except ValueError:
         limit = 20
     account = (request.query_params.get("account") or "").strip()
-    if account:
-        await _opauth.require_account(account, projection=False)
-    data, code = await asyncio.to_thread(campaign_commands.account_history, account, limit)
+    grant = await _opauth.require_account(account, projection=False) if account else None
+    data, code = await asyncio.to_thread(campaign_commands.account_history, account, limit,
+                                         grant.assignment if grant else "")
     return JSONResponse(data, status_code=code)
 
 
