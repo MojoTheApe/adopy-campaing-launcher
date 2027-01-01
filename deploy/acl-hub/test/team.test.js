@@ -173,15 +173,11 @@ test("a watched buyer with no accounts at all is in buyers and in no country; bu
   assert.ok(Object.values(body.countries).every((c) => c.buyers.every((b) => b.buyer_email !== W)));
 });
 
-test("a hidden account is absent; hidden back to 0 brings it back", async () => {
+test("ACL-3601: a hidden mark of an older app changes nothing in the team view", async () => {
   const { env, keys } = await company();
   await assign(env, X, "X-1", "UA"); await assign(env, X, "X-2", "UA");
-  await hide(env, X, "x-2", 1);   // names compare without case
-  let body = await getJson(env, "/v1/team/overview", keys[LEAD]);
-  assert.deepEqual(buyerIn(body, "UA", X).accounts.map((a) => a.account_name), ["X-1"]);
-  assert.equal(buyerIn(body, "UA", X).counters.accounts, 1);
-  await hide(env, X, "x-2", 0);
-  body = await getJson(env, "/v1/team/overview", keys[LEAD]);
+  await hide(env, X, "x-2", 1);
+  const body = await getJson(env, "/v1/team/overview", keys[LEAD]);
   assert.deepEqual(buyerIn(body, "UA", X).accounts.map((a) => a.account_name), ["X-1", "X-2"]);
 });
 
@@ -253,19 +249,17 @@ test("single-buyer accounts endpoint has the overview shape for that buyer only"
   assert.deepEqual(one.range, all.range);
 });
 
-test("campaigns: case-insensitive join, days window, latest run per campaign, only active unhidden accounts", async () => {
+test("campaigns: case-insensitive join, days window, latest run per campaign, only active accounts", async () => {
   const { env, keys } = await company();
   await assign(env, X, "Acc-One", "UA");
   await assign(env, X, "Acc-Two", "UA");
   await assign(env, X, "Acc-Old", "UA", { removedAt: "2026-01-01T00:00:00Z" });
-  await assign(env, X, "Acc-Hid", "UA"); await hide(env, X, "Acc-Hid", 1);
   const iso = (d) => new Date(Date.now() - d * DAY_MS).toISOString();
   await run(env, "r1", "acc-one", "Camp A", iso(3), "failed");
   await run(env, "r2", "ACC-ONE", "Camp A", iso(1));
   await run(env, "r3", "Acc-One", "Camp B", iso(20));
   await run(env, "r4", "Acc-Two", "Camp C", iso(2));
   await run(env, "r5", "Acc-Old", "Camp D", iso(1));
-  await run(env, "r6", "Acc-Hid", "Camp E", iso(1));
   await run(env, "r7", "Someone-Else", "Camp F", iso(1));
   const body = await getJson(env, `/v1/team/campaigns?user_email=${X}`, keys[LEAD]);
   assert.equal(body.days, 14);
