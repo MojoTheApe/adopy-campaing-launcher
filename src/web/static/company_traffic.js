@@ -1266,9 +1266,17 @@
       (manage ? manage.lead(x, arrow(e, node)) : arrow(e, node)) + '</span><div><b>' + esc(name) + '</b>' + paused(x) +
       (node.kids ? ' <span class="ct-muted ct-kids">' + plural(node.kids, kind === 'campaigns' ? 'ad set' : 'ad') + '</span>' : '') +
       (foreign ? '<span class="ct-under">In another account: ' + esc(x.account) + '. Manage it there.</span>' : '') +
-      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + doubt + (manage ? manage.note(x) : '') + '</div></div>' + itemLine(x) +
+      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + changedBy(x) + doubt + (manage ? manage.note(x) : '') + '</div></div>' + itemLine(x) +
       itemNumbers(x).map(function (n, i) { return (n === '—' && x.unsure ? '<td title="' + NO_NUMBERS + '">' : '<td>') + (i === 3 || i === 4 ? whole(n) : n); }).join('') +
       '<td>' + budgetCell + '<td class="ct-last">' + end + '</tr>';
+  }
+
+  /* ACL-3656: the last change of a row, when another person made it. */
+  function changedBy(x) {
+    if (!x.changed) return '';
+    var at = new Date(x.changed.at);
+    return '<span class="ct-under">Changed by ' + esc(x.changed.by) +
+      (isNaN(at) ? '' : ', ' + at.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) + '</span>';
   }
 
   /* ACL-3631: the viewer's own account that is on the map is managed here (feed_manage.js); ACL-3635: a lead's team account. */
