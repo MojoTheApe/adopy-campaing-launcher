@@ -74,7 +74,8 @@ def answer(df=None, *, stats=True, team_list=None, goals=GOALS) -> dict:
         if row["mine"]:
             row["account_key"] = web._account_names.account_key(row["account"])
             row["budget_day"] = BUDGETS.get((row["account"], row["adset"][-1]))
-    return {"period": {"from": "2026-12-01", "to": "2026-12-28"}, "stats_time": None, **data}
+    return {"period": {"from": "2026-12-01", "to": "2026-12-28"}, "stats_time": None,
+            "accounts_without_spend": {"available": True, "items": []}, **data}
 
 
 def amap(monkeypatch, tmp_path, accounts=MY_ACCOUNTS) -> dict:

@@ -556,6 +556,7 @@
         });
         if (typeof window.aovApply === 'function') window.aovApply();
         homePaint();
+        if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627: states in the feed
         return true;
       })
       .catch(function () { return false; });
@@ -620,6 +621,7 @@
     if (typeof window.aovApply === 'function') window.aovApply();
     if (typeof window.amapSearchApply === 'function') { try { window.amapSearchApply(); } catch (e) { /* поиск применится при вводе */ } }
     homePaint();
+    if (window.aclCompanyTraffic) window.aclCompanyTraffic.takeAccounts(fresh);   // ACL-3627: accounts in the feed
     document.dispatchEvent(new CustomEvent('acl:home-swapped'));   // ACL-3554: запуски в новых блоках
   }
 
