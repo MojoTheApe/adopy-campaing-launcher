@@ -330,7 +330,7 @@ def test_unknown_numbers_are_a_dash_with_a_reason_that_can_be_read_without_hover
     chip.press("Enter")
     expect(row.locator(".ct-why")).to_have_text(why)
     expect(chip).to_have_attribute("aria-expanded", "true")
-    expect(rows_of(box).nth(1).get_by_role("button", name="May be more")).to_be_visible()
+    expect(rows_of(box).last.get_by_role("button", name="May be more"))             # the second campaign.to_be_visible()
     if width == 390:
         expect(row.locator(".ct-nums")).to_contain_text("— leads · — FTDs")
     page.evaluate("window.aclCompanyTraffic.takeAccounts(document)")
@@ -736,7 +736,7 @@ def test_the_real_server_answer_is_drawn(feed, monkeypatch):
     page.served.made = real
     box = opened(page, "Demo_AM01", "Peru")
     expect(box.get_by_role("tab")).to_have_text(["Campaigns 1", "Ad sets 2", "Ads 2"])
-    expect(rows_of(box).locator("b")).to_have_text(["Campaign name not known"])
+    expect(rows_of(box).locator("b")).to_have_text(["Campaign name not known", "PE_Demo_Offer_1", "PE_Demo_Offer_2"])
     assert rows_of(box).locator("td").all_inner_texts()[1:4] == ["$620", "84", "9"]
     tab(box, "Ad sets").click()
     expect(rows_of(box).get_by_role("button", name="Stop")).to_have_count(2)

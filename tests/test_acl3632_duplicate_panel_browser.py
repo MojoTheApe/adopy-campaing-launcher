@@ -386,9 +386,11 @@ def test_ad_sets_of_an_unknown_campaign_are_not_duplicated_together(feed):
     page = feed(card=unknown_card)
     page.served.answers["Demo_AM01"] = in_one_campaign(None)
     account(page, "Demo_AM01", "Peru").click()
-    line = page.locator("#ct-body tr.ct-it")
-    expect(line).to_have_count(1)
+    line = page.locator("#ct-body tr.ct-it").first
     expect(line).to_contain_text("Campaign name not known")
+    expect(line.locator('[data-ha="duplicate"]')).to_have_count(0)
+    line.locator(".ct-branch").click()                                        # it starts opened; closed, it points to its ad sets
+    expect(page.locator("#ct-body tr.ct-it")).to_have_count(1)
     expect(line.locator('[data-ha="duplicate"]')).to_have_count(0)
     line.get_by_role("button", name="on Ad sets").click()
     first = page.locator('#ct-body tr.ct-it [data-ha="duplicate"]').first
