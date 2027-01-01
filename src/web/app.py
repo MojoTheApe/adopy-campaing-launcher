@@ -1151,7 +1151,7 @@ def _build_account_map_view(
         "splits": splits,
         # ACL-1620: заметки менеджера по подписи аккаунта; читаются при каждой
         # сборке карты, поэтому переживают обновление отчёта и htmx-перерисовку.
-        "notes": _account_notes.load(),
+        "notes": _own_notes(allowed),
         "country_notes": _account_notes.load_countries(),
         "fallback": fallback,
         "date_from": date_from,
@@ -7263,6 +7263,19 @@ async def web_operational_assignment(request: Request) -> JSONResponse:
     return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def _own_notes(allowed) -> dict[str, str]:
+    """Заметки для строк Home: и записанные тимлидом под именем аккаунта в Hub (ACL-3634). Desktop — ровно по подписи."""
+    notes = _account_notes.load()
+    own = getattr(allowed, "own_rows", None)
+    return notes if not own else _account_notes.ByAccount(notes, _note_identity(own, own[0]["user_email"]))
+
+
+def _note_identity(rows: list[dict], owner: str):
+    from src.analysis_agent import campaign_inventory
+
+    return _opauth.note_identity(rows, owner, campaign_inventory.saved_records())
+
+
 @app.get("/api/account-notes")
 def api_account_notes_get() -> JSONResponse:
     """Все заметки менеджера: аккаунты и страны (ACL-1620, ACL-1633)."""
@@ -7282,7 +7295,8 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
     удаляет её. Заметки остаются в файле этой машины и никуда не уходят.
 
     Body JSON: {account, text} или {country, text}; необязательное if_empty: true —
-    записать, только если заметки сейчас нет (Undo).
+    записать, только если заметки сейчас нет (Undo). Необязательное was (ACL-3634) —
+    текст, с которым открыли редактор: записано уже другое — 409 с текущей заметкой.
     """
     try:
         body = await request.json()
@@ -7296,11 +7310,21 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": f"{kind} is required"}, status_code=400)
     if not isinstance(text, str):
         return JSONResponse({"ok": False, "error": "text must be a string"}, status_code=400)
+    was = body.get("was")
+    if was is not None and not isinstance(was, str):
+        return JSONResponse({"ok": False, "error": "was must be a string"}, status_code=400)
+    same = None
     if kind == "account":
-        await _opauth.require_visible(label)
+        scope = await _opauth.require_visible(label)
+        if scope is not None:
+            same = _note_identity(scope["accounts"], scope["actor"]["email"])
     aside: dict = {}
     try:
-        notes = _account_notes.set_note(label, text, kind, if_empty=body.get("if_empty") is True, report=aside)
+        notes = _account_notes.set_note(label, text, kind, if_empty=body.get("if_empty") is True, report=aside,
+                                        was=was, same=same)
+    except _account_notes.NoteOutdated as exc:
+        return JSONResponse({"ok": False, "error": "The note changed meanwhile", "text": exc.current},
+                            status_code=409)
     except _account_notes.NoteChanged:
         # Undo не затирает свежий текст: заметку успели написать заново.
         return JSONResponse({"ok": False, "error": "The note changed meanwhile"}, status_code=409)
@@ -7315,6 +7339,39 @@ async def api_account_notes_set(request: Request) -> JSONResponse:
         out["set_aside"] = aside["set_aside"]
         out["warning"] = f"Notes file was damaged; a copy was kept at {aside['set_aside']}"
     return JSONResponse(out)
+
+
+# ── ACL-3634: данные аккаунтов команды (читает и пишет шлюз после ответа Hub) ─────
+
+async def _team_answer(path: str, body: dict) -> JSONResponse:
+    from src.web import team_accounts
+
+    status, data = await asyncio.to_thread(team_accounts.call, path, body)
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/team-accounts")
+async def api_team_accounts() -> JSONResponse:
+    """Аккаунты своей области: статус, заметка, время и объём сохранённого списка кампаний."""
+    return await _team_answer("/team/accounts", {})
+
+
+@app.get("/api/team-accounts/inventory")
+async def api_team_accounts_inventory(assignment_ref: str = "") -> JSONResponse:
+    """Сохранённый список кампаний одного назначения. Meta не читается."""
+    return await _team_answer("/team/inventory", {"assignment_ref": assignment_ref})
+
+
+@app.post("/api/team-accounts/note")
+async def api_team_accounts_note(request: Request) -> JSONResponse:
+    """Заметка назначения в файле его владельца: {assignment_ref, text, was}."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=400)
+    return await _team_answer("/team/note", {k: body.get(k) for k in ("assignment_ref", "text", "was")})
 
 
 @app.post("/api/builder/onboard")

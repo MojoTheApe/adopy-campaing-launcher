@@ -2,6 +2,13 @@
 
 Owner overview: [requesting work and reading the Tracker](docs/repository/OWNER_GUIDE.md).
 
+**ACL native-workflow cutover only:** after the operator verifies the actual
+`TRACKER_NATIVE_WORKFLOW` selection and paired cutover record, follow
+[ACL simple parallel GitHub workflow](docs/repository/NATIVE_WORKFLOW_ACL.md)
+instead of legacy work/timing/queue/review/batch/merged/delivery writes below.
+Before that explicit activation the current workflow remains unchanged. If an
+expected selection disappears or differs, stop rather than restart an old writer.
+
 **Use the selected shared workflow on `main`; permanent `stage` is retained.**
 The temporary [direct-main and post-main delivery selection](docs/repository/POST_MAIN_DELIVERY.md)
 is active through its recorded idle cutover. Its initial source used the old

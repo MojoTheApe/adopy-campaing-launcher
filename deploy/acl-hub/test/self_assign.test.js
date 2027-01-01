@@ -416,3 +416,24 @@ test("Web share: a concurrent change answers retry for both spellings", async ()
   assert.equal(out.retry, 2);
   assert.deepEqual(await rowsOf(env, ME), []);
 });
+
+test("adding a KLD account voids the old marks of both of its spellings", async () => {
+  const { env, key } = await setup();
+  const mark = (email, name) => env.DB.prepare(
+    "INSERT INTO user_hidden (user_email, account_name, hidden, updated_at) VALUES (?, ?, 1, '2026-06-01T00:00:00.000Z')")
+    .bind(email, name).run();
+  const marked = async (email) => (await env.DB.prepare(
+    "SELECT account_name FROM user_hidden WHERE user_email = ? AND hidden = 1 ORDER BY account_name")
+    .bind(email).all()).results.map((r) => r.account_name);
+  for (const name of ["KLD_BFL_J60", "FacebookMKTOBFLJ60", "FacebookMKTOBFLJ600", "KLD_BFM_J61"]) await mark(ME, name);
+  await mark(OTHER, "KLD_BFL_J60");
+  // Written now: the mark under the spelling that was not sent goes too.
+  assert.equal((await (await add(env, key, { rows: [ROW("KLD_BFL_J60")] })).json()).added, 1);
+  assert.deepEqual(await marked(ME), ["FacebookMKTOBFLJ600", "KLD_BFM_J61"]);
+  // Nothing to write (already the person's under the other spelling): both marks still go.
+  await assignRow(env, ME, "KLD_BFM_J61");
+  await mark(ME, "FacebookMKTOBFMJ61");
+  assert.equal((await (await add(env, key, { rows: [ROW("FacebookMKTOBFMJ61")] })).json()).already_mine, 1);
+  assert.deepEqual(await marked(ME), ["FacebookMKTOBFLJ600"]);
+  assert.deepEqual(await marked(OTHER), ["KLD_BFL_J60"]);
+});

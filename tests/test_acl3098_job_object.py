@@ -74,7 +74,16 @@ def test_assign_failure_kills_the_started_process(monkeypatch, tmp_path):
         ch._default_spawn([sys.executable, "-c", "import time; time.sleep(60)"], _env(tmp_path), ".")
     assert len(seen) == 1
     seen[0].wait(timeout=10)
-    assert not psutil.pid_exists(seen[0].pid) or psutil.Process(seen[0].pid).status() == psutil.STATUS_ZOMBIE
+    # Windows can still list an ended process for a moment after wait() returned: wait until it is gone.
+    deadline = time.monotonic() + 10
+    while psutil.pid_exists(seen[0].pid):
+        try:
+            if psutil.Process(seen[0].pid).status() == psutil.STATUS_ZOMBIE:
+                break
+        except psutil.NoSuchProcess:
+            break
+        assert time.monotonic() < deadline, "the started process is still running"
+        time.sleep(0.05)
 
 
 def test_child_starts_suspended_and_is_resumed_only_inside_the_job(monkeypatch, tmp_path):
