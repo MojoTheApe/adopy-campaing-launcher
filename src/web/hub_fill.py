@@ -136,7 +136,8 @@ def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> boo
         if not any(f in SHARED for f in differ) and not _from_profile(here, there, fields):
             profile = there["profile_id"] or here["profile_id"]
             unfinished[profile] = list(mlx_slots.profile_binding(profile, current=True))
-        fields = {f: v for f, v in fields.items() if (settled.get(name) or {}).get(f) != v}
+        known = settled.get(name) or settled.get(ua._name_key(name)) or {}      # the key of the previous version
+        fields = {f: v for f, v in fields.items() if known.get(f) != v}
         if report and differ:
             notes.append({"account_name": row["account_name"], "reason": "differs", "error": "; ".join(
                 f"{LABELS[f]}: {here[f]} here, {there[f]} in the hub" for f in differ)})

@@ -1,12 +1,15 @@
 """ACL-3720: a call to the Hub reaches exactly the account it was made for, also beside a differently spaced name."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from config import paths
 from src.web import account_move
 from src.web import user_accounts as ua
 from tests.test_acl3603_accounts_follow_the_person import (  # noqa: F401 - the Hub double
-    A, _save, computer, hub, shown, sign_in)
+    A, _save, computer, hub, shown, sign_in, write_map)
 
 ONE, TWO, THREE = "Alpha 1", "Alpha  1", "Alpha   1"
 
@@ -62,7 +65,7 @@ def test_nothing_is_sent_when_the_account_cannot_be_told_apart(signed):
 
     answer = ua.edit_in_hub({"account_name": ONE, "folder_id": "f-new"})
 
-    assert answer["status"] == "refused" and "apart from spaces" in answer["error"]
+    assert answer["status"] == "refused" and "only in spaces" in answer["error"]
     assert sent(signed) == []
 
 
@@ -177,3 +180,79 @@ def test_connecting_a_twin_name_says_that_the_name_is_too_similar(hub, computer,
     answer = _save(account_name="Gamma 1", profile_id="p-9", folder_id="f-9")
 
     assert answer["hub"] == "refused" and "an account named Gamma  1 already exists" in answer["hub_message"]
+
+
+def removing(hub):
+    """The Hub double with the remove route: the exact name, letter case aside."""
+    def http(method, url, headers, raw):
+        if url.endswith("/my-accounts/remove"):
+            for sent_name in json.loads(raw)["account_names"]:
+                for name, row in hub.rows[A].items():
+                    if name.lower() == sent_name.lower():
+                        row["removed_at"] = "2026-02-02"
+            return 200, {}, {"ok": True}
+        return hub(method, url, headers, raw)
+    return http
+
+
+@pytest.mark.parametrize("then", ["edit", "remove"])
+@pytest.mark.parametrize("gone", [ONE, TWO])
+def test_a_removed_twin_stays_removed_and_the_other_is_never_touched(hub, computer, monkeypatch, gone, then):
+    other = TWO if gone == ONE else ONE
+    computer()
+    hub.give(A, ONE, profile_id="p-1", folder_id="f-1")
+    hub.give(A, TWO, profile_id="p-2", folder_id="f-2")
+    sign_in(A)
+    http = removing(hub)
+    monkeypatch.setattr(ua, "_urllib_http", http)
+    before = dict(hub.rows[A][other])
+
+    ua.remove_accounts([gone], http)
+    for _again in range(2):
+        ua.sync()
+        assert list(shown()) == [other] and hub.names(A) == [other]
+
+    if then == "edit":
+        _save(account_name=gone, folder_id="f-X", profile_id="p-X")
+    else:
+        ua.remove_accounts([gone], http)
+    ua.sync()
+
+    assert hub.rows[A][other] == before
+
+
+def test_a_name_with_a_twin_only_on_this_computer_is_not_sent(hub, computer):
+    computer()
+    hub.give(A, TWO, profile_id="p-2", folder_id="f-2")
+    sign_in(A)
+    write_map(paths.get_ad_account_map_path(), [{"account_name": TWO}, {"account_name": ONE}])
+
+    assert ua.edit_in_hub({"account_name": ONE, "folder_id": "f-x"})["status"] == "refused"
+    assert sent(hub) == [] and hub.rows[A][TWO]["folder_id"] == "f-2"
+
+
+@pytest.mark.parametrize("local", ["ALPHA 1", "Alpha 1", "alpha   1"])
+def test_an_account_without_a_twin_is_saved_and_removed_as_before(hub, computer, monkeypatch, local):
+    computer()
+    hub.give(A, TWO, profile_id="p-2")
+    sign_in(A)
+    write_map(paths.get_ad_account_map_path(), [{"account_name": local, "profile_id": "p-2"}])
+    http = removing(hub)
+    monkeypatch.setattr(ua, "_urllib_http", http)
+
+    assert _save(account_name=local, folder_id="f-9")["hub"] == "sent"
+    assert hub.rows[A][TWO]["folder_id"] == "f-9"
+
+    ua.remove_accounts([local], http)
+    ua.sync()
+    assert hub.names(A) == [] and shown() == {}
+
+
+def test_another_spacing_than_the_only_map_row_has_is_not_sent(signed):
+    give(signed, ONE)
+    write_map(paths.get_ad_account_map_path(), [{"account_name": ONE}])
+
+    ua.remove_accounts([THREE], signed)
+
+    assert signed.sent("/v1/my-accounts/remove") == []
+    assert [(n["account_name"], n["reason"]) for n in ua.take_attention(A)] == [(THREE, "not_removed")]

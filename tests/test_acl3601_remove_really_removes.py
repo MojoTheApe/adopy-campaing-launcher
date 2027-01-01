@@ -123,7 +123,8 @@ def test_a_removal_the_hub_has_no_row_for_still_holds_after_a_sync(env):
 def test_the_hub_is_told_its_own_spelling(env):
     hub = Hub("ACC One")
     sync(hub)
-    ua.remove_accounts(["acc   one"], http=hub)
+    # ACL-3720: letter case only. Another number of spaces than the only map row has is not sent any more.
+    ua.remove_accounts(["acc one"], http=hub)
     sent = [body for method, path, body in hub.calls if path == "my-accounts/remove"]
     assert sent == [{"account_names": ["ACC One"]}]
 

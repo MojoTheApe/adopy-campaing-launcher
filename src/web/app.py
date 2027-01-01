@@ -6116,7 +6116,7 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
             lines.append(f"{n['account_name']}: another account name differs from it only in spaces, so ACL could not tell "
                          "whether they are one account. It moved and removed nothing for this one.")
         elif n.get("reason") == "not_removed":
-            lines.append(f"{n['account_name']} was not removed in the Hub: several accounts there differ from it only "
+            lines.append(f"{n['account_name']} was not removed in the Hub: another account's name differs from it only "
                          "in spaces.")
         elif n.get("reason") == "differs":
             lines.append(f"{n['account_name']} was different on this computer and in the hub ({n.get('error')}). "

@@ -214,7 +214,7 @@ def test_empty_placeholder_country_is_replaced_by_the_first_account(env):
 def test_no_extra_files_or_state_fields(env):
     run(Hub([acc("A", country="Peru")]))
     state = ua.load_state()
-    assert set(state) <= {"names", "etag", "removed", "signin_prompted", "placed"}
+    assert set(state) <= {"names", "etag", "removed", "signin_prompted", "placed", "hub"}
 
 
 # ── Fix round 1: один раз на аккаунт, одна запись, скрытые, испорченный файл, посев ──

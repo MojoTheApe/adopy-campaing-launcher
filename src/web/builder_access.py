@@ -138,7 +138,8 @@ def _link_on_home(account, country, home):
 
 def _removed():
     """Accounts the person removed (ACL-3601): kept out until they are chosen again."""
-    return user_accounts.removed_keys()
+    # ACL-3720: a removed twin takes nothing away here - the Builder reads both spellings as one account.
+    return {n for n in user_accounts.removed_keys() if not n.startswith(user_accounts.EXACT)}
 
 
 def _out_of_builder(account, country, who):
