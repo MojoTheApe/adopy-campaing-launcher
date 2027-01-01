@@ -29,12 +29,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from config.paths import _atomic_write, get_local_config_dir, machine_file_lock
+from config.paths import _atomic_write, get_local_config_dir, machine_file_lock, person_dir
 from src.keitaro import client as keitaro
 
 _LOG = logging.getLogger(__name__)
 _STORE_NAME = "keitaro_links.json"
 _LOCK_NAME = "keitaro_links.lock"
+#: ACL-3147: last used asset per account, in the signed-in person's own folder (never the shared link list)
+_LAST_ASSET_NAME = "keitaro_last_asset.json"
 _LOCK = threading.RLock()
 MAX_URLS = 10
 MAX_ROWS = 500
@@ -144,6 +146,40 @@ def _account_key(account: str) -> str:
     from src.web import limited_qa
 
     return limited_qa.history_account_key(account) or account.casefold()
+
+
+# --------------------------------------------------------- last used asset --
+
+def _last_asset_path() -> Path:
+    return Path(person_dir(get_local_config_dir())) / _LAST_ASSET_NAME
+
+
+def _read_last_assets() -> dict[str, Any]:
+    try:
+        data = json.loads(_last_asset_path().read_text(encoding="utf-8"))
+    except (FileNotFoundError, UnicodeDecodeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def last_asset(account: str) -> str:
+    """ACL-3147: the asset of the signed-in person's last link for this account; ``""`` if unknown. Never raises."""
+    try:
+        value = _read_last_assets().get(_account_key(account))
+        return value if isinstance(value, str) else ""
+    except Exception:  # noqa: BLE001 — only a hint; the Asset field stays empty
+        _LOG.warning("ACL-3147: the last used asset could not be read", exc_info=True)
+        return ""
+
+
+def _remember_asset(account: str, asset: Any) -> None:
+    try:
+        with _LOCK:
+            data = _read_last_assets()
+            data[_account_key(account)] = str(asset or "")
+            _atomic_write(_last_asset_path(), json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
+    except Exception:  # noqa: BLE001 — the link exists; a lost hint must not fail it
+        _LOG.warning("ACL-3147: the last used asset was not saved", exc_info=True)
 
 
 def normalize_link_request(data: Any) -> dict[str, Any]:
@@ -348,6 +384,8 @@ def create_link(data: Any, *, web_binding: list[str] | None = None) -> dict[str,
                     note = ("" if last.get("asset") == req["asset"] else
                             f"A link for these landings already exists ({last.get('name')}). "
                             "Press 'Create a new link' to make another.")
+                    if not note:
+                        _remember_asset(req["account"], req["asset"])
                     return public(last, existing=True, note=note)
                 if pending:
                     last = pending[-1]
@@ -378,6 +416,7 @@ def create_link(data: Any, *, web_binding: list[str] | None = None) -> dict[str,
                     raise
                 raise shown from exc
         finished = _finish(row, link)
+        _remember_asset(req["account"], finished.get("asset"))
         verify_current()
         return public(finished)
     finally:

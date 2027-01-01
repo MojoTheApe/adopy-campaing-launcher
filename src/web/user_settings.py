@@ -98,7 +98,8 @@ def load_snapshot(email: str) -> dict:
     if str(data.get("email") or "") != email:
         data = {}
     return {"links": {tuple(x) for x in data.get("links") or [] if isinstance(x, list) and len(x) == 3},
-            "etag": str(data.get("etag") or ""),
+            # ACL-3660: an ETag kept by an app that did not read `returned` is dropped once: the answer is read again.
+            "etag": str(data.get("etag") or "") if data.get("returned") == 1 else "",
             "hub": _rows_of(data, "hub", 4) if isinstance(data.get("hub"), list) else None,
             "pending": _rows_of(data, "pending", 4),
             "out": {str(k) for k in data["out"]} if isinstance(data.get("out"), list) else None,
@@ -117,7 +118,7 @@ def _write_state(body: dict) -> None:
 
 
 def _save_snapshot(email: str, links: Iterable[tuple], etag: str, **rows) -> None:
-    _write_state({"email": email, "etag": etag, "links": sorted([list(x) for x in links]), **rows})
+    _write_state({"email": email, "etag": etag, "returned": 1, "links": sorted([list(x) for x in links]), **rows})
 
 
 # -- очередь удалений (ACL-3592) ----------------------------------------------
@@ -288,7 +289,9 @@ def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
         name, kind, value = r.get("account_name"), r.get("kind"), r.get("value")
         if not all(isinstance(x, str) and x.strip() for x in (name, kind, value)):
             continue
-        names.append(name)
+        # ACL-3660: only a country row names the account; an asset row must not stop a country added later
+        if kind.strip().lower() == "country":
+            names.append(name)
         # ACL-3062: compared under the local row's name; the value keeps the hub's spelling for pushes
         if not r.get("removed_at"):
             links[_link_key(local(name), kind, value)] = (name.strip(), kind.strip().lower(), value.strip())
@@ -299,6 +302,59 @@ def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
         if kind == "country":
             out.pop(builder_hidden.key(value, local(name)), None)
     return links, out, names
+
+
+def _returned(data: dict) -> dict:
+    """ACL-3660: countries a later assignment brought back after a removal, as the Hub says:
+    {key: (account, country)}."""
+    from src.web import builder_hidden
+
+    local = _local_name_in(_map_names())
+    out = {}
+    for r in data.get("returned") or []:
+        if isinstance(r, dict) and all(isinstance(r.get(f), str) and r[f].strip() for f in ("account_name", "value")):
+            name, country = local(r["account_name"]), r["value"].strip()
+            out[builder_hidden.key(country, name)] = (name, country)
+    return out
+
+
+def _gone_here(email: str, snap: dict, before: dict, now: dict) -> set:
+    """Countries taken off on this computer that the Hub may not know yet (ACL-3660): links gone since the last sync
+    or since this one started, queued removals, and marks the last sync did not have."""
+    from src.web import builder_hidden
+
+    rows = [*((snap["links"] | set(before)) - set(now)),
+            *(p[:3] for p in snap["pending"] + load_snapshot(email)["pending"])]
+    return ({builder_hidden.key(value, name) for name, kind, value in rows if kind == "country"}
+            | (set(_local_out()) - (snap.get("out") or set())))
+
+
+def _bring_back(back: dict, remote: dict, now: dict, gone: set) -> dict:
+    """ACL-3660: {link key: (account, "country", value)} - what `returned` names and the Hub has no active row for.
+    A link that stands here is kept as it is; one taken off here, or of an account removed here, is left out."""
+    from src.web import account_links, builder_hidden, user_accounts
+
+    def countries(links: dict) -> dict:
+        return {builder_hidden.key(value, name): (name, kind, value)
+                for name, kind, value in links.values() if kind == "country"}
+
+    local = _local_name_in(_map_names())
+    on_hub = countries({k: (local(n), kind, v) for k, (n, kind, v) in remote.items()})
+    standing = countries(now)
+    removed = user_accounts.load_state()["removed"]
+    groups = sorted((r["value"] for r in account_links.load() if r["kind"] == "country"), key=str.casefold)
+    out = {}
+    for key, (name, country) in back.items():
+        if key in on_hub:
+            continue
+        row = standing.get(key)
+        if row is None:
+            if key in gone or user_accounts.hub_name(removed, name):
+                continue
+            # The spelling the country already has here, as `account_links.place` keeps one group.
+            row = (name, "country", next((g for g in groups if account_links._same_country(country, g)), country))
+        out[_link_key(*row)] = row
+    return out
 
 
 def _local_out() -> dict:
@@ -367,6 +423,14 @@ def _sync(http: Http, key: str, email: str, out: dict) -> dict:
         return out
     r_links, r_out, names = parsed
     out["touched"] = names
+    back = _returned(data)
+
+    # ACL-3660: `returned` is a state, looked at on every full answer, not a change to apply once.
+    bring: dict = {}
+    if back:
+        with _state_lock():
+            here = local_state()
+            bring = _bring_back(back, r_links, here, _gone_here(email, snap, links, here))
 
     pl = plan(set(links), snap["links"], set(r_links))
     if base_out is None:
@@ -376,6 +440,9 @@ def _sync(http: Http, key: str, email: str, out: dict) -> dict:
     push_links = ([{"account_name": n, "kind": kind, "value": value, "removed": True} for n, kind, value in send]
                   + [{"account_name": links[k][0], "kind": links[k][1], "value": links[k][2]}
                      for k in sorted(pl["push_add"])]
+                  # Told in the same sync: a country closed here right after is then an ordinary removal.
+                  + [{"account_name": bring[k][0], "kind": "country", "value": bring[k][2]}
+                     for k in sorted(set(bring) - pl["push_add"])]
                   + [{"account_name": r_links[k][0], "kind": r_links[k][1], "value": r_links[k][2], "removed": True}
                      for k in sorted(pl["push_remove"])])
     gone = {_hub_key(x["account_name"], x["kind"], x["value"]) for x in push_links if x.get("removed")}
@@ -403,7 +470,7 @@ def _sync(http: Http, key: str, email: str, out: dict) -> dict:
             # следующей сверкой. Отправленная новая связь запоминается как согласованная: иначе убранная во время
             # запроса вернулась бы с хаба.
             state = _read_state()
-            added = [list(k) for k in pl["push_add"] if list(k) not in (state.get("links") or [])]
+            added = [list(k) for k in pl["push_add"] | set(bring) if list(k) not in (state.get("links") or [])]
             _write_state({**state, "email": email, "links": (state.get("links") or []) + added,
                           "pending": left, "etag": ""})
             out["status"] = "updated" if pushed else "not_modified"
@@ -423,6 +490,8 @@ def _sync(http: Http, key: str, email: str, out: dict) -> dict:
             changed = True
         for k in pl["pull_remove"]:
             name, kind, value = links[k]
+            if k in bring:
+                continue  # ACL-3660: still assigned
             if kind == "country":
                 from src.web import builder_access
 
@@ -441,6 +510,17 @@ def _sync(http: Http, key: str, email: str, out: dict) -> dict:
             builder_hidden.unhide(buyer, country, [name])
             new_out.discard(k)
             changed = True
+        if bring:  # ACL-3660: agreed even if taken off during the request, so that the next sync removes it on the Hub
+            current = local_state()
+            gone = _gone_here(email, snap, links, current)
+            for k, (name, _kind, value) in bring.items():
+                new_links.add(k)
+                key = builder_hidden.key(value, name)
+                if k not in current and key not in gone:
+                    account_links.link(name, "country", value, buyer=buyer)
+                    builder_hidden.unhide(buyer, value, [name])
+                    new_out.discard(key)
+                    changed = True
 
         # После своей отправки ETag устарел: следующая сверка возьмёт полный ответ.
         # Put back here with no link to send: the Hub keeps its removed row, and the key stays agreed so that the
