@@ -22,6 +22,32 @@ UNCONFIRMED = ("Multilogin did not list this login's workspaces, so the connecte
                "Nothing was changed - try again.")
 
 
+NEWER_KEPT = ("A newer Multilogin sign-in is already saved, so it was kept. "
+              "Nothing was changed - refresh the page.")
+UNREADABLE_KEPT = ("Multilogin returned a sign-in whose expiry time cannot be read, so the saved one was kept. "
+                   "Nothing was changed - try again.")
+
+
+def keeps_saved(slot: str, token: str, env: Mapping[str, str]) -> str:
+    """ACL-3615: why the saved, still valid token must not give way to `token`; "" when it may.
+
+    Of two tokens of one workspace the later expiry wins. A saved token that is expired, unreadable
+    or refused by Multilogin protects nothing.
+    """
+    key = f"MULTILOGIN_AUTOMATION_TOKEN_{slot}"
+    saved = (env.get(key) or "").strip()
+    if not saved or saved == token:
+        return ""
+    current = mlx_session.token_expiry(slot, env=env)
+    if current["state"] not in ("ok", "warning") or mlx_session.is_refused(slot, env=env):
+        return ""
+    new = mlx_session.token_expiry(slot, env={key: token})["expires_epoch"]
+    if new is None:
+        return UNREADABLE_KEPT
+    same = mlx_slots.token_workspace(saved) == mlx_slots.token_workspace(token)
+    return NEWER_KEPT if same and new < current["expires_epoch"] else ""
+
+
 def connection_state(slot: str, env: Mapping[str, str] | None = None) -> dict:
     """`token_expiry` of the slot; on the Web a token Multilogin refused reads as `refused`."""
     item = mlx_session.token_expiry(slot, env=env)

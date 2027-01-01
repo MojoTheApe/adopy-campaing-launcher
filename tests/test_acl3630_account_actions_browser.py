@@ -336,6 +336,7 @@ def test_remove_from_country_asks_sends_the_stored_key_and_moves_only_that_count
     button.click()
     expect(dialog(page)).to_contain_text("Take Demo_AM01 out of Peru?")
     expect(dialog(page)).to_contain_text("moves to Available accounts")
+    expect(dialog(page)).to_contain_text("The account stays in ACM")
     press(page, "Cancel")
     assert page.served.ops == []
     acts(page, "Demo_AM05", "Peru").locator("[data-ct-unlink]").click()
@@ -401,6 +402,19 @@ def test_a_refused_remove_from_acm_shows_why_and_changes_nothing(feed):
     press(page, "Remove from ACM")
     expect(acts(page, "Demo_AM05", "Peru").locator(".acl-inline-err")).to_have_text("This account is outside your scope.")
     assert page.served.page_loads == 1
+
+
+def test_remove_from_acm_with_a_silent_hub_says_so_before_the_page_reloads(feed):
+    # ACL-3670: the server removes here and names what the Hub has not accepted yet.
+    page = feed()
+    page.served.fail["/account-map-remove"] = (200, {"ok": True, "waiting": ["Demo_AM05"]})
+    acts(page, "Demo_AM05", "Peru").locator("[data-ct-bin]").click()
+    press(page, "Remove from ACM")
+    expect(dialog(page)).to_contain_text("The ACL Hub did not answer, so it does not have this removal yet.")
+    expect(dialog(page)).to_contain_text("ACM sends it again on the next sync.")
+    assert page.served.page_loads == 1
+    with page.expect_navigation():
+        press(page, "OK")
 
 
 def names_shown(page):
