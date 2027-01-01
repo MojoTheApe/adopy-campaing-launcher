@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import os
 import re
+import time
+from pathlib import Path
 from typing import Mapping
 
 SLOTS = ("A", "B")
@@ -112,13 +114,49 @@ def other_slot_with(workspace: str, slot: str, env: Mapping[str, str] | None = N
     return ""
 
 
-def profile_binding(profile_id: str) -> tuple[str, str]:
+#: ACL-3639: папка из данных профиля считается актуальной, если профиль открывали здесь не раньше этого.
+CURRENT_DATA_S = 30 * 86400
+
+
+def _slot_of(workspace: str) -> str:
+    """The one slot whose token was issued for this workspace, or ""."""
+    from config import paths
+
+    paths.refresh_shared_multilogin()
+    slots = [s for s in SLOTS if claim_workspace(s) == workspace.lower()]
+    return slots[0] if len(slots) == 1 else ""
+
+
+def _used_lately(profile_dir: Path) -> bool:
+    """The browser rewrites these files in every session: old data may name a folder the profile has left."""
+    oldest = time.time() - CURRENT_DATA_S
+    try:
+        return any(f.is_file() and f.stat().st_mtime >= oldest for f in
+                   (profile_dir / "Local State", profile_dir / "Last Version", profile_dir / "Default" / "Preferences"))
+    except OSError:
+        return False
+
+
+def folder_slots(folder_id: str) -> set[str]:
+    """Slots whose workspace directory on this computer holds this folder."""
+    from src.fb_ads_rpa import mlx_profiles
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", folder_id or ""):
+        return set()
+    try:
+        found = [p for p in mlx_profiles._profiles_root().glob(f"*/{folder_id}") if p.is_dir()]
+    except OSError:
+        return set()
+    return {_slot_of(p.parent.name) for p in found} - {""}
+
+
+def profile_binding(profile_id: str, *, current: bool = False) -> tuple[str, str]:
     """(folder, slot) of a profile, read from its data on this computer: profiles/<workspace>/<folder>/<profile>.
 
     No network. The slot is the one whose token was issued for that workspace; anything unclear (no data, several
-    places, no such token, both slots in one workspace) gives "" - it is never guessed (ACL-3639).
+    places, no such token, both slots in one workspace) gives "" - it is never guessed (ACL-3639). With `current`
+    the folder is given only from data used lately: it is about to be written for other people too.
     """
-    from config import paths
     from src.fb_ads_rpa import mlx_profiles
 
     pid = (profile_id or "").strip()
@@ -131,14 +169,9 @@ def profile_binding(profile_id: str) -> tuple[str, str]:
     folders = {p.parent.name for p in found}
     workspaces = {p.parent.parent.name.lower() for p in found}
     folder = folders.pop() if len(folders) == 1 else ""
-    if len(folder) != 36 or folder.count("-") != 4:
+    if len(folder) != 36 or folder.count("-") != 4 or current and not any(map(_used_lately, found)):
         folder = ""
-    if len(workspaces) != 1:
-        return folder, ""
-    paths.refresh_shared_multilogin()
-    workspace = workspaces.pop()
-    slots = [s for s in SLOTS if claim_workspace(s) == workspace]
-    return folder, slots[0] if len(slots) == 1 else ""
+    return folder, _slot_of(workspaces.pop()) if len(workspaces) == 1 else ""
 
 
 def disconnect(slot: str) -> None:

@@ -5,7 +5,7 @@ projection can only be used when its complete execution identity agrees.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from contextlib import contextmanager
 from contextvars import ContextVar
 import functools
@@ -39,6 +39,8 @@ class Grant:
     builder_only: bool = False
     #: The profile is linked, the ad account number is not known yet: open the profile and read the number, nothing else.
     prepare_only: bool = False
+    #: ACL-3639: nothing says which slot the profile is in; `instance` is then A, as before.
+    slot_missing: bool = field(default=False, compare=False)
 
 
 _CURRENT: ContextVar[Grant | None] = ContextVar("web_operational_grant", default=None)
@@ -335,6 +337,51 @@ def _named_key() -> tuple[str, str]:
     return email, key
 
 
+def _settle_slots(data: dict) -> None:
+    """ACL-3639: a row with a profile and a folder but no slot takes the slot from data already on this server: the
+    profile's directory, the workspace directory holding its folder, another row with the same folder. No network.
+    Sources that disagree leave it empty and marked; no source leaves the row as it is."""
+    from src.web import mlx_slots
+
+    rows = [row for row in data["accounts"] if isinstance(row, dict)]
+    stated: dict[str, set[str]] = {}
+    for row in rows:
+        if (slot := _text(row.get("multilogin_instance")).upper()) in ("A", "B"):
+            stated.setdefault(_text(row.get("folder_id")), set()).add(slot)
+    settled: dict[str, str] = {}
+    for row in rows:
+        profile, folder = _profile_id(row.get("profile_id")), _text(row.get("folder_id"))
+        if not profile or not folder or _text(row.get("multilogin_instance")):
+            continue
+        slots = ({mlx_slots.profile_binding(profile)[1]} | mlx_slots.folder_slots(folder)
+                 | stated.get(folder, set())) - {""}
+        if len(slots) == 1:
+            row["multilogin_instance"] = settled[profile] = slots.pop()
+        elif slots:
+            row["slot_conflict"] = True
+    if settled:
+        _project_slots(settled)
+
+
+def _project_slots(settled: dict[str, str]) -> None:
+    """Every operation opens the profile by the local map, where an empty slot reads as A: write the found one."""
+    from pathlib import Path
+
+    from config.paths import get_ad_account_map_path
+    from src.meta_campaign_agent.ad_account_map import load_ad_account_map
+
+    path = get_ad_account_map_path()
+    if not Path(path).is_file():
+        return
+    with user_accounts._lock:
+        changed = [{"account_name": name, "multilogin_instance": settled[profile]}
+                   for name, entry in load_ad_account_map(path).items()
+                   if (profile := _profile_id(entry.profile_id)) in settled
+                   and entry.multilogin_instance != settled[profile]]
+        if changed:
+            user_accounts.merge_into_map(changed, [])
+
+
 def scope() -> dict:
     email, key = _named_key()
     status, data = my_buyers._call(my_buyers._transport(), "GET", "/v1/operational-scope", key)
@@ -347,6 +394,7 @@ def scope() -> dict:
             or actor.get("role") not in {"admin", "team_lead", "buyer"}
             or not isinstance(data.get("accounts"), list)):
         raise Denied(403, "Current Hub authorization is invalid.")
+    _settle_slots(data)
     return data
 
 
@@ -390,18 +438,19 @@ _BINDING_NAMES = {"ad_account_id": "ad account number", "profile_id": "Multilogi
 
 
 def missing_fields(row: dict) -> list[str]:
-    """ACL-3639: what of the connection is empty in the Hub row."""
-    return [field for field in _BINDING_NAMES if not _text(row.get(field))]
+    """ACL-3639: what of the connection is empty in the Hub row. An empty slot beside a profile and a folder, with
+    nothing that contradicts slot A, is not a reason to refuse: such accounts work today."""
+    missing = [name for name in _BINDING_NAMES if not _text(row.get(name))]
+    if "multilogin_instance" in missing and not {"profile_id", "folder_id"} & set(missing) and not row.get("slot_conflict"):
+        missing.remove("multilogin_instance")
+    return missing
 
 
 def missing_message(missing: list[str]) -> str:
     """What is missing and what to do, in the person's words."""
     steps = []
-    if "profile_id" in missing:
-        steps.append("connect the Multilogin profile in Accounts")
-    if "folder_id" in missing or "multilogin_instance" in missing:
-        steps.append("open ACL on the computer that has this Multilogin profile, signed in to its Multilogin "
-                     "workspace, so it can fill them in")
+    if {"profile_id", "folder_id", "multilogin_instance"} & set(missing):
+        steps.append("find this account's Multilogin profile by name in Accounts and connect it again")
     if "ad_account_id" in missing:
         steps.append("add the ad account number in Accounts")
     todo = "; ".join(steps)
@@ -410,9 +459,8 @@ def missing_message(missing: list[str]) -> str:
 
 
 def _refuse_missing(row: dict, *, allow: tuple[str, ...] = ()) -> None:
-    missing = [field for field in missing_fields(row) if field not in allow]
+    missing = [name for name in missing_fields(row) if name not in allow]
     if missing:
-        # Пустой слот не равен A: без этой проверки `_instance` подставил бы A.
         raise Denied(403, "This account is not ready. " + missing_message(missing))
 
 
@@ -427,7 +475,8 @@ def _grant(data: dict, row: dict) -> Grant:
     actor = data["actor"]
     return Grant(actor["email"], actor["role"], _text(row.get("account_name")), row["user_email"],
                  row["assignment_ref"], row["canonical_id"], _profile_id(row["profile_id"]),
-                 _text(row.get("folder_id")), _instance(row.get("multilogin_instance")))
+                 _text(row.get("folder_id")), _instance(row.get("multilogin_instance")),
+                 slot_missing=not _text(row.get("multilogin_instance")))
 
 
 def _profile_grant(data: dict, row: dict) -> Grant:
@@ -442,7 +491,8 @@ def _profile_grant(data: dict, row: dict) -> Grant:
     actor = data["actor"]
     return Grant(actor["email"], actor["role"], _text(row.get("account_name")), row["user_email"],
                  row["assignment_ref"], "", _profile_id(row["profile_id"]), _text(row.get("folder_id")),
-                 _instance(row.get("multilogin_instance")), prepare_only=True)
+                 _instance(row.get("multilogin_instance")), prepare_only=True,
+                 slot_missing=not _text(row.get("multilogin_instance")))
 
 
 def _all_rows(data: dict) -> list[dict]:
@@ -610,7 +660,8 @@ def visible_grants() -> dict[str, Grant] | None:
     grants = Names({account_key(row.get("account_name")): Grant(
         actor["email"], actor["role"], _text(row.get("account_name")), _text(row.get("user_email")),
         _text(row.get("assignment_ref")), _canonical(row.get("ad_account_id")), _profile_id(row.get("profile_id")),
-        _text(row.get("folder_id")), _instance(row.get("multilogin_instance")), prepare_only=row.get("ready") is not True)
+        _text(row.get("folder_id")), _instance(row.get("multilogin_instance")), prepare_only=row.get("ready") is not True,
+        slot_missing=not _text(row.get("multilogin_instance")))
         for row in _rows(data) if account_key(row.get("account_name"))})
     # ACL-3592: the accounts assigned to the person, also when a colleague's row of a shared account was picked above.
     grants.own_rows = [row for row in _all_rows(data) if row.get("user_email") == actor["email"]]

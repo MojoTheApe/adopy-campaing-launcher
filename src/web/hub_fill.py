@@ -50,7 +50,7 @@ def map_changed() -> bool:
     unchanged Hub list has to be compared again."""
     state = ua._load_json(ua._own(STATE_FILE))
     return state.get("map") != _stamp() or any(
-        list(mlx_slots.profile_binding(p)) != seen for p, seen in (state.get("unfinished") or {}).items())
+        list(mlx_slots.profile_binding(p, current=True)) != seen for p, seen in (state.get("unfinished") or {}).items())
 
 
 def remember_map() -> None:
@@ -92,7 +92,7 @@ def _from_profile(here: dict, there: dict, fields: dict) -> bool:
     profile = there["profile_id"] or here["profile_id"]
     if not profile or (there["folder_id"] and there["multilogin_instance"]):
         return True
-    folder, slot = mlx_slots.profile_binding(profile)
+    folder, slot = mlx_slots.profile_binding(profile, current=True)
     filled = there["multilogin_instance"] or here["multilogin_instance"]
     if slot and filled and not _same("multilogin_instance", slot, filled):
         # The filled slot contradicts the profile data: nothing is replaced, and nothing makes the row usable.
@@ -132,7 +132,7 @@ def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> boo
             fields.pop("multilogin_instance", None)
         if not any(f in SHARED for f in differ) and not _from_profile(here, there, fields):
             profile = there["profile_id"] or here["profile_id"]
-            unfinished[profile] = list(mlx_slots.profile_binding(profile))
+            unfinished[profile] = list(mlx_slots.profile_binding(profile, current=True))
         fields = {f: v for f, v in fields.items() if (settled.get(name) or {}).get(f) != v}
         if report and differ:
             notes.append({"account_name": row["account_name"], "reason": "differs", "error": "; ".join(
