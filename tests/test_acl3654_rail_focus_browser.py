@@ -61,3 +61,42 @@ def test_redraws_do_not_move_a_scrolled_rail(page):
         page.evaluate("cbTree.paint()")
         page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     assert [page.evaluate(top, None), page.evaluate(FOCUSED, selector)] == [150, True]
+
+
+def test_a_label_above_the_visible_rows_does_not_move_them_after_a_redraw(page):
+    _seed(page, count=12)
+    page.set_viewport_size({"width": 1280, "height": 600})
+    page.locator("#cbd-body .cbd-camp-row").nth(5).focus()
+    page.evaluate("document.getElementById('cbd-body').scrollTop = 300")
+    # Две перерисовки подряд, всё в одном вызове (между вызовами кадры идут сами): первая не снимает запрет
+    # раньше времени, вторая его не оставляет.
+    # Отложенные перерисовки после заполнения (наблюдатель формы) должны пройти: они тоже держат прокрутку.
+    page.wait_for_timeout(1000)
+    seen = page.evaluate("""async () => {
+      const frame = () => new Promise(done => requestAnimationFrame(done));
+      const value = () => document.getElementById('cbd-body').style.overflowAnchor;
+      cbTree.paint();
+      await frame();
+      cbTree.paint();
+      await frame();
+      const held = value();
+      await frame(); await frame();
+      return [held, value()];
+    }""")
+    assert seen == ["none", ""]
+    page.wait_for_timeout(500)
+    moved = page.evaluate("""async () => {
+      const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const box = document.getElementById('cbd-body').getBoundingClientRect();
+      const rows = [...document.querySelectorAll('#cbd-body .cbd-camp')];
+      const above = rows.filter(r => r.getBoundingClientRect().bottom < box.top).pop();
+      const seen = rows.find(r => r.getBoundingClientRect().top > box.top + 40);
+      const before = seen.getBoundingClientRect().top, height = above.getBoundingClientRect().height;
+      const label = above.querySelector('.cbd-camp-pub');
+      label.textContent = 'Published 14:05';
+      label.hidden = false;
+      await frame();
+      return {grew: above.getBoundingClientRect().height - height, moved: seen.getBoundingClientRect().top - before};
+    }""")
+    assert moved["grew"] > 10 and abs(moved["moved"]) < 1, moved
+

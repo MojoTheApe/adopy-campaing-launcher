@@ -3119,8 +3119,7 @@ window.aclSharedNote = function (d) { return d && d.shared_with ? 'Added. ' + d.
     }
     .cbd-close:hover { color: var(--bad); border-color: var(--bad); }
     .cbd-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-    /* ACL-3654: без overflow-anchor перерисовка с фокусом на кнопке каждый раз чуть сдвигала список. */
-    .cbd-body { flex: 1; overflow-y: auto; overflow-anchor: none; padding: var(--space-md); }
+    .cbd-body { flex: 1; overflow-y: auto; padding: var(--space-md); }
     .cbd-empty {
       color: var(--muted); font-size: var(--adopy-text-table); line-height: 1.6;
       text-align: center; padding: var(--space-xl) var(--space-sm);
@@ -11153,10 +11152,21 @@ window.cbTree = (function () {
 
   /* ACL-3654: кнопки рейла пересоздаются при перерисовке — запоминаем, на какой стоял
      фокус, и возвращаем его на такую же, только если он никуда больше не перешёл. */
+  /* Перерисовка с фокусом на кнопке каждый раз чуть сдвигала список, поэтому на это время якорь прокрутки
+     выключен. Только на два кадра: потом подпись, выросшая выше видимой части, не должна двигать строки. */
+  var anchorFrame = 0;
+  function holdScroll() {
+    cancelAnimationFrame(anchorFrame);
+    body.style.overflowAnchor = 'none';
+    anchorFrame = requestAnimationFrame(function () {
+      anchorFrame = requestAnimationFrame(function () { body.style.overflowAnchor = ''; });
+    });
+  }
   function railKey() {
     var a = document.activeElement;
     if (!a || !body.contains(a) || connectHost.contains(a) || !a.matches('button, input[type="checkbox"]')) return '';
     function attr(el, n) { return el.hasAttribute(n) ? '[' + n + '="' + CSS.escape(el.getAttribute(n)) + '"]' : ''; }
+    holdScroll();
     var box = a.closest('.cbd-camp') || a.closest('.cbd-acc');
     return (box ? attr(box, box.classList.contains('cbd-camp') ? 'data-camp' : 'data-acc') + ' ' : '')
       + '.' + CSS.escape(a.classList[0]) + attr(a, 'data-set') + attr(a, 'data-country');
