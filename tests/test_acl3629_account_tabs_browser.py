@@ -267,7 +267,7 @@ def test_closing_a_failed_account_and_opening_it_again_reads_again(feed):
     assert len(page.served.contents) == 2
 
 
-@pytest.mark.parametrize("names, words", [("incomplete", "Some campaign names could not be checked"),
+@pytest.mark.parametrize("names, words", [("incomplete", "The campaign history is incomplete: older campaigns are not loaded. Some campaign names could not be checked"),
                                           ("unavailable", "Campaign names could not be loaded. Ad sets and ads are shown.")])
 def test_names_that_could_not_be_loaded_are_one_line_and_ad_sets_are_still_shown(feed, names, words):
     page = feed()

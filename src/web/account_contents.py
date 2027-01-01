@@ -130,10 +130,19 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
             _labels, missing, found = ct.saved_for(alias, name, listed, snapshots, own)
             if not beside or missing or len(found) != 1:    # else the answer for that name shows it on this item
                 unsure += [obj for _label, _snap, obj in found]
-    elif adsets:
-        places = {name: {r["country"] for r in rows if r["adset"] == name} for name in adsets}
+        # ACL-3652: what the own list does not know Duplicate looks for in the history of the Hub. The tab shows the
+        # same campaign, and says so too when that history is cut.
+        unlisted = [name for name in adsets if name not in matched and not any(
+            obj.get("campaign_id") for _label, _snap, obj in ct.saved_for(account, name, listed, snapshots, own)[2])]
         try:
-            names, whole = _history_names(df, account, places)
+            names, whole = _history_names(df, account, _places(rows, unlisted)) if unlisted else ({}, True)
+            state = "ok" if whole or set(unlisted) <= set(names) else "incomplete"
+        except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
+            log.warning("Account contents: the build history was not read (%s)", type(exc).__name__)
+            state = "unavailable"
+    elif adsets:
+        try:
+            names, whole = _history_names(df, account, _places(rows, adsets))
             state = "ok" if whole else "incomplete"
         except Exception:  # noqa: BLE001 - the ad sets and ads are still worth showing
             log.warning("Account contents: the build history was not read", exc_info=True)
@@ -157,7 +166,10 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
             for one in same if len(same) > 1 else ():
                 tree.doubt(tree.ads, f"a:{one.get('id')}")
         else:
-            campaign = tree.campaign(*names.get(r["adset"], (None,)))
+            name, campaign_id = names.get(r["adset"], (None, ""))
+            # The saved list can have the campaign without this ad set (renamed or deleted since): one row, not two.
+            known = next(((s, c) for s in saved for c in s.campaigns if campaign_id and str(c.get("id")) == campaign_id), None)
+            campaign = _saved_campaign(tree, *known) if known else tree.campaign(name, campaign_id)
             parent = tree.adset(campaign, "s:unknown" if adset is None else f"s:name:{adset}", adset)
             child = tree.ad(parent, ad)
         for item in (tree.campaigns[parent["parent"]], parent, child):
@@ -190,6 +202,10 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
             "names": state, "saved_at": min(read_at, default=None),
             "saved_partial": any(getattr(s, "state", "") == "partial" for s in saved),
             "campaigns": finish(tree.campaigns), "adsets": finish(tree.adsets), "ads": finish(tree.ads)}
+
+
+def _places(rows: list[dict], adsets: Iterable[str]) -> dict[str, set[str]]:
+    return {name: {r["country"] for r in rows if r["adset"] == name} for name in adsets}
 
 
 def _numbers(rows: list[dict], available: bool) -> dict:
@@ -308,6 +324,15 @@ def forget() -> None:
         _history.clear()
 
 
+def country_history(country: str, key: str, again: bool = False) -> dict:
+    """The build history of a country, one answer for the tabs of its accounts and for Duplicate (ACL-3652).
+    Raises ``home_actions._Unread`` when the Hub did not answer; ``again``: a person asks, so a failure kept from
+    a moment ago is not repeated."""
+    names = dict.fromkeys([country.casefold(), link_country_key(country).casefold()])
+    return _country_history("/v1/build-history?" + urlencode(
+        [("country", n) for n in names] + [("from", "2024-01-01"), ("to", "2099-12-31"), ("cursor", "")]), key, again)
+
+
 def _size(answer: dict) -> int:
     return len(json.dumps(answer, ensure_ascii=False))
 
@@ -337,13 +362,18 @@ def _in_parts(path: str, key: str) -> tuple[dict, bool, int]:
     return data, False, size
 
 
-def _country_history(path: str, key: str) -> dict:
+def _country_history(path: str, key: str, again: bool = False) -> dict:
     """The Hub answer, kept for a minute. Requests of one country wait for each other, so opening all accounts asks once."""
     kept = hashlib.sha256(f"{key}\n{path}".encode("utf-8")).hexdigest()
+    with _history_lock:
+        before = _history.get(kept)
     with _reading[int(kept[:8], 16) % len(_reading)]:
         with _history_lock:
-            until, data, _kept_size = _history.get(kept, (0.0, None, 0))
-        if time.monotonic() >= until:
+            entry = _history.get(kept)
+        until, data, _kept_size = entry or (0.0, None, 0)
+        # ``again``: a failure from before this request is not its answer, one read while it waited here is: several
+        # ticked rows ask a silent Hub once, not one after another.
+        if time.monotonic() >= until or again and data is None and entry is before:
             cut, size = False, 0
             try:
                 data, cut, size = _in_parts(path, key)
@@ -378,9 +408,7 @@ def _history_names(df, account: str, places: dict[str, set[str]]) -> tuple[dict[
 
     history: dict[str, tuple[list[bb.Launch], list[bb.Row], bool]] = {}
     for code, country in {link_country_key(c): c.strip() for found in places.values() for c in sorted(found)}.items():
-        data = _country_history("/v1/build-history?" + urlencode(
-            [("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
-            + [("from", "2024-01-01"), ("to", "2099-12-31"), ("cursor", "")]), key)
+        data = country_history(country, key)
         launches = page._launches(data, local, email, code)  # noqa: SLF001
         # Only rows that can decide: of this account, or with the id of one of these campaigns.
         keep = of_account if ids is None else of_account | df[ids].astype(str).isin({x.campaign_id for x in launches})
@@ -397,9 +425,7 @@ def _history_names(df, account: str, places: dict[str, set[str]]) -> tuple[dict[
                         and any(ci.norm_name(s.name) == name for s in x.adsets)]
             certain = len(standing) == 1 and ha._the_only_campaign(standing[0], account, adset, False, rows)  # noqa: SLF001
             if certain and cut:         # a newer campaign can be missing in the list: only the statistics can prove it
-                ids = {r.campaign_id for r in rows
-                       if ci.norm_name(r.adset) == name and account_names.account_key(r.account) == wanted}
-                certain = ids == {standing[0].campaign_id}
+                certain = ha._proven(standing[0], account, adset, False, rows)  # noqa: SLF001
             fits[code] = standing[0] if certain else None
         # The same one campaign in every country the ad set ran in.
         if all(fits.values()) and len({x.campaign_id for x in fits.values()}) == 1:

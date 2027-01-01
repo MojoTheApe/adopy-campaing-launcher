@@ -30,6 +30,12 @@ _STATS_ONLY = "Only statistics are known. "
 MORE_AFTER_THEIRS = _STATS_ONLY + "More appears after the owner of the account refreshes it."
 MORE_AFTER_MINE = _STATS_ONLY + "More appears after you refresh the account."
 SEVERAL = _STATS_ONLY + "Several campaigns have this name, so none was copied."
+#: ACL-3652: the tabs of an account say the same first sentence (static/company_traffic.js).
+INCOMPLETE = "The campaign history is incomplete: older campaigns are not loaded."
+_NOT_IN_PART = INCOMPLETE + " This campaign was not found in the loaded part. "
+NOT_FOUND_IN_PART = _NOT_IN_PART + _STATS_ONLY.strip()
+MINE_NOT_FOUND_IN_PART = _NOT_IN_PART + MORE_AFTER_MINE
+UNSURE_IN_PART = INCOMPLETE + " A campaign with this name was found, but it may be another one, so it was not copied."
 NOT_LOADED = "The saved composition could not be loaded. " + _STATS_ONLY.strip().rstrip(".") + "."
 
 _GONE = ("DELETED", "ARCHIVED")
@@ -229,12 +235,13 @@ def _hub(path: str, key: str) -> dict:
     return data
 
 
-def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> tuple[list[bb.Launch], bool]:
+def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> tuple[list[bb.Launch], bool, bool]:
     """(saved compositions that have an ad set of this name in this account, one per campaign; whether the read
-    failed). Which record stands for a campaign is the rule of Best builds (ACL-3559): a collected one only of the
-    account that has its statistics."""
+    failed; whether a campaign can be missing because the Hub gave only a part of its history). The history is the one
+    the tabs of the account are drawn from (ACL-3652). Which record stands for a campaign is the rule of Best builds
+    (ACL-3559): a collected one only of the account that has its statistics."""
     from src.analysis_agent import account_names, campaign_inventory as ci
-    from src.web import best_builds as page, user_accounts
+    from src.web import account_contents, best_builds as page, user_accounts
 
     key = user_accounts.load_key()
     code = link_country_key(country)
@@ -245,15 +252,14 @@ def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: li
 
     failed, data = False, {}
     try:
-        data = _hub("/v1/build-history?" + urlencode([("country", n) for n in dict.fromkeys([country.casefold(), code.casefold()])]
-                                                     + [("from", "2024-01-01"), ("to", "2099-12-31")]), key)
+        data = account_contents.country_history(country, key, again=True)
     except _Unread:
         failed = True
     email = user_accounts._email_of(key)  # noqa: SLF001
     found = page._launches(data, page._own_records(email), email, code)  # noqa: SLF001
     if mine and not any(same(x) for x in found):
         # The person's own campaign: its id is in the saved list, so the record can be asked for by id.
-        for campaign in {str(a.get("campaign_id")) for _l, _s, a in _saved(account, adset)[2] if a.get("campaign_id")}:
+        for campaign in _saved_ids(account, adset):
             try:
                 listed = _hub("/v1/builds?" + urlencode({"campaign_id": campaign}), key)
                 for item in (listed.get("builds") or [])[:5]:      # one per ad account that claims the campaign
@@ -265,7 +271,23 @@ def _saved_launches(country: str, account: str, adset: str, mine: bool, rows: li
             except _Unread:
                 failed = True
     standing = [x for x in bb.merge(found, rows) if same(x)]
-    return standing, failed and not standing
+    return standing, failed and not standing, data.get("truncated") is True and (
+        bool(standing) or not (mine and _saved_ids(account, adset)))        # asked for by id: the rest does not matter
+
+
+def _saved_ids(account: str, adset: str) -> set[str]:
+    """The campaigns of this ad set in the own saved list."""
+    return {str(a.get("campaign_id")) for _l, _s, a in _saved(account, adset)[2] if a.get("campaign_id")}
+
+
+def _proven(x: bb.Launch, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> bool:
+    """The campaign id says that this is the campaign, not only its name: a newer one can be missing in a cut history."""
+    from src.analysis_agent import account_names, campaign_inventory as ci
+
+    name, wanted = ci.norm_name(adset), account_names.account_key(account)
+    ids = (_saved_ids(account, adset) if mine else set()) or {
+        r.campaign_id for r in rows if ci.norm_name(r.adset) == name and account_names.account_key(r.account) == wanted}
+    return ids == {x.campaign_id}
 
 
 def _the_only_campaign(x: bb.Launch, account: str, adset: str, mine: bool, rows: list[bb.Row]) -> bool:
@@ -276,7 +298,7 @@ def _the_only_campaign(x: bb.Launch, account: str, adset: str, mine: bool, rows:
     ours = [r for r in rows if bb.norm(r.adset) == name and account_names.account_key(r.account) == wanted]
     ids = {x.campaign_id, *(r.campaign_id for r in ours if r.campaign_id)}
     if mine:
-        ids |= {str(a.get("campaign_id")) for _l, _s, a in _saved(account, adset)[2] if a.get("campaign_id")}
+        ids |= _saved_ids(account, adset)
     if len(ids) > 1:
         return False
     # Statistics without an id and older than the publication are of another campaign (the rule of Best builds).
@@ -308,21 +330,24 @@ def _duplicate(country: str, account: str, adset: str, to: str) -> dict:
     row = _row(country, account, adset)
     _require_own_account(to.strip())
     account = account.strip()
-    found, failed, several = [], False, False
+    found, failed, cut, several, unsure = [], False, False, False, False
     try:
         rows = page.rows_of(cache.loaded_statistics(), link_country_key(country.strip()))
-        found, failed = _saved_launches(country.strip(), account, adset, row["mine"], rows)
+        found, failed, cut = _saved_launches(country.strip(), account, adset, row["mine"], rows)
         several = len(found) > 1 or bool(found) and not _the_only_campaign(found[0], account, adset, row["mine"], rows)
+        unsure = cut and bool(found) and not several and not _proven(found[0], account, adset, row["mine"], rows)
     except Exception:  # noqa: BLE001 - the card still opens from the statistics
         log.warning("Home duplicate: saved compositions were not read", exc_info=True)
-        found, failed = [], True
+        found, failed, cut = [], True, False
     check: list[str] = []
-    if found and not several:
+    if found and not several and not unsure:
         x = found[0]
         source = FROM_META if x.collected else FROM_ACM
     else:
         x = _from_name(account, adset, row["creative"])
-        source = NOT_LOADED if failed else SEVERAL if several else MORE_AFTER_MINE if row["mine"] else MORE_AFTER_THEIRS
+        source = (NOT_LOADED if failed else SEVERAL if several else UNSURE_IN_PART if unsure
+                  else (MINE_NOT_FOUND_IN_PART if row["mine"] else NOT_FOUND_IN_PART) if cut
+                  else MORE_AFTER_MINE if row["mine"] else MORE_AFTER_THEIRS)
     files = page.library()
     if files is not None:
         files.left = float("inf")
