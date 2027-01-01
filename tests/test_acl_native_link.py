@@ -381,8 +381,10 @@ def test_explicit_native_source_dependencies_do_not_weaken_runtime_needs(monkeyp
     link.dependencies(request,CONFIG,M,{101:dependent})
     assert seen==[(100,{'frozen':True})]
     assert link.native_source_refs('requires-source: ACL-1100',CONFIG)==[100]
-    with pytest.raises(ValueError,match='one local'):
-        link.native_source_refs('requires-source: ACL-1100, ACL-1101',CONFIG)
+    assert link.native_source_refs(' - requires-source: ACL-1100\n* Requires-Source: ACL-1101',CONFIG)==[100,101]
+    for malformed in ('requires-source: ACL-1100, ACL-1101','- requires-source ACL-1100','requires-source: #100'):
+        with pytest.raises(ValueError,match='one local'):
+            link.native_source_refs(malformed,CONFIG)
 
 
 def test_source_receipt_is_actual_unedited_admission_and_retained_pr_ancestry(monkeypatch):

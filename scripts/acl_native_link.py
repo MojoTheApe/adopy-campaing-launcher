@@ -21,11 +21,11 @@ import tracker_delivery_policy as rules
 from tracker_ci_evidence import unique_object
 if __package__:
     from .acl_owner_lines import owner_only_lines
-    from .acl_native_claim import require_issue, require_integration
+    from .acl_native_claim import require_issue, require_integration, SOURCE_MARKER
     from . import acl_ci_reuse as reuse
 else:
     from acl_owner_lines import owner_only_lines
-    from acl_native_claim import require_issue, require_integration
+    from acl_native_claim import require_issue, require_integration, SOURCE_MARKER
     import acl_ci_reuse as reuse
 
 from src import github_repos
@@ -153,8 +153,8 @@ def native_source_refs(body,config):
     """Explicit ACL opt-in, separate from Tracker's ordinary delivery `needs:`."""
     result=[]
     for line in body.splitlines():
-        if line.strip().lower().startswith('requires-source:'):
-            match=re.fullmatch(r'requires-source:\s*(ACL-[0-9]+[a-z]?)\s*',line.strip(),re.I)
+        if SOURCE_MARKER.match(line):
+            match=re.fullmatch(r'\s*(?:[-*+]\s+)?requires-source:\s*(ACL-[0-9]+[a-z]?)\s*',line,re.I)
             need(match is not None, 'Expected one local ACL ID per requires-source line')
             target,=links.linked_numbers('Tracker issues: '+match.group(1),config)
             need(target not in result,'Duplicate requires-source dependency')

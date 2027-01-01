@@ -217,7 +217,7 @@ def test_explicit_source_dependency_checked_before_claim(monkeypatch):
     from scripts import acl_native_link as link
     from scripts import acl_native_claim as claim
     n=100; item={'number':n,'repository_url':'https://api.github.com/'+claim.ROOT,'state':'open',
-                 'body':'requires-source: ACL-1101','labels':[{'name':'status:todo'}]}
+                 'body':'- requires-source: ACL-1101','labels':[{'name':'status:todo'}]}
     calls=[]
     monkeypatch.setattr(link,'dependencies',lambda req,c,m,items:calls.append(items))
     claim.eligible(lambda _:item,{'historical_issues':[]},'issue-100')

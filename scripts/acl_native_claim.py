@@ -29,6 +29,7 @@ SHA = re.compile(r'[a-f0-9]{40}\Z')
 NONCE = re.compile(r'[a-f0-9]{32}\Z')
 OPAQUE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 RESOURCE = re.compile(r'(integration|issue-[1-9][0-9]*)\Z')
+SOURCE_MARKER = re.compile(r'^\s*(?:[-*+]\s+)?requires-source\b',re.I)
 
 
 def unique(rows):
@@ -255,7 +256,7 @@ def eligible(request, manifest, resource, adopt_pr=None):
         raise ValueError('Only a real open unblocked native Issue may be reserved')
     # Explicit source prerequisites must be actually merged before taking work.
     # Normal claims add no dependency reads unless the owner opted in.
-    if re.search(r'^\s*requires-source:',issue.get('body') or '',re.M|re.I):
+    if any(SOURCE_MARKER.match(line) for line in (issue.get('body') or '').splitlines()):
         if __package__:
             from . import acl_native_link as link
         else:
