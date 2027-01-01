@@ -465,15 +465,9 @@ def available_accounts(known_accounts: list[str]) -> list[str]:
     return sorted({a for a in known_accounts if _norm(a) and _norm(a).lower() not in placed})
 
 
-# ── ACL-1319: убранные из Available accounts ──────────────────────────────
-#
-# Это настройка вида одного списка и больше ничего. Строка в карте аккаунтов,
-# профиль Multilogin, размещение в странах и история в книге не трогаются:
-# «убрать» значит только «не показывать среди неразмещённых на этой машине».
-# Файл лежит рядом со связями, в машинной папке, и в гит не попадает — у
-# каждого байера свой набор. Отдельно от `hidden_accounts.json` вкладки
-# Accounts: там прячут строки общей таблицы, здесь — строки этого списка, и
-# одно не должно молча гасить другое.
+# ── ACL-3601: старый файл отметок Available accounts ──────────────────────
+# Отметок больше нет: аккаунт добавлен или убран. Файл прежних версий читает только разовое объединение двух
+# написаний аккаунта (account_collapse).
 
 def hidden_path() -> Path:
     return Path(person_dir(get_local_config_dir())) / "available_hidden.csv"
@@ -504,47 +498,6 @@ def _load_hidden_rows() -> list[dict[str, str]]:
         # Испорченная настройка вида не должна гасить список: лучше показать
         # лишнее, чем молча спрятать всё.
         return []
-
-
-def hidden_accounts() -> list[str]:
-    """Убранные аккаунты — в том написании, в каком их убирали."""
-    return sorted((r["account_name"] for r in _load_hidden_rows()), key=str.casefold)
-
-
-def hidden_keys() -> set[str]:
-    return {hidden_key(r["account_name"]) for r in _load_hidden_rows()}
-
-
-def hide_accounts(accounts: list[str]) -> list[str]:
-    """Убрать из Available accounts. Отдаёт тех, кого действительно добавили."""
-    wanted = [" ".join(str(a or "").split()) for a in accounts]
-    with _hidden_lock:
-        rows = _load_hidden_rows()
-        have = {hidden_key(r["account_name"]) for r in rows}
-        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        added: list[str] = []
-        for account in wanted:
-            key = hidden_key(account)
-            if not key or key in have:
-                continue
-            have.add(key)
-            rows.append({"account_name": account, "hidden_at": stamp})
-            added.append(account)
-        if added:
-            _write_csv(hidden_path(), HIDDEN_FIELDNAMES, rows)
-        return added
-
-
-def restore_accounts(accounts: list[str]) -> list[str]:
-    """Вернуть в список. Отдаёт тех, кто действительно был убран."""
-    keys = {hidden_key(a) for a in accounts if hidden_key(a)}
-    with _hidden_lock:
-        rows = _load_hidden_rows()
-        kept = [r for r in rows if hidden_key(r["account_name"]) not in keys]
-        restored = [r["account_name"] for r in rows if hidden_key(r["account_name"]) in keys]
-        if restored:
-            _write_csv(hidden_path(), HIDDEN_FIELDNAMES, kept)
-        return restored
 
 
 def seed_from_account_map(exclude=()) -> int:

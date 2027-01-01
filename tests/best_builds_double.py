@@ -146,11 +146,13 @@ class Double:
         return r.fulfill(json={"files": files, "texts": [], "rows": [], "profiles": [], "waiting": False})
 
 
-def open_page(browser, double: Double, view="builds", width=1280, height=900, theme="dark"):
+def open_page(browser, double: Double, view="builds", width=1280, height=900, theme="dark", now=None):
     ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme=theme)
     page = ctx.new_page()
     page.errors = []
     page.on("pageerror", lambda e: page.errors.append(str(e)))
     page.route("**/*", double.route)
+    if now is not None:
+        page.clock.set_fixed_time(now)
     page.goto(f"http://acl.test/#country-{CID}-{view}")
     return page
