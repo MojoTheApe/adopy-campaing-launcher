@@ -38,7 +38,11 @@ def test_native_mid_read_failure_shows_one_retry_and_continues_sweep(dashboard, 
     site.q._reader = read
     site.save('Acc', age=7200); site.save('Fresh', age=7200)
     goto(page, 'http://acl.test/'); wait_ready(page)
-    page.wait_for_function("document.querySelector('.amap-campaigns')._hc.state.refreshRows.Fresh?.state === 'ok' && document.querySelector('.amap-campaigns')._hc.state.refreshRows.Acc.state === 'failed'")
+    # ACL-3664: `refreshRows` appears only with the first queue view, later than the table rows `wait_ready` waits for.
+    page.wait_for_function("""() => {
+        const rows = document.querySelector('.amap-campaigns')?._hc?.state?.refreshRows;
+        return rows?.Fresh?.state === 'ok' && rows?.Acc?.state === 'failed';
+    }""")
     assert [account for account, _ in site.reads] == ['Acc', 'Fresh']
     retry = page.locator('tr:has(td[data-account="Acc"]) button.hc-rc')
     assert retry.is_visible() and retry.inner_text() == 'Retry'

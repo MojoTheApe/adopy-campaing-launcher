@@ -146,7 +146,8 @@ def check_submit(drafts: list[Any], review: dict[str, Any]) -> tuple[list[Any], 
     return kept, changed
 
 
-def ids_mismatch(review: dict[str, Any] | None, name: str, *, page_id: str, pixel_id: str) -> str:
+def ids_mismatch(review: dict[str, Any] | None, name: str, *, page_id: str, pixel_id: str,
+                 restricted: "set[str] | tuple" = ()) -> str:
     """'' - Page и пиксель те же, что в ревью (или в ревью они не были известны); иначе - текст отказа.
 
     Пустое значение ревью («Automatic», «account default», проверки не было) ничего не утверждает.
@@ -154,7 +155,7 @@ def ids_mismatch(review: dict[str, Any] | None, name: str, *, page_id: str, pixe
     entry = ((review or {}).get("campaigns") or {}).get(name) or {}
     old_page = str(entry.get("page_id") or "")
     old_pixel = str(entry.get("pixel_id") or "")
-    if old_page and page_id and old_page != page_id:
+    if old_page and page_id and old_page != page_id and old_page not in restricted:  # ACL-3135
         return f"Not created: the Page changed after the review ({old_page} → {page_id}). Nothing was created."
     if old_pixel and pixel_id and old_pixel != pixel_id:
         return f"Not created: the pixel changed after the review ({old_pixel} → {pixel_id}). Nothing was created."
