@@ -243,7 +243,18 @@ def test_manual_tag_verification_reuses_verify_steps_without_authorizing():
         if "run" in step:
             step["run"] = "".join(line for line in step["run"].splitlines(True) if "GITHUB_OUTPUT" not in line)
         return step
-    assert [same(s) for s in after["steps"]] == [same(s) for s in before["steps"]]
+    # The actual package checkout, dependencies, update-cycle tests, and
+    # evidence retention remain identical. Only native mode's read-only emitter
+    # may come from the trusted current main so an older real package can be
+    # assessed without re-publishing it or changing its own install harness.
+    name = "Emit the successful native delivery receipt"
+    assert [same(s) for s in after["steps"] if s.get("name") != name] == [same(s) for s in before["steps"] if s.get("name") != name]
+    emitter = next(s for s in after["steps"] if s.get("name") == name)
+    assert emitter["env"] == {"TRACKER_NATIVE_WORKFLOW": "${{ vars.TRACKER_NATIVE_WORKFLOW }}"}
+    assert "os.environ['GITHUB_SHA']+':scripts/acl_delivery_evidence.py'" in emitter["run"]
+    assert 'if ($env:TRACKER_NATIVE_WORKFLOW)' in emitter["run"]
+    assert '$emitter = "scripts/acl_delivery_evidence.py"' in emitter["run"]
+    assert '--report packaging/windows/.artifacts/update-cycle-logs/report.json' in emitter["run"]
     # It never resolves, authorizes, publishes or records a delivery.
     for forbidden in ("tracker_delivery_receipt", "release.yml", "--apply", "contents: write", "workflow_run"):
         assert forbidden not in text
