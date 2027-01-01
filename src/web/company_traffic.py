@@ -391,19 +391,17 @@ def add_own_budgets(rows: list[dict]) -> None:
 def saved_here() -> list[str]:
     """Accounts with a saved campaign list that the person looking may see.
 
-    ACL-3620: the lists are one file for the whole Desktop computer, so a person who signs in with their own folder or
-    under another name than the computer's sees only those of the accounts on their own map."""
+    ACL-3620: the lists are one file for the whole Desktop computer, so a signed-in person sees only those of the
+    accounts on their own map. Signed out and on the Web it is every saved list, as before."""
     from config import signed_in
     from src.analysis_agent import campaign_inventory as ci
-    from src.web.buyer import default_cm, viewer_cm
+    from src.web.builder_hidden import _account_key as same   # пробелы, регистр и оба имени явного правила
 
     saved = ci.saved_accounts()
-    if not signed_in.current():                             # Web or signed out
+    if not signed_in.current():
         return saved
-    if not signed_in.tag() and viewer_cm().casefold() == default_cm().casefold():   # the computer's own person
-        return saved
-    own = {name.casefold() for name in _own_names()}
-    return [name for name in saved if name.casefold() in own]
+    own = {same(name) for name in _own_names()}
+    return [name for name in saved if same(name) in own]
 
 
 def _own_names() -> list[str]:

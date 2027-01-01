@@ -162,6 +162,7 @@ def test_a_person_alone_on_the_own_computer_sees_everything_as_before(two, hub, 
                                                                       hub_name, hub_down):
     monkeypatch.setitem(NAMES, A, hub_name)
     monkeypatch.delitem(NAMES, B)
+    hub.give(A, "AccB", country="Kuwait", profile_id="p-b2")     # both saved lists are of his own accounts
     sign_in(A)
     company_teams.forget()
     if not hub_down:
@@ -169,6 +170,30 @@ def test_a_person_alone_on_the_own_computer_sees_everything_as_before(two, hub, 
     hub.down = hub_down
     assert buyer.viewer_cm() == "Ann"
     assert ct.saved_here() == ["AccA", "AccB"]
+
+
+def test_the_first_to_sign_in_who_cannot_be_named_sees_no_saved_list_of_another_person(two, monkeypatch):
+    monkeypatch.delitem(NAMES, A)
+    monkeypatch.delitem(NAMES, B)                 # the Hub knows nobody, so the computer's name stands in
+    sign_in(B)
+    assert buyer.viewer_cm() == "Ann" and ct.saved_here() == ["AccB"]
+    data = feed()
+    assert [r["budget_day"] for r in data["rows"] if r["mine"]] == [None, None]
+    status, answer = ha.target("Mexico", "AccA", "set-1")
+    assert "budget" not in answer, answer
+
+
+@pytest.mark.parametrize("typed", ["ann", "ANN"])
+def test_goals_saved_under_the_computers_name_in_another_case_still_show(two, monkeypatch, typed):
+    monkeypatch.setattr(goals, "for_cm", REAL_FOR_CM)
+    monkeypatch.setenv("MY_CM_NAME", typed)
+    goals.save(typed, [{"country": "Mexico", "cpa": 33}])
+    sign_in(A)
+    assert buyer.viewer_cm() == "Ann"             # the statistics spelling
+    assert {c["goal"] for c in feed()["countries"] if c["name"] == "Mexico"} == {33.0}
+    assert goals.has_stored("Ann")
+    goals.upsert("Ann", {"country": "Mexico", "cpa": 44})
+    assert goals.known_managers() == [typed] and goals.for_cm("Ann")[0]["cpa"] == 44
 
 
 @pytest.mark.parametrize("signed_in_at_the_update", [True, False])
