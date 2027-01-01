@@ -43,6 +43,7 @@ def test_every_git_call_runs_without_any_prompt(monkeypatch):
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(u.subprocess, "run", fake_run)
+    monkeypatch.setattr("scripts.acl_git_fetch.run_bounded", fake_run)  # fetch: time limit (ACL-3222)
     u._git("fetch", "--quiet", "origin", "main", "--tags")
     u._git_out("rev-parse", "HEAD")
 

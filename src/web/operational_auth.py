@@ -8,9 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar
+import functools
 import re
 import hashlib
 import json
+from typing import Callable, Iterable
 from uuid import UUID
 
 from src.analysis_agent import account_names
@@ -251,6 +253,50 @@ class Identities(dict):
         return found
 
 
+def saved_binding(row: dict) -> str:
+    """The fingerprint a saved campaign list keeps of this assignment's ad account and profile, or ""."""
+    from src.analysis_agent.account_refresh_machine import binding_values
+    act = _canonical(row.get("ad_account_id")) or _canonical(row.get("canonical_id"))
+    try:
+        return binding_values(f"act_{act}", _text(row.get("profile_id")))
+    except (RuntimeError, ValueError):
+        return ""
+
+
+def note_identity(rows: Iterable[dict], owner: str, records: dict) -> Callable[[str], object]:
+    """ACL-3634: whose note it is, one rule for the owner's page and for the team lead: the ad account and profile of the
+    owner's assignment. ``rows`` are of a Hub scope, ``records`` are the owner's saved campaign lists.
+
+    A label is an assignment only with proof: the Hub name, an explicit alias rule, or a list saved under the label from the
+    same ad account and profile. One number with another tail ("Elf191 SA", "Elf191 PE") proves nothing. In doubt a label
+    stays itself, because one note of two accounts would erase the other."""
+    def spelled(name) -> str:
+        return " ".join(_text(name).split()).casefold()
+
+    own: dict[str, list[tuple[str, str]]] = {}
+    for row in rows:
+        if isinstance(row, dict) and _text(row.get("user_email")).lower() == owner.strip().lower():
+            own.setdefault(account_key(row.get("account_name")), []).append((spelled(row.get("account_name")), saved_binding(row)))
+    bindings = {binding for named in own.values() for _name, binding in named if binding}
+    saved: dict[str, set] = {}
+    for label, rec in records.items():
+        if isinstance(rec, dict) and rec.get("machine_binding"):
+            saved.setdefault(spelled(label), set()).add(rec["machine_binding"])
+
+    @functools.cache
+    def key(label: str) -> object:
+        name = spelled(label)
+        named = own.get(account_key(label), [])
+        exact = {binding for other, binding in named if other == name}
+        proof = saved.get(name, set())
+        found = exact or {binding for _other, binding in named}
+        one_name = len({other for other, _binding in named}) == 1
+        if len(found) == 1 and (exact or not proof or proof == found) and (one_name or exact or all(found)):
+            return next(iter(found)) or ("name", account_key(label) if one_name else name)
+        return next(iter(proof)) if not exact and len(proof) == 1 and proof <= bindings else ("name", name)
+    return key
+
+
 def _named(rows: list[dict], label: str) -> list[dict]:
     """Rows of the asked name; without them, those of the same account number (refused later if they are not one account)."""
     if not label:
@@ -323,7 +369,7 @@ def project_account(assignment_ref: str) -> dict:
             _assert_projection(grant, grant.account)
             return {"ok": True, "changed": False}
         revalidate(grant, projection=False)
-        result = user_accounts.merge_into_map([row], [], sync_hidden=[])
+        result = user_accounts.merge_into_map([row], [])
         _assert_projection(grant, grant.account)
         return {"ok": True, "changed": bool(result.get("changed"))}
 
@@ -488,11 +534,15 @@ def visible_grants() -> dict[str, Grant] | None:
     except Denied:
         return {}
     actor = data["actor"]
-    return Names({account_key(row.get("account_name")): Grant(
+    grants = Names({account_key(row.get("account_name")): Grant(
         actor["email"], actor["role"], _text(row.get("account_name")), _text(row.get("user_email")),
         _text(row.get("assignment_ref")), _canonical(row.get("ad_account_id")), _profile_id(row.get("profile_id")),
         _text(row.get("folder_id")), _instance(row.get("multilogin_instance")), prepare_only=row.get("ready") is not True)
         for row in _rows(data) if account_key(row.get("account_name"))})
+    # ACL-3592: the accounts assigned to the person, also when a colleague's row of a shared account was picked above.
+    grants.own_rows = [row for row in _all_rows(data) if row.get("user_email") == actor["email"]]
+    grants.own = _keys(grants.own_rows)
+    return grants
 
 
 def unavailable(grants) -> bool:
@@ -604,20 +654,46 @@ async def require_accounts(labels: list[str]) -> None:
         raise HTTPException(exc.status, str(exc)) from exc
 
 
-async def require_visible(*labels: str) -> None:
-    """For list settings of this workspace only (country, note, hide, remove): the account may still be unfinished."""
+async def require_visible(*labels: str) -> dict | None:
+    """For list settings of this workspace only (country, note, hide, remove): the account may still be unfinished.
+    Returns the scope that was checked (Web)."""
     if not web_child.is_web_child():
-        return
+        return None
     import asyncio
     from fastapi import HTTPException
+
+    try:
+        data = await asyncio.to_thread(scope)
+        rows = _rows(data)
+    except Denied as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    known = Names({account_key(row.get("account_name")): row for row in rows})
+    if any(not _text(label) or account_key(label) not in known for label in labels):
+        raise HTTPException(403, "This account is outside your current operational scope.")
+    return data
+
+
+async def require_removable(*labels: str) -> set[str]:
+    """ACL-3592: removal from the person's own countries and list only. Returns the labels outside the current scope.
+
+    Such a label must stand in the person's own placements; it gives no access to the account, so the caller
+    changes nothing but the placements and the hidden mark."""
+    if not web_child.is_web_child():
+        return set()
+    import asyncio
+    from fastapi import HTTPException
+    from src.web import account_links
 
     try:
         rows = _rows(await asyncio.to_thread(scope))
     except Denied as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     known = Names({account_key(row.get("account_name")): row for row in rows})
-    if any(not _text(label) or account_key(label) not in known for label in labels):
+    outside = {label for label in labels if account_key(label) not in known}
+    placed = {name.casefold() for kind in account_links.KINDS for name, _ in account_links.all_pairs(kind)}
+    if any(not _text(label) or (label in outside and _text(label).casefold() not in placed) for label in labels):
         raise HTTPException(403, "This account is outside your current operational scope.")
+    return outside
 
 
 async def require_profile(profile_id: str, folder_id: str, instance: str) -> Grant | None:

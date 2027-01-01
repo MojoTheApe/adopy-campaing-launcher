@@ -30,6 +30,7 @@
     select.disabled = !state || state.state === 'loading' || state.state === 'failed';
     if (!key) note.textContent = 'Connect an account to load its Facebook Pages.';
     else if (!state || state.state === 'loading') note.textContent = 'Loading Facebook Pages…';
+    else if (state.state === 'not_loaded') note.textContent = state.message || 'Facebook Pages are not loaded yet. Click Refresh pages to load them.';
     else if (state.state !== 'ready') note.textContent = state.message || 'No Facebook Pages are available.';
     else if (hidden.value && !chosen) note.textContent = 'This Page is unavailable. Choose another Page or Automatic.';
     else {

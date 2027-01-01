@@ -27,8 +27,14 @@ The bounded first implementation covers Master-generated separated consumers:
 
 - Both standards are exact official published stable Master commits. Their
   immutable compatibility records authenticate the exact Tracker export closure;
-  the new record advertises `process_support: [1]`. Public proof needs no private
-  Tracker source token. A consumer cannot authenticate its own rehashed helpers.
+  the new record advertises `process_support: [1]`. The historical
+  `MojoTheApe/master-repo` and current `maragents/master-repo` addresses are
+  accepted only after the actual GitHub repository reports the original stable
+  Master ID `1370095009`. A recreated alias, unrelated owner or wrong ID fails
+  closed before release/tree reads. A private Master requires the existing
+  authorized native actor's read access; no separate private Tracker source
+  token or consumer credential is introduced. A consumer cannot authenticate
+  its own rehashed helpers.
 - Every old/new helper and export record matches the corresponding published
   canonical bytes. Engine pins and descriptor standard/Tracker version pins agree.
 - Product identity, execution/context/completion/retry choices, targets, checks,
@@ -285,3 +291,67 @@ the preview. SELECTED is a clean official checkout of the consumer's current
 provider. The write preserves the pending receipt in history and is repeatable.
 Read back the board's Done result. Older readers can conservatively keep a new
 kind pending until their normal provider upgrade.
+
+## Supplement an accepted direct canonical Master adoption
+
+An older selected client may be unable to classify the same-ID corporate Master
+reference before adoption. Do not temporarily override the engine pin or supply
+a newer proof to an old reviewer/recorder. First publish the compatible snapshot
+reader, stable source and exact official compatible Master pair. Run maintained
+rendering/upgrade on the claimed consumer branch; keep every existing policy,
+product target, config, check and non-pin baseline choice. Use the incumbent
+pinned client for its ordinary independent direct source review, `direct begin`
+without `--deliver`, final admission, actual source merge, original acceptance
+(if applicable), and normal `merged` with the original retained Reviewer. The
+result is the genuine original pending source receipt; it is **not** a completed
+product or process outcome. Never use this operator for a product-delivery
+request, partial outcome or unreviewed admission. No synthetic source receipt,
+policy migration or approval recovery grants the new authority.
+
+The narrow `canonical_direct_adoption_operator:[1]` route supports only an
+unstaged execution4 singleton direct canonical Master-generated upgrade, after
+its exact main integration has finished and the source Reviewer has been
+released. It does not extend standalone provider adoption or batch recovery.
+The selected, clean exact **new** published engine is the operator. From that
+checkout invoke with `-B` to prevent incidental native interpreter caches before
+strict source verification (bare preview is read only):
+
+```
+python -B -m tracker --config /absolute/consumer/tracker/config.json process-support MAIN_PR --canonical-direct-adoption
+python -B -m tracker --config /absolute/consumer/tracker/config.json process-support MAIN_PR --canonical-direct-adoption --selected-provider-checkout /absolute/exact-old-engine --evidence-file /absolute/assessment.json
+```
+
+Only after inspecting the exact preview, repeat the second command with
+`--apply`. The operator verifies the actual native User maintain/admin permission,
+old/new official same-ID Tracker and Master releases/tags/trees, old immutable
+export snapshot, new exported manifest and current admitted consumer bytes,
+actual direct archive and its original pending receipt hash, independent source
+review and original whole scope. Every configured required native main push
+check must pass on that exact merged commit and attempt, with exact native
+workflow path/blob and latest successful GitHub Actions job/check-suite identity;
+an older success superseded by a later failed or ambiguous check is refused.
+The canonical unchanged
+`tracker-link` check alone is intrinsically `pull_request`-only: it must instead
+match the actual admitted source PR/head/ref/tree, exact workflow ID and latest
+GitHub Actions check/job/attempt and private native job log of the original PR
+number, verified singleton result and checked-out immutable tree. An empty
+historical run PR association is acceptable only with those native log proofs;
+a different nonempty association, unavailable/expired log, failed, ambiguous or
+superseded job is refused. Only log/result hashes and minimal IDs/tree are retained.
+No other required check may substitute source PR CI for exact main CI. The actual separate
+assessor must be independent of original implementers, Reviewer and Coordinator.
+Supply JSON with `kind: independent-canonical-direct-adoption`, that actual
+`reviewer`, original `implementer`, nonempty `report`, the printed
+`process_support` assessment with actual `report` and isolated
+`product_isolation` evidence, and `workflow_runs` containing one exact
+`{ "id": RUN_ID, "attempt": ATTEMPT, "check": REQUIRED_CHECK_NAME }` per required
+check. Unchanged application files alone do not prove indirect isolation.
+
+Current main must retain the adopted descriptor, configuration, changed files,
+helpers and baseline; the original merge must still be included. Genuine live,
+completed or frozen product-delivery requests veto completion. Source/approval/
+acceptance/ownership records are preserved; the exact CAS write appends the
+original pending receipt to history and adds the distinct typed supplemental
+process receipt only. Identical replay verifies the same evidence; old readers
+leave this type conservatively unfinished and preserve the private state.
+No code deploy, installer or receipt for an external product is generated.

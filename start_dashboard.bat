@@ -1,7 +1,24 @@
 @echo off
 setlocal
 title Adopy Campaign Manager
+REM Run from a copy: the update replaces this file and cmd.exe would read on at
+REM the old byte position in the new one (ACL-3262).
+if /i not "%~nx0"=="start_dashboard.bat" goto :from_copy
+set "HEAD_KEY=0"
+for /f "delims=" %%h in ('git -C "%~dp0." rev-parse --short HEAD 2^>nul') do set "HEAD_KEY=%%h"
+if not exist "%LOCALAPPDATA%\ACL" mkdir "%LOCALAPPDATA%\ACL" 2>nul
+set "ACL_COPY=%LOCALAPPDATA%\ACL\acl_start_%HEAD_KEY%.bat"
+REM Never rewrite an identical copy: another launcher may be running.
+for /l %%n in (1,1,9) do fc /b "%~f0" "%ACL_COPY%" >nul 2>&1 || (
+    copy /y "%~f0" "%ACL_COPY%.tmp" >nul 2>&1
+    ren "%ACL_COPY%.tmp" "acl_start_%HEAD_KEY%.bat" >nul 2>&1 || if %%n GTR 1 move /y "%ACL_COPY%.tmp" "%ACL_COPY%" >nul 2>&1
+)
+fc /b "%~f0" "%ACL_COPY%" >nul 2>&1 && "%ACL_COPY%" "%~dp0"
 cd /d "%~dp0"
+goto :at_root
+:from_copy
+if not "%~1"=="" (cd /d "%~1") else cd /d "%~dp0"
+:at_root
 
 set PORT=9090
 set URL=http://127.0.0.1:%PORT%/
@@ -28,10 +45,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-REM Already serving? Then just open it. The old script always killed whatever
-REM held the port and started its own copy — which collided with a dashboard
-REM started from a terminal, the bind failed, and it printed "Server failed to
-REM start" even though nothing was wrong.
+REM Already serving? Then just open it: never kill whatever holds that port.
 set "HEALTH_FILE=%TEMP%\acl_health_%RANDOM%.json"
 curl -fsS -o "%HEALTH_FILE%" -m 3 "%HEALTH_URL%" 2>nul
 if not errorlevel 1 (
@@ -57,15 +71,13 @@ del "%HEALTH_FILE%" >nul 2>&1
 
 REM --------------------------------------------------------- Release recovery
 REM An update is pending until the new dashboard answers ACL's own /health.
-REM If the previous launch died or was closed before that point, restore the
-REM old commit before importing any code. Exit 10 means a reset happened; start
-REM a fresh copy so cmd.exe reads the restored launcher rather than continuing
-REM through a batch file that changed underneath it.
+REM Otherwise restore the old commit before importing any code. Exit 10 means a
+REM reset happened: start the restored launcher afresh.
 "%BOOTSTRAP_PY%" scripts\acl_runtime_manager.py recover-pending
 set "RECOVERY_RC=%ERRORLEVEL%"
 if "%RECOVERY_RC%"=="10" (
     echo Restarting the restored ACL release...
-    start "" "%~f0"
+    start "" "%CD%\start_dashboard.bat"
     exit /b 0
 )
 if not "%RECOVERY_RC%"=="0" (
@@ -99,21 +111,13 @@ if errorlevel 1 (
 )
 
 REM ---------------------------------------------------------------- Updates
-REM Deliberately placed AFTER the already-running check: we only update when we
-REM are about to start the server anyway. Pulling new code out from under a
-REM live serve.py can break it, because Python imports parts of the app lazily
-REM and would then load a file that changed mid-flight.
-REM
-REM Only on machines the installer marked. A developer checkout must never be
-REM git-pulled from under someone mid-edit, so the marker is written solely on
-REM a fresh install. Network/release-gate failures keep the installed version.
-REM A candidate that was already activated and then failed is rolled back and
-REM this invocation stops so the restored launcher can be read from disk.
-REM Two ways in. `auto_update` is fleet enrollment and stays off. `update_once`
-REM is written by the launcher itself when the dashboard's Update button asked
-REM for a restart - a deliberate click, not a background surprise. It is deleted
-REM BEFORE the update runs: a candidate that fails must not be retried on every
-REM start for the rest of the machine's life.
+REM Only AFTER the already-running check: pulling code under a live serve.py
+REM breaks it. Only on machines the installer marked - never a developer
+REM checkout. `auto_update` is fleet enrollment; `update_once` is the Update
+REM button, deleted BEFORE the update so a failing candidate is not retried.
+REM Network or release-gate failures keep the installed version. A candidate
+REM that fails after activation is rolled back and this run stops, so the
+REM restored launcher is read from disk.
 set "UPDATE_NOW="
 if exist "%LOCALAPPDATA%\ACL\auto_update" set "UPDATE_NOW=1"
 if exist "%LOCALAPPDATA%\ACL\update_once" (
@@ -180,10 +184,10 @@ start "" "%URL%"
 echo.
 echo Keep this window open. Close it to stop the dashboard.
 echo.
-REM Hold the window so closing it also stops the server - and watch for the one
-REM thing the dashboard cannot do for itself. Clicking Update in the header
-REM writes this marker and exits the server; the update then runs here, on the
-REM same gated path as a normal start, with the same rollback.
+REM Closing this window stops the server. The hold loop also watches for the one
+REM thing the dashboard cannot do itself: clicking Update in the header writes
+REM this marker and exits the server, and the update runs here, on the same
+REM gated path, with the same rollback...
 set "RESTART_MARKER=%LOCALAPPDATA%\ACL\restart_request.json"
 :hold
 timeout /t 3 >nul
@@ -215,7 +219,7 @@ timeout /t 1 >nul
 goto waitdown
 
 :isdown
-start "" "%~f0"
+start "" "%CD%\start_dashboard.bat"
 exit /b 0
 
 REM ---------------------------------------------------------------------------
@@ -349,5 +353,6 @@ setlocal EnableDelayedExpansion
 if defined GIT_SSH_COMMAND set "SSH_CMD=!GIT_SSH_COMMAND!"
 if not defined SSH_CMD if not defined GIT_SSH set "SSH_CMD=ssh"
 if defined SSH_CMD set "GIT_SSH_COMMAND=!SSH_CMD! -o BatchMode=yes"
-git -c core.askPass= fetch --quiet origin main --tags
+REM The fetch has a time limit (ACL-3222): git itself would wait for ever.
+.venv\Scripts\python.exe scripts\acl_git_fetch.py -c core.askPass= fetch --quiet origin main --tags
 exit /b !errorlevel!

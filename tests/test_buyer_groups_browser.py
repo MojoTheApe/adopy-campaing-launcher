@@ -94,6 +94,13 @@ class Page:
             init.append(f"localStorage.setItem({json.dumps(k)}, {json.dumps(v)});")
         self.pg.add_init_script("\n".join(init))
         html = site.page_html(env["amap"])
+        # ACL-3554 removed the other buyers' blocks from Home: the partial is no longer included there. The module and
+        # its routes stay in the repo, so these tests put the partial back where Home had it.
+        from src.web.app import templates
+
+        part = templates.env.get_template("_buyer_groups.html").render(amap=env["amap"])
+        assert "bg-own" not in html and '<div id="aov" ' in html
+        html = html.replace('<div id="aov" ', part + '<div id="aov" ', 1)
         if not js:
             # conftest's autouse _static_scripts_come_from_disk serves /static/*.js from disk before any route stub,
             # so «today's Home» is built from HTML without the script tag at all.
@@ -681,7 +688,16 @@ def test_emptying_the_list_puts_todays_account_map_back(env, page):
                    CO_KEY: json.dumps({"UA|" + X: 1})}
         today = page(js=False, storage=storage)
         expected = squash(_aov_html(today))
-        p = page(storage=storage)
+        # The hub answers after the page has loaded. An answer before DOMContentLoaded switches to Compact before
+        # the campaign trees are mounted, and they then stay unmounted, unlike on today's page.
+        p = page(storage=storage, hold=True)
+        p.pg.wait_for_load_state("load")
+        for _ in range(1000):
+            if p.held:
+                break
+            p.pg.wait_for_timeout(10)
+        p.hold = False
+        p.release()
         p.ready()
         assert p.pg.locator("[data-bg-key]").count() > 0
         for key in (EX_KEY, CO_KEY):

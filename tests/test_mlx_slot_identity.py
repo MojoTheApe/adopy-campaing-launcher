@@ -100,7 +100,7 @@ def test_repair_disconnects_both_when_the_name_settles_nothing(machine, monkeypa
     _both(monkeypatch, "ws-x", "ws-x", name="Some Workspace")
     out = mlx_slots.repair(LABELS)
     assert out["repaired"] and out["kept"] == "" and out["cleared"] == ["A", "B"]
-    assert len(machine) == 2
+    assert machine == [dict.fromkeys(KEYS, "")]   # ACL-3591: one write, all or nothing
     assert "unclear" in out["message"]
 
 

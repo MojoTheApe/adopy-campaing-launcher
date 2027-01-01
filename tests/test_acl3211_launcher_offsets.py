@@ -19,13 +19,15 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from tests.acl3211_launcher_harness import base_env
+from tests.acl3211_launcher_swap import is_safe
 from tests.acl3211_launcher_swap import (
-    HELPER, PORT_BUSY, UPDATED, continuation_points, current, make_update, normalized, pick_pre_helper,
+    HELPER, PORT_BUSY, RUNNER, UPDATED, continuation_points, current, make_update, normalized, pick_pre_helper,
     pre_helper_release_tag, release_tag, released, released_launcher,
 )
 
@@ -54,6 +56,9 @@ def swap_base(request):
 def test_continuation_points_stay_on_the_released_bytes(newest, name):
     tag = newest
     old, new = released(name, tag), current(name)
+    if is_safe(name, old):  # ACL-3262: that release no longer depends on byte offsets
+        assert is_safe(name, new), f"{name}: the protection against its own update was removed"
+        return
     old_points, new_points = continuation_points(name, old), continuation_points(name, new)
 
     assert new_points == old_points, (
@@ -81,6 +86,7 @@ _BASH = shutil.which("bash")
 _FAKE_PY = """#!/bin/sh
 printf 'PY %s\\n' "$*" >> "$SIM_LOG"
 case "$*" in
+*acl_git_fetch.py*) exec "$REAL_PY" "$@" ;;
 *get_local_config_dir*) printf '%s\\n' "$SIM_CONFIG" ;;
 *check-active*) exit 1 ;;
 esac
@@ -109,7 +115,7 @@ def _simulate_sh(tmp_path: Path, old: dict[str, bytes], new: dict[str, bytes]) -
     _executable(bin_dir / "curl", "#!/bin/sh\nexit 7\n")
     _executable(bin_dir / "lsof", "#!/bin/sh\nexit 0\n")  # порт «занят»: конец прогона
     env.update({"PATH": str(bin_dir) + os.pathsep + env["PATH"], "SIM_LOG": str(log),
-                "SIM_CONFIG": config.as_posix(), "TMPDIR": tmp_path.as_posix()})
+                "SIM_CONFIG": config.as_posix(), "REAL_PY": Path(sys.executable).as_posix(), "TMPDIR": tmp_path.as_posix()})
     result = subprocess.run([_BASH, "start_dashboard.sh"], cwd=checkout, env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=120)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=checkout, env=env, capture_output=True,
@@ -128,7 +134,7 @@ def _simulate_sh(tmp_path: Path, old: dict[str, bytes], new: dict[str, bytes]) -
 def test_the_released_sh_launcher_updates_to_this_branch_and_goes_on(swap_base, tmp_path):
     installed = released_launcher("start_dashboard.sh", swap_base)
     swap = _simulate_sh(tmp_path / "swap", installed,
-                        {"start_dashboard.sh": current("start_dashboard.sh"), HELPER: current(HELPER)})
+                        {name: current(name) for name in ("start_dashboard.sh", HELPER, RUNNER)})
     control = _simulate_sh(tmp_path / "control", installed, dict(installed))
 
     assert control["updated"] == "True" and UPDATED in control["stdout"], control
@@ -139,7 +145,7 @@ def test_the_released_sh_launcher_updates_to_this_branch_and_goes_on(swap_base, 
 @pytest.mark.skipif(not _BASH, reason="bash is required to run start_dashboard.sh")
 def test_this_branchs_sh_launcher_runs_the_update_with_its_helper(tmp_path):
     """Новый запускатель сам обновляется дальше: помощник вызывается и fetch проходит."""
-    files = {"start_dashboard.sh": current("start_dashboard.sh"), HELPER: current(HELPER)}
+    files = {name: current(name) for name in ("start_dashboard.sh", HELPER, RUNNER)}
     run = _simulate_sh(tmp_path, files, {**files, "README.txt": b"next\n"})
     assert run["updated"] == "True", run
     assert UPDATED in run["stdout"] and PORT_BUSY in run["stdout"], run

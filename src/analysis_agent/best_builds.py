@@ -75,6 +75,8 @@ class Launch:
     data: Any = None
     #: День первой публикации, если кампанию потом дозаливали; `published` - день этого состава.
     first: date | None = None
+    #: ACL-3559: read from Meta, not saved by ACM: any ACM composition of the campaign stands instead.
+    collected: bool = False
 
 
 @dataclass
@@ -263,10 +265,37 @@ def _bidding(x: Launch) -> tuple[str, ...]:
     return ("COST_CAP",) if isinstance(part, dict) and part.get("bid_strategy") == "COST_CAP" else ()
 
 
-def merge(launches: Iterable[Launch]) -> list[Launch]:
-    """Одна кампания - один запуск: сохранённая запись главнее восстановленной, из двух записей - поздняя."""
+def _ad_account(x: Launch) -> str:
+    data = x.data if isinstance(x.data, dict) else {}
+    return str(data.get("ad_account_id") or account_key(x.account))
+
+
+def _own_claims(launches: list[Launch], rows: Iterable[Row]) -> list[Launch]:
+    """ACL-3559: the Hub cannot tell which ad account a collected campaign belongs to. A collected record stands only
+    when its account is the one of the campaign's statistics; where that is unclear, no record of them is used.
+    Dates sent by a client decide nothing here."""
+    seen: dict[str, set[str]] = defaultdict(set)          # campaign -> accounts in its statistics
+    for r in rows:
+        if r.campaign_id:
+            seen[r.campaign_id].add(account_key(r.account))
+    trusted = {x.campaign_id for x in launches if not x.collected}
+    claims: dict[str, set[str]] = defaultdict(set)        # campaign -> ad accounts whose record may stand
+
+    def fits(x: Launch) -> bool:
+        return x.campaign_id not in seen or account_key(x.account) in seen[x.campaign_id]
+
+    for x in launches:
+        if x.collected and fits(x):
+            claims[x.campaign_id].add(_ad_account(x))
+    return [x for x in launches if not x.collected
+            or (x.campaign_id not in trusted and fits(x) and len(claims[x.campaign_id]) == 1)]
+
+
+def merge(launches: Iterable[Launch], rows: Iterable[Row] = ()) -> list[Launch]:
+    """Одна кампания - один запуск: запись ACM главнее восстановленной, та - собранной из Meta, из двух равных - поздняя."""
     out: dict[str, Launch] = {}
-    for x in sorted(launches, key=lambda x: (not x.restored, x.published)):
+    kept = _own_claims(list(launches), rows)
+    for x in sorted(kept, key=lambda x: (0 if x.collected else 1 if x.restored else 2, x.published)):
         was = out.get(x.campaign_id)
         x.published = min(x.published, x.first or x.published, was.published if was else x.published)
         out[x.campaign_id] = x
@@ -311,7 +340,7 @@ def rank(launches: Iterable[Launch], rows: Iterable[Row], today: date, *, countr
          code_of: Callable[[str], str] | None = None) -> Ranking:
     first, last = period(today)
     rows = [r for r in rows if r.day <= today]
-    launches = merge(launches)
+    launches = merge(launches, rows)
     total = _sum(rows, first, last) or Totals()
 
     names = {a.casefold(): a for a in sorted({norm(r.asset) for r in rows if known(r.asset)}, reverse=True)}

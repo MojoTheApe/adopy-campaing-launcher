@@ -14,6 +14,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import Future, TimeoutError as NotYet
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ HISTORY_START = date(2026, 10, 30)   # раньше состав публика�
 HASH_BYTES = 200_000_000             # столько файлов библиотеки сверяется по содержимому за одно открытие списка
 FRESH_S = 600.0
 RETRY_S = 60.0
+DRIVE_WAIT_S = 6.0                   # столько всего ждём личный Google Drive за одно чтение
 _FOLDER = "best_builds"
 SIGN_IN = "Sign in again to see the best builds."
 
@@ -111,28 +113,32 @@ def _audience(s: dict, language: str = "", unknown: bool = False) -> tuple:
 
 
 def _launch(*, campaign_id: Any, account: Any, person: Any, published: Any, name: Any, adsets: list[bb.AdSet],
-            assets: tuple, restored: bool, data: dict, first: Any = None) -> bb.Launch | None:
+            assets: tuple, restored: bool, data: dict, first: Any = None, collected: bool = False) -> bb.Launch | None:
     day = _day(published)
     if not str(campaign_id or "").isdigit() or day is None or not any(s.ads for s in adsets):
         return None
     return bb.Launch(campaign_id=str(campaign_id), account=str(account or ""), person=bb.norm(str(person or "").split("@")[0]), published=day,
                      name=str(name or ""), adsets=adsets, assets=tuple(str(a or "") for a in assets), restored=restored,
-                     data=data, first=_day(first))
+                     data=data, first=_day(first), collected=collected)
 
 
 def from_record(person: str, record: dict, first: Any = None) -> bb.Launch | None:
     campaign = record.get("campaign") if isinstance(record.get("campaign"), dict) else {}
     form = record.get("form") if isinstance(record.get("form"), dict) else {}
     fields = form.get("fields") if isinstance(form.get("fields"), dict) else {}
+    collected = record.get("source") == "meta"          # ACL-3559
     adsets = []
     for s in _dicts(record.get("ad_sets")):
         ads = [bb.Ad(str(a.get("name") or ""), md5=str(a.get("file_md5") or "").lower(),
-                     file=_file_name(a.get("file") or a.get("file_ref")).casefold(),
-                     label=_label(a.get("name"), a.get("kind")), data=a) for a in _dicts(s.get("ads"))]
+                     # ACL-3559: of a collected ad only the content hash says which file it is.
+                     file="" if collected else _file_name(a.get("file") or a.get("file_ref")).casefold(),
+                     # A hand-made ad name ("Ad 1") says nothing about which file it shows.
+                     label="" if collected else _label(a.get("name"), a.get("kind")), data=a) for a in _dicts(s.get("ads"))]
         adsets.append(bb.AdSet(str(s.get("name") or ""), _audience(s), ads, s))
     return _launch(campaign_id=campaign.get("id"), account=record.get("account_name"), person=person,
                    published=record.get("published_at"), name=campaign.get("name"), adsets=adsets,
-                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first)
+                   assets=(fields.get("asset"), record.get("asset")), restored=False, data=record, first=first,
+                   collected=collected)
 
 
 def from_spec(row: dict) -> bb.Launch | None:
@@ -176,6 +182,56 @@ class Library:
         for value, name in rows:
             self.names.setdefault(name.casefold(), []).append((value, name))
         self._labels: dict[str, list[tuple[str, str]]] | None = None
+        self._shared: dict[str, Path | None] = {}
+        self._mine: dict[str, bool] = {}
+        self._drive_s = DRIVE_WAIT_S
+
+    def _path(self, value: str) -> Path | None:
+        """Файл на диске. Ссылка на дополнительную папку (ACL-3517) называет один файл сама, `root` ей не нужен."""
+        from src.meta_campaign_agent import creative_folders
+
+        if not value.startswith(creative_folders.PREFIX):
+            return self.root / value if self.root is not None else None
+        if value not in self._shared:
+            self._shared[value] = creative_folders.find(value)
+        return self._shared[value]
+
+    def for_request(self) -> "Library":
+        """Те же файлы для нового запроса: ответы о внешних папках и время на Google берутся заново."""
+        out = copy.copy(self)
+        out._shared, out._mine, out._drive_s = {}, {}, DRIVE_WAIT_S
+        return out
+
+    def _in_my_drive(self, value: str) -> bool:
+        """Есть ли именно этот файл в личном Google Drive (ACL-3521). Google не отвечает - файл не объявляется
+        пропавшим: публикация всё равно сверит его сама."""
+        from src.meta_campaign_agent import my_drive
+        from src.meta_campaign_agent.drive_media import DriveMediaError, MediaUnavailable
+
+        if value not in self._mine:
+            if self._drive_s <= 0:
+                return True
+            answer: Future = Future()
+
+            def ask() -> None:
+                try:
+                    answer.set_result(my_drive.exists(value))
+                except BaseException as exc:  # noqa: BLE001 - its reader decides
+                    answer.set_exception(exc)
+
+            began = time.monotonic()
+            threading.Thread(target=ask, name="acl-best-builds-drive", daemon=True).start()
+            try:
+                self._mine[value] = answer.result(self._drive_s)
+                self._drive_s -= time.monotonic() - began
+            except my_drive.NotConnected:
+                self._mine[value] = False
+            except (NotYet, MediaUnavailable):
+                self._mine[value], self._drive_s = True, 0.0
+            except DriveMediaError:
+                self._mine[value] = False
+                self._drive_s -= time.monotonic() - began
+        return self._mine[value]
 
     def _by_label(self, label: str) -> list[tuple[str, str]]:
         if self._labels is None:
@@ -199,9 +255,9 @@ class Library:
         from src.fb_api import image_convert
         from src.fb_api.creator import video_compress_limit_mb
 
-        if self.root is None:
+        path = self._path(value)
+        if path is None:
             return None
-        path = self.root / value
         try:
             stat = path.stat()
             as_is = stat.st_size <= video_compress_limit_mb() * 1048576           # больше - видео могли сжать
@@ -223,8 +279,21 @@ class Library:
         found, converted = _hashes[key]
         return True if found == md5 else None if converted or not as_is else False
 
+    def proven(self, file: str, md5: str) -> tuple[str, str] | None:
+        """ACL-3559: the file of this name whose content has this md5; a name alone proves nothing."""
+        if not file or not md5:
+            return None
+        return next((f for f in self.names.get(_file_name(file).casefold(), []) if self._same(f[0], md5, True)), None)
+
     def find(self, value: str, file: str, label: str, md5: str = "") -> tuple[str, str] | None:
         """(значение, имя) единственного подходящего файла; два подходящих - ни одного, если хэш не назвал свой."""
+        from src.meta_campaign_agent import creative_folders, my_drive
+
+        if value.startswith(my_drive.PREFIX):               # ссылка уже содержит хэш самого файла
+            return (value, _file_name(value)) if self._in_my_drive(value) else None
+        if value.startswith(creative_folders.PREFIX):       # только сам этот файл: одноимённый из другой папки - не он
+            path = self._path(value)
+            return None if path is None or md5 and self._same(value, md5, False) is False else (value, path.name)
         exact = self.exact(value)
         name = _file_name(file or ("" if value.startswith("drive:") else value))
         named = self.names.get(name.casefold(), []) if name else self._by_label(label)
@@ -263,7 +332,7 @@ def library() -> Library | None:
             if _library["value"] is None or time.monotonic() - _library["at"] > FRESH_S:
                 rows = [(m.selection, m.entry.name) for m in drive.discover().media]
                 _library.update(at=time.monotonic(), value=Library(rows))
-            return _library["value"]
+            return _library["value"].for_request()
         root = get_creatives_root()
         return Library(creative_finder.library_files(root), root)
     except (DriveMediaError, operational_auth.Denied, OSError):
@@ -279,6 +348,13 @@ def _prefix(k: int) -> str:
 def _file_ref(ad: bb.Ad, saved: str = "") -> tuple[str, str, str, str]:
     data = ad.data if isinstance(ad.data, dict) else {}
     return saved or str(data.get("file_ref") or ""), str(data.get("file") or ""), ad.label, ad.md5
+
+
+def _find(files: Library, x: bb.Launch, ad: bb.Ad | None, ref: tuple[str, str, str, str]) -> tuple[str, str] | None:
+    """A collected ad takes a file only with proof: its stored link, or the same content under the same name."""
+    if x.collected and ad is not None and not ref[0]:
+        return files.proven(str(ad.data.get("file") or ""), ad.md5)
+    return files.find(*ref)
 
 
 def _composed(x: bb.Launch, asset: str) -> tuple[dict, list[str]]:
@@ -401,6 +477,8 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
     else:
         form, missing = _composed(x, asset)
         fields = form["fields"]
+        if x.collected:
+            missing += _texts(x.data.get("missing_fields"))
     shown = form.get("shown") if isinstance(form.get("shown"), dict) else {}
     ads = [ad for s in x.adsets for ad in s.ads]
     # Номер объявления в карточке - порядковый в кампании; у записи он сохранён (`index`), даже если создались не все.
@@ -420,7 +498,7 @@ def form_of(x: bb.Launch, asset: str, files: Library | None) -> tuple[dict, list
             ref = _file_ref(ad, value) if ad is not None and wanted else (value, "", "", "")
             if not wanted and ad is not None:
                 ref = value, str(ad.data.get("vertical_file") or ""), "", ""
-            found = files.find(*ref)
+            found = _find(files, x, ad, ref)
             if found is None:
                 missing.append(key)
                 fields[key] = ""
@@ -472,7 +550,7 @@ def _view(b: bb.Build, files: Library | None) -> dict:
         ads = []
         for ad, t in zip(s.ads, ad_totals):
             d = ad.data
-            found = files.find(*_file_ref(ad)) if files is not None else None
+            found = _find(files, x, ad, _file_ref(ad)) if files is not None else None
             bodies, titles = _ad_texts(d, "bodies", "body"), _ad_texts(d, "titles", "title")
             ads.append({
                 "name": ad.name, "totals": t.as_dict() if t else None, "texts_count": len(bodies),

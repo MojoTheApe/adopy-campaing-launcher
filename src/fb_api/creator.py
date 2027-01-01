@@ -59,7 +59,7 @@ from src.fb_api import name_receipt as _nr
 from src.fb_api import operation_journal as _oj
 from src.fb_api import pages as _pg
 from src.fb_api.telemetry import mask_id as _mask_id, scrub
-from src.fb_api.graph import AuthRequired, FormPhotoRefused, GraphClient, GraphError, GraphStop, NotSent, PageFailed, RuploadLost, WritesBlocked, WriteUnknown, graph_signal, is_auth_required, normalize_act
+from src.fb_api.graph import AuthRequired, FormPhotoRefused, GraphClient, GraphError, GraphStop, NotSent, PageFailed, PAGE_RESTRICTED_SUBCODE, RuploadLost, WritesBlocked, WriteUnknown, graph_signal, is_auth_required, normalize_act
 from src.fb_api.graph import REJECTION_SUBCODES as _REJECTION_SUBCODES
 from src.fb_api.graph import FILE_REFUSAL_SUBCODES as _FILE_REFUSAL_SUBCODES
 
@@ -719,6 +719,7 @@ class AdPlan:
     placements: dict | None = None
     #: ACL-3080 (Q3): Website, один файл, несколько текстов в наборе из 2+ объявлений - размеченная лента
     #: (как ACL-2611, файл несёт обе метки) вместо Dynamic Creative (одно объявление на набор).
+    #: ACL-3214: так же, когда Stories / Reels - копия основного файла под другим путём (в наборе из любого числа).
     one_file_labelled: bool = False
 
     @property
@@ -1487,6 +1488,8 @@ class AccountFacts:
     #: ACL-3043: предупреждение о состоянии кабинета (ограничен / на проверке / статус неизвестен);
     #: пусто - кабинет активен. Строка `account_active` Check plan и `warnings` публикации.
     status_note: str = ""
+    #: ACL-3135: Pages Meta refused as restricted from advertising in this job; "Automatic" skips them.
+    restricted_pages: set[str] = field(default_factory=set)
 
     def ensure_profile(self) -> None:
         """Дочитать Страницы профиля один раз (только чтение). Без загрузчика - ничего."""
@@ -1634,9 +1637,16 @@ def resolve_page(plan: CampaignPlan, facts: AccountFacts) -> list[str]:
                             f"this ad account can advertise from ({len(facts.pages)} found). "
                             "This account cannot advertise using that Page. Refresh pages and choose again.", key="page_unavailable")
     elif facts.pages:
-        plan.page_id = facts.pages[0]
+        # ACL-3135: skip a Page refused earlier in this job; with none left, Meta answers for the first one.
+        # Not for Instant Forms: the form belongs to a Page and the session pins one Page for form writes.
+        refused = set() if any(s.instant for s in getattr(plan, "ad_sets", [])) else facts.restricted_pages
+        plan.page_id = next((p for p in facts.pages if p not in refused), facts.pages[0])
         plan.page_source = "account default"
-        notes.append("Automatic Facebook Page: the first available page of this ad account is used"
+        skipped = [p for p in facts.pages[:facts.pages.index(plan.page_id)] if p in refused]
+        named = lambda p: f'"{facts.page_names[p]}" ({p})' if facts.page_names.get(p) else f"({p})"  # noqa: E731
+        notes.append(f"Automatic Facebook Page: {', '.join(map(named, skipped))} skipped, restricted from "
+                     f"advertising; {named(plan.page_id)} is used" if skipped else
+                     "Automatic Facebook Page: the first available page of this ad account is used"
                      if facts.page_source_of(plan.page_id) == _pg.SOURCE_ACCOUNT else
                      "Automatic Facebook Page: the ad account has no Pages of its own; "
                      "the first Page of the profile (with advertise rights) is used")
@@ -1794,7 +1804,7 @@ class TargetingResolver:
             queries = [(key, 10, 1)]
         for q, limit, pages in queries:
             rows = _tr.named_search("adgeolocation", lambda: self.client.get_all(
-                "/search", {"type": "adgeolocation", "location_types": ["country"], "q": q, "limit": limit},
+                "/search", {"type": "adgeolocation", "location_types": ["country"], "q": q, "limit": limit, **_tr.SEARCH_LOCALE},
                 max_pages=pages))
             for r in rows:
                 cc = str(r.get("country_code") or r.get("key") or "").upper()
@@ -1856,7 +1866,7 @@ class TargetingResolver:
                 self._note_loose_name(lang, label)
             return self._locale[lang]
         rows = _tr.named_search("adlocale", lambda: self.client.get_all(
-            "/search", {"type": "adlocale", "q": lang, "limit": 25}, max_pages=1))
+            "/search", {"type": "adlocale", "q": lang, "limit": 25, **_tr.SEARCH_LOCALE}, max_pages=1))
         pick = None
         for want in (f"{lang} (All)", lang):
             pick = next((r for r in rows if str(r.get("name") or "").casefold() == want.casefold()), None)
@@ -2029,6 +2039,15 @@ def creative_features() -> dict:
 
 # ───────────────────────── создание ─────────────────────────
 
+def _name_reason(row: dict | None) -> dict:
+    """ACL-3181: what is known about the campaign that already holds the name; `acl` - it carries an ACL tag or is in the receipt."""
+    if not row:
+        return {}
+    return {"name": str(row.get("name") or "").strip(), "created": str(row.get("created_time") or ""),
+            "status": str(row.get("effective_status") or row.get("status") or ""),
+            "acl": bool(row.get("from_receipt")) or any(x.startswith("acl-") for x in _labels(row))}
+
+
 def _labels(row: dict) -> set[str]:
     raw = row.get("adlabels")
     if isinstance(raw, dict):
@@ -2190,6 +2209,8 @@ class Outcome:
     name_receipt_done: tuple = ()
     #: ACL-2250: номер счётчика в имени (0 - имя из билдера); в строку телеметрии.
     copy_number: int = 0
+    #: ACL-3181: Check plan: why the name is "copy N" (name, created, status, acl).
+    name_reason: dict = field(default_factory=dict)
     #: ACL-1856: сводка журнала операции (id, состояния этапов, подтверждённые id); пусто без журнала.
     operation: dict = field(default_factory=dict)
     #: ACL-3044: a passed start was moved forward in this run (the note is in `warnings`); the Check plan cache skips it.
@@ -2240,6 +2261,8 @@ class NameChoice:
     earlier: int = 0
     #: Почему верхняя своя кампания не дописывается (расхождения с билдером) - в шаги, не в предупреждение.
     notes: list = field(default_factory=list)
+    #: ACL-3181: the campaign on the account that made this one "copy N" (for the review text).
+    top: dict | None = None
 
     @property
     def renamed(self) -> bool:
@@ -3198,7 +3221,7 @@ class CampaignCreator:
     def _campaign_rows(self, act: str, name: str) -> list[dict]:
         """Живые кампании кабинета, чьё имя содержит `name` (одно чтение, максимум 2 страницы)."""
         return self.client.get_all(f"/{act}/campaigns", {
-            "fields": "id,name,status,adlabels{name}",
+            "fields": "id,name,status,effective_status,created_time,adlabels{name}",
             "filtering": [{"field": "name", "operator": "CONTAIN", "value": name}],
             "effective_status": LIVE_STATES, "limit": 100}, max_pages=2)
 
@@ -3213,7 +3236,7 @@ class CampaignCreator:
             return rows
         more = self._campaign_rows(plan.act, f"{plan.name}{COPY_WORD}")
         same = self.client.get_all(f"/{plan.act}/campaigns", {
-            "fields": "id,name,status,adlabels{name}",
+            "fields": "id,name,status,effective_status,created_time,adlabels{name}",
             "filtering": [{"field": "name", "operator": "EQUAL", "value": plan.name}],
             "effective_status": LIVE_STATES, "limit": 100}, max_pages=2)
         if len(more) >= CAMPAIGN_SEARCH_ROWS or len(same) >= CAMPAIGN_SEARCH_ROWS:
@@ -3355,7 +3378,11 @@ class CampaignCreator:
         self._rolled_start_notes = []      # ACL-3129: no earlier campaign is resumed, so no "keeps the start"
         cand = copy_plan(plan, top + 1)
         self._check_name_length(cand)
-        return NameChoice(cand, None, [None] * len(plan.ad_sets), top + 1, len(fam), notes)
+        # The campaign this draft's receipt names came from ACL even when Meta cannot load it or show its tag.
+        rec_id = str((receipt or {}).get("campaign_id") or "")
+        held = next((r for rows in fam.values() for r in rows if rec_id and str(r.get("id")) == rec_id), None)
+        held = {**held, "from_receipt": True} if held else ours or fam[top][0]
+        return NameChoice(cand, None, [None] * len(plan.ad_sets), top + 1, len(fam), notes, held)
 
     def _save_name_receipt(self, out: Outcome, requested: str, choice: NameChoice) -> None:
         """До первой записи: выбранное имя на диск, чтобы повтор после обрыва дописал ту же кампанию."""
@@ -5597,9 +5624,12 @@ class CampaignCreator:
             out.failure = self._failure(plan, out, exc, kind=exc.kind)
         except GraphError as exc:
             self._reset_stale_facts(exc)
+            self._note_restricted_page(plan, exc)
             out.error, out.stop_kind = f"Meta refused: {_catalog.problem_line(exc)}{_lookup_note(exc)}", "graph_error"
             out.problems = [graph_problem(exc)]
             out.failure = self._failure(plan, out, exc, kind="graph_error")
+            if exc.subcode == PAGE_RESTRICTED_SUBCODE:
+                out.error = f"Meta refused: {out.failure.line()}"
         except WriteUnknown as exc:
             out.error, out.stop_kind = f"Write result unknown: {exc}", "unknown"
             out.failure = self._failure(plan, out, exc, kind="unknown")
@@ -5614,6 +5644,14 @@ class CampaignCreator:
         self._snapshot_operation(out)
         return out
 
+    def _note_restricted_page(self, plan: CampaignPlan, exc: GraphError) -> None:
+        """ACL-3135: remember the refused Page for the job and name it in the stop."""
+        if exc.subcode != PAGE_RESTRICTED_SUBCODE or not plan.page_id:
+            return
+        self.facts.restricted_pages.add(plan.page_id)
+        name = str(self.facts.page_names.get(plan.page_id) or "")
+        exc.page_label = f"\"{name}\" ({plan.page_id})" if name else f"({plan.page_id})"
+
     def _check_reviewed_ids(self, plan: CampaignPlan) -> None:
         """ACL-2353: Page и пиксель, выбранные сейчас («Automatic», «account default»), совпадают с показанными
         в ревью. Иначе стоп ДО первой записи: человек одобрял другое."""
@@ -5622,7 +5660,8 @@ class CampaignCreator:
         from src.web import publish_review
 
         problem = publish_review.ids_mismatch(self.reviewed, plan.name, page_id=plan.page_id,
-                                              pixel_id=plan.pixel_id)
+                                              pixel_id=plan.pixel_id,
+                                              restricted=self.facts.restricted_pages)
         if problem:
             raise CreationStopped(problem, kind="review_stale")
 
@@ -5828,8 +5867,17 @@ class CampaignCreator:
         cache = self.__dict__.setdefault("_profile_page_checks", {})
         key = (plan.act, pid, plan.link)
         if key not in cache:
-            cache[key] = _pg.check_usable(self.client, pid, self.facts.page_names.get(pid, ""),
-                                          act=plan.act, link=plan.link)
+            try:
+                cache[key] = _pg.check_usable(self.client, pid, self.facts.page_names.get(pid, ""),
+                                              act=plan.act, link=plan.link, raise_restricted=True)
+            except GraphError as exc:       # ACL-3135: only the restricted Page is raised
+                cache[key] = exc
+        if isinstance(cache[key], GraphError):
+            self._note_restricted_page(plan, cache[key])
+            err = PlanError(f"The Facebook Page {cache[key].page_label} is restricted from advertising. Use another "
+                            "Page or appeal for this Page: https://fb.me/PageAdRestricted. Nothing was created.")
+            err.subcode, err.page_label = PAGE_RESTRICTED_SUBCODE, cache[key].page_label
+            raise err
         if cache[key]:
             raise PlanError(f"The Page {name!r} ({pid}) belongs to the profile, not to this ad account, and "
                             f"cannot be used for ads here: {cache[key]}. Choose another Page or add this Page "
@@ -5963,16 +6011,11 @@ class CampaignCreator:
                         # хэшем под двумя метками («All ad asset values must be unique», живой прогон
                         # 2026-11-04), поэтому файл идёт один раз - как тот же путь (ACL-2211).
                         # md5 только при равной длине: обычная пара хэширование не оплачивает.
-                        if ad.multi_text and not s.instant and len(s.ads) > 1:
-                            # ACL-3080 (BC-7): в наборе из 2+ объявлений один файл с несколькими текстами - размеченная
-                            # лента (обе метки на файле); набор и так обычный.
+                        if ad.multi_text and not s.instant:
+                            # ACL-3080 (BC-7), ACL-3214: один файл с несколькими текстами Website - размеченная лента
+                            # (обе метки на файле), в наборе из любого числа объявлений: набор уже построен как обычный
+                            # (вертикальный файл был), в Dynamic Creative не превращается. Так же считает страница.
                             ad.one_file_labelled = True
-                        elif ad.multi_text and not s.instant:
-                            # ACL-2611: с одним файлом несколько текстов Website - Dynamic Creative, а набор уже
-                            # построен как обычный (вертикальный файл был): не угадываем, отказ до записи.
-                            raise PlanError(f"ad {ad.index}: the Stories / Reels file is the same picture or video as "
-                                            "the main file; remove it (several texts then run as Dynamic Creative) "
-                                            "or choose a different Stories / Reels file", key="creative_file")
                         ad.vertical_path = ad.vertical_kind = ""
                         out.warnings.append(f"Ad {ad.index}: the same file was selected as main and Stories / Reels; "
                                             "it will be used once as the main file.")
@@ -6476,6 +6519,7 @@ class CampaignCreator:
             if choice.renamed:
                 renamed = _rename_message(requested, plan.name, choice.earlier, future=True)
                 out.warnings.append(renamed)
+                out.name_reason = _name_reason(choice.top)
                 for note in choice.notes:
                     self._step(out, note)
             sets = []

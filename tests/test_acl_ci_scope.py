@@ -1,8 +1,10 @@
 """CI selection must never hide runtime changes or broken diff discovery."""
+import ast
+from pathlib import Path
 import subprocess
 
 import pytest
-from scripts.acl_ci_scope import changed_paths, classify, select
+from scripts.acl_ci_scope import INSTALLER_FILES, ROOT_DOCS, TEST_READ_DOCS, changed_paths, classify, select
 
 
 @pytest.mark.parametrize("paths", [
@@ -396,3 +398,142 @@ def test_select_sees_a_new_bundled_file_in_the_pr_diff(tmp_path):
     assert select(tmp_path, "pull_request", pr(edit_only), workflow="windows-installer.yml")["windows"] is False
     result = select(tmp_path, "pull_request", pr(added), workflow="windows-installer.yml")
     assert result["windows"] is True and result["reason"] == "bundled-file-added-or-deleted"
+
+
+# ACL-3227: Markdown that a test reads is not "documentation" - a change to it runs the shards.
+ROOT = Path(__file__).resolve().parents[1]
+#: Docs paths that these test modules only name (temporary fixtures, path lists), never read from the repository.
+NAMED_ONLY = {
+    "README.md": {"test_acl3098_placeholders.py", "test_acl_batch_fold.py", "test_acl_process_instructions.py",
+                  "test_fold_changelog_2037.py"},
+    "AGENTS.md": {"test_acl_process_instructions.py", "test_tracker_v2.py"},
+    "CLAUDE.md": {"test_acl_process_instructions.py"},
+    "docs/repository/TRACKER.md": {"test_acl_batch_fold.py"},
+    "docs/repository/WORKFLOW.md": {"test_acl_batch_fold.py"},
+    "docs/repository/DELIVERY.md": {"test_acl_batch_fold.py"},
+    "docs/repository/VERIFICATION.md": {"test_acl_batch_fold.py"},
+    "docs/system/PROJECT.md": {"test_acl_process_instructions.py"},
+    "docs/TRACKER_AGENT_WORKFLOW.md": {"test_tracker_v2.py"},
+}
+
+
+def _joined(node):
+    """The trailing constant part of a `root / "docs" / "x.md"` chain, or a plain string."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return _joined(node.left) + _joined(node.right)
+    return [node.value] if isinstance(node, ast.Constant) and isinstance(node.value, str) else [None]
+
+
+def _docs_named_by_tests():
+    found = {}
+    for module in sorted([*(ROOT / "tests").rglob("*.py"), *(ROOT / "packaging/windows/tests").rglob("*.py")]):
+        if module == Path(__file__).resolve():
+            continue
+        for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.BinOp, ast.Constant)):
+                continue
+            tail = []
+            for part in reversed(_joined(node)):
+                if part is None:
+                    break
+                tail.insert(0, part)
+            name = "/".join(tail)
+            if name.endswith(".md") and (name in ROOT_DOCS or name.startswith("docs/")) and (ROOT / name).is_file():
+                found.setdefault(name, set()).add(module.name)
+    return found
+
+
+def test_every_markdown_file_that_tests_name_is_classified():
+    """A new test that reads a docs file must add it to TEST_READ_DOCS (or to NAMED_ONLY if it only names it)."""
+    unclassified = {name: sorted(modules - NAMED_ONLY.get(name, set()))
+                    for name, modules in _docs_named_by_tests().items()
+                    if name not in TEST_READ_DOCS | INSTALLER_FILES and modules - NAMED_ONLY.get(name, set())}
+    assert unclassified == {}
+
+
+def test_every_listed_test_read_doc_exists_and_is_named_by_a_test():
+    named = _docs_named_by_tests()
+    assert [n for n in sorted(TEST_READ_DOCS) if n not in named] == []
+
+
+@pytest.mark.parametrize("name,read", [*((n, True) for n in sorted(TEST_READ_DOCS)),
+                                       ("docs/note.md", False), ("docs/runtime/STAGING.md", False),
+                                       ("README.md", False)])
+def test_a_real_markdown_only_diff_selects_shards_only_for_files_tests_read(tmp_path, name, read):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "CI scope fixture")
+    git("config", "user.email", "ci-scope@example.invalid")
+    target = tmp_path / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("before\n")
+    git("add", "."); git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    target.write_text("after\n")
+    git("commit", "-qam", "markdown only")
+    head = git("rev-parse", "HEAD")
+    pr = {"pull_request": {"base": {"sha": base, "ref": "stage"}, "head": {"sha": head}}}
+    for result in (select(tmp_path, "pull_request", pr),
+                   select(tmp_path, "push", {"before": base, "after": head}, ref="refs/heads/stage")):
+        assert result["linux"] is read and result["windows"] is read, result
+
+
+def _markdown_diff(tmp_path, name, content, *, delete=False):
+    """The PR-into-stage and push-to-stage events of a commit that only adds (or deletes) one Markdown file."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "CI scope fixture")
+    git("config", "user.email", "ci-scope@example.invalid")
+    target = tmp_path / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "app.py").write_text("x\n")
+    if delete:
+        target.write_text(content, encoding="utf-8")
+    git("add", "."); git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    if delete:
+        target.unlink()
+    else:
+        target.write_text(content, encoding="utf-8")
+    git("add", "-u" if delete else "."); git("commit", "-qm", "markdown only")
+    head = git("rev-parse", "HEAD")
+    return [("pull_request", {"pull_request": {"base": {"sha": base, "ref": "stage"}, "head": {"sha": head}}}, ""),
+            ("push", {"before": base, "after": head}, "refs/heads/stage")]
+
+
+FRAGMENT = "docs/system/changelog.d/ACL-7.md"
+
+
+@pytest.mark.parametrize("name,content", [
+    (FRAGMENT, "# no heading\n"),
+    (FRAGMENT, "## ACL-8 — Wrong number — 2026-12-29\n"),
+    (FRAGMENT, "## ACL-7 - Hyphens instead of dashes - 2026-12-29\n"),
+    ("docs/system/changelog.d/notes.md", "## ACL-7 — Wrong file name — 2026-12-29\n"),
+], ids=["no-heading", "other-number", "hyphens", "file-name"])
+def test_an_invalid_changelog_fragment_leaves_the_fast_path(tmp_path, name, content):
+    for event_name, event, ref in _markdown_diff(tmp_path, name, content):
+        result = select(tmp_path, event_name, event, ref=ref)
+        assert result["linux"] is True and result["windows"] is True, result
+        assert result["reason"] == "invalid-changelog-fragment" and result["python"] == ["3.13"], result
+
+
+@pytest.mark.parametrize("name,content,delete", [
+    (FRAGMENT, "## ACL-7 — Fine — 2026-12-29\n\nBody.\n", False),
+    ("docs/system/changelog.d/ACL-7-followup.md", "## ACL-7 — Fine — 2026-12-29\n", False),
+    (FRAGMENT, "# whatever\n", True),
+], ids=["valid", "valid-suffix", "deleted"])
+def test_a_valid_or_deleted_changelog_fragment_keeps_the_fast_path(tmp_path, name, content, delete):
+    for event_name, event, ref in _markdown_diff(tmp_path, name, content, delete=delete):
+        result = select(tmp_path, event_name, event, ref=ref)
+        assert result["linux"] is False and result["reason"] == "documentation-only", result
+
+
+def test_a_setup_guide_change_runs_the_installer_checks(tmp_path):
+    """packaging/windows/tests read docs/SETUP-NEW-PC.md and the installer ships it."""
+    for event_name, event, ref in _markdown_diff(tmp_path, "docs/SETUP-NEW-PC.md", "# Guide\n"):
+        result = select(tmp_path, event_name, event, ref=ref, workflow="windows-installer.yml")
+        assert result["windows"] is True, result

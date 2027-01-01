@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_builder_per_account import _render  # noqa: E402
-from test_drawer_review_browser import OFFLINE_FILES, add  # noqa: E402
+from test_drawer_review_browser import OFFLINE_FILES, add, wait_for_drawer  # noqa: E402
 
 REPORT = Path(__file__).resolve().parents[1] / "src/web/templates/report.html"
 
@@ -69,6 +69,7 @@ def _seed(p, account=0, count=2, ads=1):
         [account, ads],
     )
     p.evaluate("cbTree.paint()")
+    wait_for_drawer(p)
 
 
 def _files(p, account):
