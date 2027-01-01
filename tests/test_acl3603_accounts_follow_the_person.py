@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from config import paths, signed_in, token_vault
-from src.web import account_links, account_move, hidden_accounts
+from src.web import account_links, account_move
 from src.web import user_accounts as ua
 
 A, B, C = "first@example.test", "second@example.test", "third@example.test"
@@ -162,8 +162,8 @@ def sign_in(email):
 def shown():
     path = Path(paths.get_ad_account_map_path())
     rows = list(csv.DictReader(path.open(encoding="utf-8-sig"))) if path.is_file() else []
-    hidden = hidden_accounts.load()
-    return {r["account_name"]: r for r in rows if hidden_accounts._key(r["account_name"]) not in hidden}
+    removed = ua.removed_keys()
+    return {r["account_name"]: r for r in rows if not ua.is_removed(r["account_name"], removed)}
 
 
 def countries():
@@ -613,7 +613,7 @@ def test_the_report_in_memory_belongs_to_one_person_and_follows_their_list(hub, 
     hub.give(B, "OmegaBeta 3", country="Mexico")
     ua.sync()
     assert in_report(report) == {"OmegaBeta 2", "OmegaBeta 3"}
-    hidden_accounts.set_hidden("OmegaBeta 2", True)
+    ua.remove_accounts(["OmegaBeta 2"])
     assert in_report(report) == {"OmegaBeta 3"} and len(report.sheet_reads) == reads
     report.get_cached_report(force_rebuild=True)
     assert len(report.sheet_reads) == reads + 1                        # Refresh does ask the sheet
@@ -703,8 +703,8 @@ def test_accounts_waiting_in_another_persons_queue_are_not_claimed(hub, computer
     assert hub.names(A) == ["Free 1"]
 
 
-CHANGES = ("/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch", "/api/accounts-hidden",
-           "/api/available-accounts/hidden", "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
+CHANGES = ("/account-map-patch", "/account-map-remove", "/account-links", "/account-link-patch",
+           "/api/builder-hidden", "/api/account-notes", "/api/user-assign/local-preview",
            "/api/user-assign/local-add", "/api/user-assign/local-ready", "/api/user-assign/send", "/api/user-assign/remove",
            "/mlx-profile-open", "/account-probe/ad-account", "/api/user-assign/local-offered")
 BODY = {"account_name": "Added 1", "account": "Added 1", "label": "Added 1", "accounts": ["Added 1"], "text": "Added 1, PE",
@@ -843,7 +843,7 @@ def test_a_page_of_the_other_person_cannot_change_anything(hub, computer):
     for path, body in (("/account-map-patch", {"account_name": "New Of A", "profile_id": "p"}),
                        ("/account-links", {"account_name": "New Of A", "kind": "country", "value": "Peru"}),
                        ("/account-map-remove", {"account_name": "Alpha 1"}),
-                       ("/api/accounts-hidden", {"account": "Alpha 1", "hidden": True}),
+                       ("/api/builder-hidden", {"action": "hide", "country": "Peru", "accounts": ["Alpha 1"]}),
                        ("/api/user-assign/local-add", {"rows": [{"account_name": "New Of A"}]}),
                        ("/goals", {"country": "Peru", "ftd": 5}), ("/rules/save", {}), ("/publish-jobs", {})):
         for headers in (page_of(old_page), {}):           # {}: a page of an older version

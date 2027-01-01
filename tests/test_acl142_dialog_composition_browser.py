@@ -143,7 +143,7 @@ def test_full_removal_cancel_escape_inline_failure_and_explicit_retry(composed):
     button = page.locator("#remove")
     for answer in ("cancel", "escape"):
         button.click()
-        dialog = page.get_by_role("dialog", name="Remove Synthetic account from ACL on this computer?")
+        dialog = page.get_by_role("dialog", name="Remove Synthetic account from ACL?")
         expect(dialog).to_contain_text("shared sheet")
         expect(dialog).to_contain_text("Multilogin profile")
         expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
