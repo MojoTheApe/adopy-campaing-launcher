@@ -250,3 +250,48 @@ def test_an_unclear_account_is_neither_given_nor_removed_and_is_named(hub, compu
 def rows_before(where):
     with open(where / "ad_account_map.csv", encoding="utf-8-sig", newline="") as f:
         return {r["account_name"]: r for r in csv.DictReader(f)}
+
+
+# -- one row on the computer, a Hub account spelled differently --------------------
+
+def only_a_row(hub, computer, local_profile, hub_profile, name=MINE_B):
+    """A's computer has only A's row with A's work; B, whose Hub account is spelled `name`, signs in first."""
+    where = computer()
+    older_computer(where, synced_by=A, key_of=B, links=((MINE_A, "Peru"),),
+                   rows=[{"account_name": MINE_A, "profile_id": local_profile, "proxy_host": "a.example"}])
+    work_of_both(where)
+    hub.give(B, name, **({"profile_id": hub_profile} if hub_profile else {}))
+    ua.sync()
+    return where
+
+
+def landing_links():
+    file = Path(paths.person_dir()) / "account_landings.json"
+    return list(json.loads(file.read_text("utf-8"))) if file.is_file() else []
+
+
+def draft_forms():
+    return list(((builder_drafts.load().get("keep") or {}).get("data") or {}).get("forms") or {})
+
+
+@pytest.mark.parametrize("local, listed", [(P1, P2), ("", P2), (P1, ""), ("", "")])
+def test_a_spaced_name_without_the_same_connection_hands_over_nothing(hub, computer, local, listed):
+    where = only_a_row(hub, computer, local, listed)
+
+    for _again in range(2):
+        got = shown()
+        assert MINE_A not in got and got[MINE_B].get("proxy_host", "") == ""
+        assert got[MINE_B]["profile_id"] == listed
+        assert countries() == [] and draft_forms() == [] and landing_links() == []
+        ua.sync()
+    assert (MINE_A, "similar_names") in [(n["account_name"], n["reason"]) for n in ua.take_attention(B)]
+    assert hub.names(B) == [MINE_B] and rows_before(where)[MINE_A]["proxy_host"] == "a.example"
+
+
+@pytest.mark.parametrize("name, listed", [(MINE_B, P1), (MINE_A.upper(), P1), (MINE_A.upper(), "")])
+def test_the_same_connection_or_another_letter_case_is_the_same_account(hub, computer, name, listed):
+    only_a_row(hub, computer, P1, listed, name)
+
+    assert any(r.get("proxy_host") == "a.example" for r in shown().values())
+    assert [x["value"] for x in account_links.load() if x["account_name"]] == ["Peru"]
+    assert f"pe|{MINE_A}" in draft_forms() and MINE_A in landing_links()

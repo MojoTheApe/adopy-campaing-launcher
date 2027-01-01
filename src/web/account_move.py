@@ -79,7 +79,24 @@ def _mine(label, chosen, others) -> bool:
             and not any(ua._name_key(n) == key for n in others))
 
 
-def _owned(rows: list[str], names: list[str], foreign=()) -> dict:
+def _by_connection(local: list[dict], listed: list, own_folder: bool):
+    """ACL-3714: may a row be the Hub account whose name is not exactly its own? Never with another profile or ad
+    account. A difference in spaces alone needs the same one known on both sides, or the person's own folder."""
+    rows = {_folded(r.get("account_name")): r for r in local}
+    hub = {_folded(a.get("account_name")): a for a in listed if isinstance(a, dict)}
+
+    def same(row_name: str, name: str) -> bool:
+        row, account = rows.get(_folded(row_name), {}), hub.get(_folded(name), {})
+        if _other_connection(account, row):
+            return False
+        if own_folder or ua._name_key(row_name) != ua._name_key(name):
+            return True
+        return any(ua._ident(f, row.get(f)) and ua._ident(f, account.get(f)) for f in ("profile_id", "ad_account_id"))
+
+    return same
+
+
+def _owned(rows: list[str], names: list[str], foreign=(), same=None) -> dict:
     """ACL-3714: {row name: the account of `names` it is}. Exact names first, over all rows; then a single row and a
     single account differing in spaces (or equal by an explicit rule), never a row named exactly as somebody else's."""
     by = {_folded(n): n for n in names}
@@ -97,7 +114,7 @@ def _owned(rows: list[str], names: list[str], foreign=()) -> dict:
             found = next(iter(near.values()))
         else:
             found = ua.hub_name(rows, name)          # another name of the same account, by an explicit rule
-        if found and found not in out and _folded(found) not in others:
+        if found and found not in out and _folded(found) not in others and (same is None or same(found, name)):
             out.update({r: name for r in rows if _folded(r) == _folded(found)})
     return out
 
@@ -227,7 +244,7 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
         gone = [str(a["account_name"]) for a in listed if a.get("removed_at")]
         # ACL-3714: whose row it is, decided once for the whole run.
         names, foreign = [r["account_name"] for r in rows], _listed_here()
-        owned = _owned(names, active + gone, foreign)
+        owned = _owned(names, active + gone, foreign, _by_connection(rows, listed, own_folder))
         unsure = _unsure(names, active + gone, owned, foreign)
         listed_now = set(active)
         # ACL-3601: an account an older version marked as hidden here and nobody has is removed, not offered. Its
@@ -410,11 +427,12 @@ def _bring(columns: list[str], kept: list[dict], removed: "list[tuple[str, str, 
     return unclear
 
 
-def _offered_rows(offered: list[str]) -> list[str]:
-    """All names an offered account can be confused with: the rows of the source map and the offered names."""
+def _offered_rows(offered: list[str]) -> tuple[list[str], list[dict]]:
+    """All names an offered account can be confused with (the rows of the source map and the offered names), and the
+    rows."""
     with signed_in.before_update():
         _path, _columns, rows = _read_map()
-    return list(dict.fromkeys([*(r["account_name"] for r in rows), *offered]))
+    return list(dict.fromkeys([*(r["account_name"] for r in rows), *offered])), rows
 
 
 def complete_offered(http: ua.Http, key: str, accounts: list) -> bool:
@@ -425,7 +443,8 @@ def complete_offered(http: ua.Http, key: str, accounts: list) -> bool:
     email = ua._email_of(key)
     waiting = ua.offered(email)
     active = [str(a.get("account_name") or "") for a in accounts if isinstance(a, dict) and not a.get("removed_at")]
-    owned = _owned(_offered_rows(waiting), active, _listed_here())
+    source, local = _offered_rows(waiting)
+    owned = _owned(source, active, _listed_here(), _by_connection(local, accounts, False))
     if mine := [n for n in waiting if n in owned]:
         removed = user_settings.removed_links(http, key)
         if removed is None:
@@ -462,9 +481,9 @@ def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
             return {"status": "offline"}
         active = [str(a.get("account_name") or "") for a in data["accounts"]
                   if isinstance(a, dict) and not a.get("removed_at")]
-        source = _offered_rows(listed)
+        source, local = _offered_rows(listed)
         others = set(_owned(source, list(ua.waiting_for_others(email))))
-        owned = _owned(source, active, _listed_here())
+        owned = _owned(source, active, _listed_here(), _by_connection(local, data["accounts"], False))
         columns, kept = _kept(listed)
         rows = {ua._name_key(n): k["row"] for n, k in zip(listed, kept)}
         taken = [(rows[ua._name_key(n)], WAITING) for n in listed if n in others]
