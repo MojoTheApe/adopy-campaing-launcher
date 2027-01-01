@@ -4,7 +4,7 @@ The numbers are the statistics rows the feed sums for this buyer and account (``
 also split by ad title, so every level adds up to the account. The viewer's own account is joined with the campaign
 list saved earlier; for another buyer only campaign names are taken from the Hub build history, chosen by the rules of
 Home's Duplicate. A name that is not certain is not given: the ad set goes to the campaign without a name. ``names`` says
-"incomplete" when the Hub cut its list: only names the statistics prove by campaign id are given then.
+"incomplete" when a part of the Hub's list was not loaded: only names the statistics prove by campaign id are given then.
 ``unsure`` marks an own saved item that can have more traffic than it shows; with no traffic of its own its numbers are
 None, not 0. Traffic without an ad set or ad name stays in the unknown item and makes no other item ``unsure``.
 Only saved data is read: nothing goes to Meta, no profile is opened and nothing is written.
@@ -12,12 +12,13 @@ Only saved data is read: nothing goes to Meta, no profile is opened and nothing 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import threading
 import time
 from datetime import date
 from typing import Any, Iterable, Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from src.analysis_agent import account_names, bi_compare, campaign_inventory as ci, metric_columns
 from src.analysis_agent import best_builds as bb
@@ -37,8 +38,11 @@ _GONE = ("DELETED", "ARCHIVED")
 HISTORY_S = 60.0            # accounts of a country are opened one after another; its history can be megabytes
 HISTORY_FAILED_S = 5.0
 HISTORY_KEPT = 4
+HISTORY_PARTS = 10          # the Hub gives a large history in parts (ACL-3653); no more parts and no new one after
+HISTORY_PARTS_S = 20.0      # this time: what was read is shown, and the answer says that the rest is not loaded
+HISTORY_CHARS = 32_000_000  # JSON of all kept histories together; in memory it takes about 4 times as much
 _history_lock = threading.Lock()        # of the dictionary only
-_history: dict[str, tuple[float, Any]] = {}     # session and path -> (until, answer or None = not read), the oldest first
+_history: dict[str, tuple[float, Any, int]] = {}    # session and path -> (until, answer or None = not read, its size), the oldest first
 _reading = [threading.Lock() for _ in range(16)]        # one answer is asked once; other countries do not wait for it
 
 
@@ -326,7 +330,36 @@ def country_history(country: str, key: str, again: bool = False) -> dict:
     a moment ago is not repeated."""
     names = dict.fromkeys([country.casefold(), link_country_key(country).casefold()])
     return _country_history("/v1/build-history?" + urlencode(
-        [("country", n) for n in names] + [("from", "2024-01-01"), ("to", "2099-12-31")]), key, again)
+        [("country", n) for n in names] + [("from", "2024-01-01"), ("to", "2099-12-31"), ("cursor", "")]), key, again)
+
+
+def _size(answer: dict) -> int:
+    return len(json.dumps(answer, ensure_ascii=False))
+
+
+def _in_parts(path: str, key: str) -> tuple[dict, bool, int]:
+    """(the Hub answer with the lists of all its parts, whether a part failed, its size as JSON).
+    ``path`` ends with an empty ``cursor``;
+    a Hub that does not know it gives one part. ``truncated`` stays true when a part is missing."""
+    until = time.monotonic() + HISTORY_PARTS_S
+    data = dict(ha._hub(path, key))  # noqa: SLF001
+    size = _size(data)
+    place = data.pop("next", None)
+    for _ in range(HISTORY_PARTS - 1):
+        if not place or size >= HISTORY_CHARS or time.monotonic() >= until:
+            break
+        try:
+            part = ha._hub(path + quote(str(place), safe=""), key)  # noqa: SLF001
+        except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
+            log.warning("Account contents: a part of the build history did not answer (%s)", type(exc).__name__)
+            return {**data, "truncated": True}, True, size
+        size += _size(part)
+        for name in ("records", "specs"):
+            data[name] = [*(data.get(name) or []), *(part.get(name) or [])]
+        data["truncated"], place = part.get("truncated"), part.get("next")
+    if place:
+        log.warning("Account contents: the build history is longer than what is read at once")
+    return data, False, size
 
 
 def _country_history(path: str, key: str, again: bool = False) -> dict:
@@ -337,21 +370,22 @@ def _country_history(path: str, key: str, again: bool = False) -> dict:
     with _reading[int(kept[:8], 16) % len(_reading)]:
         with _history_lock:
             entry = _history.get(kept)
-        until, data = entry or (0.0, None)
+        until, data, _kept_size = entry or (0.0, None, 0)
         # ``again``: a failure from before this request is not its answer, one read while it waited here is: several
         # ticked rows ask a silent Hub once, not one after another.
         if time.monotonic() >= until or again and data is None and entry is before:
+            cut, size = False, 0
             try:
-                data = ha._hub(path, key)  # noqa: SLF001
+                data, cut, size = _in_parts(path, key)
             except Exception as exc:  # noqa: BLE001 - only the type: a message could carry an address
                 log.warning("Account contents: the build history did not answer (%s)", type(exc).__name__)
                 data = None
             now = time.monotonic()
             with _history_lock:
-                for old in [k for k, (end, _data) in _history.items() if k == kept or end <= now]:
+                for old in [k for k, (end, _data, _old_size) in _history.items() if k == kept or end <= now]:
                     del _history[old]
-                _history[kept] = (now + (HISTORY_S if data is not None else HISTORY_FAILED_S), data)
-                while len(_history) > HISTORY_KEPT:
+                _history[kept] = (now + (HISTORY_S if data is not None and not cut else HISTORY_FAILED_S), data, size)
+                while len(_history) > HISTORY_KEPT or len(_history) > 1 and sum(s for _t, _d, s in _history.values()) > HISTORY_CHARS:
                     del _history[next(iter(_history))]
     if data is None:
         raise ha._Unread("/v1/build-history")  # noqa: SLF001

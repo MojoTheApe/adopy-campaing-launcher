@@ -126,6 +126,23 @@ def test_several_rows_ask_a_silent_hub_once(world, monkeypatch):  # noqa: F811
     assert len(asked) == 2              # Try again after that asks at once
 
 
+def test_duplicate_finds_a_campaign_of_a_later_part(world, monkeypatch):  # noqa: F811
+    """ACL-3653: the history comes in parts; Duplicate and the tab read all of them, once for both."""
+    real, asked = my_buyers._call, []
+
+    def call(http, method, path, key, body=None):
+        if not path.startswith("/v1/build-history"):
+            return real(http, method, path, key, body)
+        asked.append(path.rsplit("cursor=", 1)[1])
+        found = [] if asked[-1] == "" else [{"person": "Bob", "build": record()}]
+        return 200, {"me": "Ann", "records": found, "specs": [], "truncated": not found, "next": None if found else "b"}
+
+    monkeypatch.setattr(my_buyers, "_call", call)
+    data, tab = ha.duplicate(*THEIRS, "AccA")[1], ok("AccB", "Bob", "Kuwait")
+    assert data["source"] == ha.FROM_ACM and tab["campaigns"][0]["name"] == data["name"] and tab["names"] == "ok"
+    assert asked == ["", "b"]
+
+
 def test_the_page_says_the_same_sentence():
     script = (Path(ha.__file__).parent / "static" / "company_traffic.js").read_text(encoding="utf-8")
     assert script.count("'" + ha.INCOMPLETE + " Some campaign names") == 1

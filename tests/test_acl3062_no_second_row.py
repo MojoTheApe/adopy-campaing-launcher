@@ -42,11 +42,6 @@ def read_map(cfg: Path):
         return list(csv.DictReader(f))
 
 
-def hidden(cfg: Path) -> list[str]:
-    p = cfg / "hidden_accounts.json"
-    return json.loads(p.read_text(encoding="utf-8"))["hidden"] if p.exists() else []
-
-
 # -- hub sync (merge_into_map, S6) --
 
 def test_hub_name_under_other_prefix_updates_existing_row(cfg):
@@ -66,7 +61,7 @@ def test_hub_removed_under_other_prefix_hides_row(cfg):
 
     write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
     out = user_accounts.merge_into_map([{"account_name": DROP, "removed_at": "2026-12-10"}], [DROP])
-    assert out["hidden"] == [KEEP] and hidden(cfg) == [KEEP.lower()]
+    assert KEEP in out["removed"]
     assert len(read_map(cfg)) == 1
 
 
@@ -80,7 +75,7 @@ def test_hub_removed_drop_name_hides_kept_row_after_collapse(cfg):
     state = user_accounts.load_state()
     assert state["names"] == [KEEP]
     out = user_accounts.merge_into_map([{"account_name": DROP, "removed_at": "2026-12-10"}], state["names"])
-    assert out["hidden"] == [KEEP] and [r["account_name"] for r in read_map(cfg)] == [KEEP]
+    assert KEEP in out["removed"] and [r["account_name"] for r in read_map(cfg)] == [KEEP]
 
 
 def test_hub_different_act_does_not_overwrite_rule_row(cfg, caplog):
@@ -126,7 +121,7 @@ def test_hub_name_without_rule_twin_is_still_added(cfg):
 # -- settings pull (S7) --
 
 def test_settings_pull_of_dropped_name_lands_under_kept(cfg):
-    from src.web import account_links, hidden_accounts, user_settings
+    from src.web import account_links, user_settings
 
     write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
     remote = {"hidden": [{"account_name": DROP, "hidden": True}],
@@ -139,7 +134,6 @@ def test_settings_pull_of_dropped_name_lands_under_kept(cfg):
 
     out = user_settings.sync(http, "key", "user@example.com")
     assert out["status"] == "updated" and calls == ["GET"], "nothing pushed back under the other name"
-    assert hidden_accounts.is_hidden(KEEP) and not hidden_accounts.is_hidden(DROP)
     assert [(r["account_name"], r["value"]) for r in account_links.load()] == [(KEEP, "Kuwait")]
     assert DROP in out["touched"]
 
@@ -208,7 +202,7 @@ def test_hub_removed_under_the_kept_name_hides_when_state_has_the_other(cfg):
 
     write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
     out = user_accounts.merge_into_map([{"account_name": KEEP, "removed_at": "2026-12-10"}], [DROP])
-    assert out["hidden"] == [KEEP], "the hub assigned the account under its other name: still ours"
+    assert KEEP in out["removed"], "the hub assigned the account under its other name: still ours"
 
 
 def test_ready_with_two_tailed_rows_does_not_guess(cfg):
@@ -223,7 +217,7 @@ def test_settings_push_remove_names_the_hubs_row(cfg):
 
     write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
     # last sync: the link was on both sides; since then it was removed here
-    user_settings._save_snapshot("user@example.com", [], [user_settings._link_key(KEEP, "country", "Kuwait")], "")
+    user_settings._save_snapshot("user@example.com", [user_settings._link_key(KEEP, "country", "Kuwait")], "")
     remote = {"hidden": [], "links": [{"account_name": DROP, "kind": "country", "value": "Kuwait"}]}
     posted = []
 
@@ -233,7 +227,7 @@ def test_settings_push_remove_names_the_hubs_row(cfg):
         return 200, {}, remote
 
     user_settings.sync(http, "key", "user@example.com")
-    assert posted == [{"hidden": [], "links": [
+    assert posted == [{"links": [
         {"account_name": DROP, "kind": "country", "value": "Kuwait", "removed": True}]}]
 
 
@@ -242,7 +236,7 @@ def test_hub_removed_account_kept_under_its_other_name_is_not_hidden(cfg):
 
     write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
     out = user_accounts.merge_into_map([{"account_name": KEEP, "removed_at": "2026-12-10"}], [DROP], keep=[DROP])
-    assert out["hidden"] == [], "the buyer keeps the account under its workbook name"
+    assert out["removed"] == [], "the buyer keeps the account under its workbook name"
 
 
 def test_hub_removed_under_the_other_name_while_the_map_name_is_kept_is_not_hidden(cfg):
@@ -251,4 +245,4 @@ def test_hub_removed_under_the_other_name_while_the_map_name_is_kept_is_not_hidd
 
     write_map(cfg, [{"account_name": KEEP, "ad_account_id": "act_100000001"}])
     out = user_accounts.merge_into_map([{"account_name": DROP, "removed_at": "2026-12-10"}], [DROP], keep=[KEEP])
-    assert out["hidden"] == [], "kept under the map row's own name"
+    assert out["removed"] == [], "kept under the map row's own name"
