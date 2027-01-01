@@ -362,7 +362,7 @@ def add_own_budgets(rows: list[dict]) -> None:
     if not mine:
         return
     try:
-        saved = ci.saved_accounts()
+        saved = saved_here()
     except Exception:  # noqa: BLE001 - the numbers are still worth showing
         log.warning("Company traffic: the saved campaign lists were not read", exc_info=True)
         saved = []
@@ -386,6 +386,22 @@ def add_own_budgets(rows: list[dict]) -> None:
         r["stopped"] = _saved_stopped(snap, r)
         if r["stopped"]:
             r["advice"] = None
+
+
+def saved_here() -> list[str]:
+    """Accounts with a saved campaign list that the person looking may see.
+
+    ACL-3620: the lists are one file for the whole Desktop computer, so a signed-in person sees only those of the
+    accounts on their own map. Signed out and on the Web it is every saved list, as before."""
+    from config import signed_in
+    from src.analysis_agent import campaign_inventory as ci
+    from src.web.builder_hidden import _account_key as same   # пробелы, регистр и оба имени явного правила
+
+    saved = ci.saved_accounts()
+    if not signed_in.current():
+        return saved
+    own = {same(name) for name in _own_names()}
+    return [name for name in saved if same(name) in own]
 
 
 def _own_names() -> list[str]:
@@ -537,11 +553,11 @@ def read(date_from: str = "", date_to: str = "", span: str = "") -> tuple[int, d
         from src.analysis_agent import account_names, cm_map
         from src.web import cache, company_teams, web_child
         from src.web.app import _filter_by_period, resolve_period
-        from src.web.buyer import default_cm
+        from src.web.buyer import viewer_cm
 
         df = cache.loaded_statistics()
         date_from, date_to = resolve_period(df, date_from, date_to, span)
-        viewer = default_cm()  # the person, not the buyer picked in the header
+        viewer = viewer_cm()  # the person, not the buyer picked in the header
         answer = build(_filter_by_period(df, date_from, date_to), _viewer_goals(viewer),
                        cm_map.load_cm_map().values(), viewer)
         join_teams(answer, company_teams.read())

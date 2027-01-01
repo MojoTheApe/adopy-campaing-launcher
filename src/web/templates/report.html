@@ -11200,10 +11200,52 @@ window.cbTree = (function () {
     if (b) b.focus({ preventScroll: true });
   }
 
+  /* ACL-3724: пока в рейле нажата кнопка (указатель или пробел), перерисовка ждёт: иначе она подменяет узел под
+     нажатием и клик пропадает. Отпустили - одна перерисовка. Удержание всегда кончается: отпускание (и вне окна),
+     pointercancel, потеря фокуса окном, скрытая вкладка, наконец предел по времени. Клики не повторяются. */
+  var HOLD_MS = 5000;
+  var held = 0, presses = 0, holdTimer = 0, heldPaint = false;
+  function holdRail(target) {
+    var control = target && target.closest && target.closest('button, input, label');
+    if (!control || !body.contains(control)) return;
+    clearTimeout(holdTimer);
+    held = ++presses;
+    holdTimer = setTimeout(releaseRail, HOLD_MS);
+  }
+  function releaseRail() {
+    if (!held) return;
+    held = 0;
+    clearTimeout(holdTimer);
+    /* Отдельной задачей: нажатие сначала доходит до своих обработчиков. */
+    if (heldPaint) setTimeout(function () { if (heldPaint && !held) paint(); }, 0);
+  }
+  /* click приходит сразу после pointerup/keyup - отпускаем на следующем шаге и только это же нажатие. */
+  function releaseSoon() {
+    var press = held;
+    if (press) setTimeout(function () { if (held === press) releaseRail(); }, 0);
+  }
+  body.addEventListener('pointerdown', function (e) {
+    /* Ручка перетаскивания - не кнопка: у drag своя отсрочка перерисовки (cbMove). */
+    if (e.isPrimary && e.button === 0) holdRail(e.target);
+  });
+  body.addEventListener('keydown', function (e) {
+    if (e.key === ' ' && !e.repeat && e.target.matches('button, input[type="checkbox"]')) holdRail(e.target);
+  });
+  window.addEventListener('pointerup', releaseSoon, true);
+  window.addEventListener('keyup', function (e) { if (e.key === ' ') releaseSoon(); }, true);
+  window.addEventListener('pointercancel', releaseRail, true);
+  window.addEventListener('contextmenu', releaseRail, true);
+  /* Обработчик клика сам перерисовывает и ждёт новый DOM сразу - до него удержание снято. */
+  window.addEventListener('click', releaseRail, true);
+  window.addEventListener('blur', releaseRail);
+  document.addEventListener('visibilitychange', releaseRail);
+
   function paint() {
     /* ACL-1345: пока тащат карточку, дерево не перерисовывается (опрос сборки
        каждые 3 с убил бы перетаскивание); перерисовка - после dragend. */
     if (window.cbMove && window.cbMove.dragging()) { window.cbMove.deferPaint(); return; }
+    if (held) { heldPaint = true; return; }
+    heldPaint = false;
     railFocusMoved();
     // Structural changes can repaint after the user has already started typing.
     var focused = document.activeElement;
@@ -11301,6 +11343,8 @@ window.cbTree = (function () {
       }
       cbdPlaceDropdowns();
     }
+    /* ACL-3724: ручка и «Copy to…» ставятся в строку до возврата фокуса - он мог стоять на этой кнопке. */
+    if (window.cbMove && window.cbMove.decorate) window.cbMove.decorate();
     railRestore(rail);
     refocusRail();
   }
@@ -12857,6 +12901,8 @@ window.cbTree = (function () {
     var act = hit.dataset.act;
     var card = hit.closest('.cbd-camp');
     var id = card ? card.dataset.camp : '';
+    /* ACL-3724: отложенная перерисовка оставляет строку кампании, которой уже нет, - по ней ничего не делаем. */
+    if (card && act !== 'dup-camp' && !findCampaign(id)) { paint(); return; }   /* копия отвечает сама */
 
     if (act === 'toggle') {
       if (id === openId) closeCampaign(); else openCampaign(id);   // одна за раз
@@ -13131,7 +13177,8 @@ window.cbTree = (function () {
     var setsEl = card.querySelector('.cbd-sets');
     if (setsEl) {
       var setsHtmlNow = setsHtml(c);
-      if (setsEl.innerHTML !== setsHtmlNow) {
+      if (setsEl.innerHTML !== setsHtmlNow && held) heldPaint = true;
+      else if (setsEl.innerHTML !== setsHtmlNow) {
         var rail = railKey();
         setsEl.innerHTML = setsHtmlNow;
         railRestore(rail);
@@ -14108,6 +14155,7 @@ window.cbMove = (function () {
   });
 
   return {
+    decorate: decorate,
     dragging: function () { return !!(drag && !drag.paintOk); },
     deferPaint: function () { pendingPaint = true; },
     run: run,

@@ -468,3 +468,38 @@ test("ACL-3720: an admin cannot assign a twin name; Web still shares an account 
   const shared = await (await add(env, key, { share: true, rows: [{ account_name: "Acc Taken" }] })).json();
   assert.equal(shared.results[0].status, "added");
 });
+
+test("ACL-3726: a twin by letter case only makes no second row", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, OTHER, "Acc Taken");
+  await assignRow(env, ME, "Acc Mine");
+  const before = await allRows(env);
+  const out = await (await add(env, key, { rows: [ROW("ACC TAKEN"), ROW("ACC MINE")] })).json();
+  assert.deepEqual(out.results, [
+    { account_name: "ACC TAKEN", status: "taken", by_name: "Buyer Two" },
+    { account_name: "ACC MINE", status: "already_mine" },
+  ]);
+  assert.deepEqual(await allRows(env), before);
+});
+
+test("ACL-3726: pairs that already exist can still be assigned, edited and removed", async () => {
+  const { env, key } = await setup();
+  await assignRow(env, ME, "Acc  Pair");
+  await assignRow(env, ME, "Acc Pair");
+  const post = (path, body, token = key) => worker.fetch(new Request("https://hub" + path,
+    { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(body) }), env);
+
+  const again = await (await add(env, key, { rows: [ROW("Acc Pair"), ROW("Acc  Pair")] })).json();
+  assert.deepEqual(again.results.map((r) => r.status), ["already_mine", "already_mine"]);
+  const assigned = await post("/api/assignments", { user_email: ME, rows: [{ account_name: "Acc Pair" }] }, OWNER);
+  assert.equal(assigned.status, 200);
+
+  const edited = await post("/v1/my-accounts/binding", { account_name: "Acc  Pair", fields: { page_id: "p1" } });
+  assert.equal(edited.status, 200);
+  assert.deepEqual((await rowsOf(env, ME)).map((r) => [r.account_name, r.page_id]), [["Acc  Pair", "p1"], ["Acc Pair", null]]);
+
+  const removed = await post("/v1/my-accounts/remove", { account_names: ["Acc Pair"] });
+  assert.deepEqual((await removed.json()).removed, ["Acc Pair"]);
+  const left = (await rowsOf(env, ME)).filter((r) => !r.removed_at).map((r) => r.account_name);
+  assert.deepEqual(left, ["Acc  Pair"]);
+});
