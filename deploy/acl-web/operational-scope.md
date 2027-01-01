@@ -18,7 +18,8 @@ Every other route checks the exact account against the current Hub scope:
 
 - `require_account` before an action, and `execute` / `run` so that the grant is checked again before the external operation;
 - `run_current` for queued work: it takes the person's authority when the work starts, not when the button was pressed;
-- `require_visible` for list settings of this workspace (country, note, hide, remove). It also accepts an account that is not finished yet and never opens a profile;
+- `require_visible` for list settings of this workspace (country, note, hide). It also accepts an account that is not finished yet and never opens a profile;
+- `require_removable` for removal from the person's own countries and list: also an account outside the scope that stands in their own placements. Only the placements and the hidden mark change then;
 - `allowed_labels` / `visible_grants` for lists. Rows outside the scope are not returned.
 
 A new route needs one of these checks and a row in `tests/test_acl3498_web_scope.py`.

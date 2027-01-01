@@ -78,11 +78,11 @@ def test_account_map_is_part_of_the_key(monkeypatch, tmp_path):
     assert app._store_settings_key() != base
 
 
-def test_hidden_accounts_are_part_of_the_key(monkeypatch):
-    from src.web import hidden_accounts
+def test_removed_accounts_are_part_of_the_key(monkeypatch):
+    from src.web import user_accounts
 
     base = app._store_settings_key()
-    monkeypatch.setattr(hidden_accounts, "load", lambda: {"doc19"})
+    monkeypatch.setattr(user_accounts, "removed_keys", lambda: {"doc19"})
     assert app._store_settings_key() != base
 
 

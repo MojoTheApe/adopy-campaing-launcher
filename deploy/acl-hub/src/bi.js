@@ -190,7 +190,12 @@ export async function loadAttribution(env) {
 }
 
 // FTD по менеджерам за дни [from, to] (null — без границы). campaign — по ад-сету кампании, account — «Unknown» на аккаунте.
-// buyers — то же по байерам менеджера (CM_ID строки BI; '' — пуш без CM).
+// buyers — то же по байерам менеджера: ключ — CM_ID строки BI; строка без CM_ID (пусто или «Unknown») — ключ аккаунта,
+// его байера даёт ftdBuyer: тот же, что у кампаний этого аккаунта.
+const ACCOUNT_KEY = "\naccount:";
+const noCm = (cm) => !cm.trim() || cm.trim().toLowerCase() === "unknown";
+export const ftdBuyer = (accountCm, key) => (key.startsWith(ACCOUNT_KEY) ? accountCm.get(key.slice(ACCOUNT_KEY.length)) || "" : key);
+
 export async function ftdBetween(env, attr, from, to) {
   const { results } = await env.DB.prepare(
     "SELECT account_alias AS alias, adset_name AS adset, cm, sum(ftds) AS ftds FROM bi_ftd WHERE day >= ? AND day <= ? "
@@ -208,7 +213,8 @@ export async function ftdBetween(env, attr, from, to) {
   for (const r of results) {
     const alias = String(r.alias).toLowerCase();
     const adset = String(r.adset).toLowerCase();
-    const cm = String(r.cm ?? "");
+    const raw = String(r.cm ?? "");
+    const cm = noCm(raw) ? ACCOUNT_KEY + alias : raw;
     const n = Number(r.ftds) || 0;
     const pair = attr.pairs.get(`${alias}\n${adset}`);
     if (pair) add(pair.manager, "campaign", cm, n);
@@ -218,11 +224,38 @@ export async function ftdBetween(env, attr, from, to) {
 }
 
 // Байеры из BI: аккаунт (alias, без регистра) → CM_ID и CM_ID → имя.
+// Аккаунта в BI нет — байер тот, кому аккаунт назначен в ACM (account_assignments, последний по времени назначения).
+// Имя из ACM совпало по первому слову ровно с одним байером BI — берём его CM_ID (одна строка, не две);
+// иначе — свой код «acm:<имя>». Юзер без имени или с почтой вместо имени не подставляется (почта в бот не идёт). Сбой чтения ACM — только BI.
+const firstWord = (s) => String(s || "").trim().split(/\s+/)[0].toLowerCase();
+async function acmOwners(env) {
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT a.account_name AS account, trim(u.name) AS name FROM account_assignments a JOIN users u ON u.email = a.user_email "
+      + "WHERE a.removed_at IS NULL AND coalesce(u.disabled, 0) = 0 AND trim(coalesce(u.name, '')) != '' "
+      + "AND instr(u.name, '@') = 0 ORDER BY a.assigned_at",
+    ).all();
+    return results;
+  } catch (err) {
+    console.error(`buyers: cannot read ACM assignments: ${err?.message || err}`);
+    return [];
+  }
+}
+
 export async function loadBuyers(env) {
   const { results: acc } = await env.DB.prepare("SELECT account_alias AS alias, cm FROM bi_accounts").all();
   const { results: names } = await env.DB.prepare("SELECT code, name FROM bi_cm").all();
-  return {
-    accountCm: new Map(acc.map((a) => [String(a.alias).toLowerCase(), String(a.cm)])),
-    names: new Map(names.map((c) => [String(c.code), String(c.name)])),
-  };
+  const accountCm = new Map(acc.map((a) => [String(a.alias).toLowerCase(), String(a.cm)]));
+  const nameMap = new Map(names.map((c) => [String(c.code), String(c.name)]));
+  const byFirst = new Map();
+  for (const [code, name] of nameMap) { const f = firstWord(name); byFirst.set(f, byFirst.has(f) ? null : code); }
+  const inBi = new Set(accountCm.keys());
+  for (const o of await acmOwners(env)) {
+    const alias = biAlias(o.account).toLowerCase();
+    if (!alias || inBi.has(alias)) continue;
+    let code = byFirst.get(firstWord(o.name));
+    if (!code) { code = `acm:${o.name.toLowerCase()}`; nameMap.set(code, o.name); }
+    accountCm.set(alias, code);   // ORDER BY assigned_at: последнее назначение перезаписывает
+  }
+  return { accountCm, names: nameMap };
 }

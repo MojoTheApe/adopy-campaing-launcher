@@ -72,6 +72,10 @@ def _local_dir(tmp_path, monkeypatch):
     cfg.mkdir()
     monkeypatch.setenv("ACL_CONFIG_DIR", str(cfg))
     monkeypatch.setenv("META_AD_ACCOUNT_MAP_PATH", str(cfg / "ad_account_map.csv"))
+    # ACL-3601: the Builder lists the person's accounts, not whatever the statistics name.
+    (cfg / "ad_account_map.csv").write_text(
+        "account_name,ad_account_id,profile_id\n" + "".join(f"{a},,\n" for a in (A1, A2, A3)), encoding="utf-8")
+    monkeypatch.setattr("src.web.buyer.default_cm", lambda: "")   # MY_CM_NAME may be left over from the machine .env
     return cfg
 
 
@@ -426,25 +430,12 @@ def test_remove_account_hides_row_and_drafts(make):
     _until(lambda: A2 not in _rows(p), p, what="account row gone")
     assert bh.labels_in(None, "Mexico") == [A2]
     p.evaluate("() => { const b = document.querySelector(\"[data-act='foot-add']\"); if (b.getAttribute('aria-expanded') !== 'true') b.click(); }")
-    note = p.locator("#cbd-foot .cbd-hidden-note")
-    _until(lambda: note.is_visible(), p, what="hidden counter")
-    assert "Hidden in builder: 1" in note.inner_text()
     _saved(p)
     p = site.reload()
     _seed(p, "mexico", {})
     assert A2 not in _rows(p) and A1 in _rows(p), "the hidden account came back after a reload"
     assert not any(A2 in k for k, v in _server_ids().items() if v), "its drafts survived"
     assert "KLD_TST_902" not in p.evaluate("Array.from(document.querySelectorAll('#cbd-body .cbd-acc')).map(x => x.dataset.acc).join()")
-    # «show» brings it back after the panel reloads.
-    p.evaluate("() => { const b = document.querySelector(\"[data-act='foot-add']\"); if (b.getAttribute('aria-expanded') !== 'true') b.click(); }")
-    note = p.locator("#cbd-foot .cbd-hidden-note")
-    _until(lambda: note.is_visible(), p, what="hidden counter after reload")
-    with p.expect_navigation():
-        note.locator("button").click()
-    p.wait_for_function("window.cbSrv && cbSrv.ready()", polling=100)
-    p.evaluate("cid => aclBuilderLazy.ensure(cid)", "mexico")
-    _until(lambda: A2 in _rows(p), p, what="account back after show")
-    assert bh.labels_in(None, "Mexico") == []
 
 
 def test_hide_failure_isolated(make):
@@ -454,11 +445,11 @@ def test_hide_failure_isolated(make):
     _remove_account(p, A2)
     msg = p.locator("#cbd-foot .cbd-remove-msg")
     _until(lambda: msg.is_visible(), p, what="hide error")
-    assert "Could not hide the account in the builder: disk is full" in msg.inner_text()
+    assert "Could not remove the account from the country: disk is full" in msg.inner_text()
     assert _cards(p, A2) == [], "campaigns must be removed even when the hide fails"
     assert A2 in _rows(p), "the account row went away although the hide failed"
     assert p.locator("#cbd-foot .cbd-publish-all").is_enabled()
-    assert "Could not hide an account" in _toast(p), "the toast claims the account was removed"
+    assert "Could not remove an account" in _toast(p), "the toast claims the account was removed"
     _tick(p, A1, 0)
     assert _remove_btn(p).is_enabled(), "the remove button stayed blocked after a failed hide"
 
@@ -656,7 +647,7 @@ def test_undo_with_hung_hide_restores_cards_at_once(make):
     _tick(p, A1, 0)
     _remove_account(p, A2)
     _until(lambda: site.held, p, what="hide request held")
-    assert "Hiding 1 account" in _toast(p) and "and 1 account" not in _toast(p)
+    assert "Removing 1 account" in _toast(p) and "and 1 account" not in _toast(p)
     _undo(p)
     assert len(_cards(p, A1)) == 2, "Undo waited for the hung hide before restoring cards"
     assert "Bringing the accounts back" in _toast(p)

@@ -1345,6 +1345,7 @@
 
   api = {
     handles: handles, toggleAccount: toggleAccount,
+    closeAccounts: function () { if (openHandles().length) { S.acctOpen = {}; render(); } },
     state: S, render: render, init: init, syncTop: syncTop,
     watches: function (a) { return !!S.accountCountries[a]; },
     readOne: readOne,

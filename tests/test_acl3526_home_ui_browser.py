@@ -210,7 +210,7 @@ def test_without_accounts_one_message_and_the_whole_menu(page_of):
     page = page_of("buyer", no_accounts=True, countries=[], available=[], all_accounts=[])
     expect(page.locator("#amap-no-accounts")).to_be_visible()
     expect(page.locator("#workbook-period-notice")).to_have_count(0)
-    expect(page.locator("#shared-goals")).to_have_count(0)
+    expect(page.locator("#shared-goals")).to_be_hidden()      # ACL-3554: the editor waits behind Edit goals
     for view in ("home", "targets", "ad-texts", "accounts", "forms"):
         expect(page.locator(f'.sidebar-link[data-view="{view}"]')).to_be_visible()
     page.get_by_role("button", name="Add account", exact=True).click()
@@ -260,7 +260,7 @@ def test_save_and_remove_stay_on_the_screen_beside_the_open_builder(page_of):
     page.route("**/accounts-overview*", lambda r: r.fulfill(json={"ok": True, "accounts": [account], "open_profiles": []}))
     page.evaluate("cbDrawer.open()")
     page.locator('.sidebar-link[data-view="accounts"]').click()
-    expect(page.locator("#ac-list .ac-drop")).to_have_attribute("title", re.compile("stays assigned and in this list"))
+    expect(page.locator("#ac-list .ac-drop")).to_have_attribute("title", re.compile("Add brings it back"))
     for button in (page.locator("#ac-list .ac-save"), page.locator("#ac-list .ac-drop")):
         expect(button).to_be_visible()
         assert button.evaluate("""e => { const r = e.getBoundingClientRect(), s = e.closest('.table-scroll');
@@ -268,7 +268,7 @@ def test_save_and_remove_stay_on_the_screen_beside_the_open_builder(page_of):
             && e.contains(document.elementFromPoint(r.left + 5, r.top + 5)); }""")
     page.locator("#ac-list .ac-drop").click()
     window = page.get_by_role("dialog").inner_text()
-    assert "stays assigned and in this list" in window and "computer" not in window and "sheet" not in window
+    assert "Add brings it back" in window and "stays assigned" not in window
 
 
 @pytest.mark.parametrize("role, shown", [("buyer", 0), ("", 1)])
@@ -281,14 +281,14 @@ def test_the_question_about_hand_opened_windows_is_only_on_desktop(page_of, role
     assert bool(page.locator(".warm-auto-reopen").count()) == bool(shown)
 
 
-@pytest.mark.parametrize("role, text", [("buyer", "stays assigned and moves to Available accounts"), ("", "on this computer")])
-def test_remove_from_acl_says_what_happens_there(page_of, role, text):
+@pytest.mark.parametrize("role", ["buyer", ""])
+def test_remove_from_acl_says_what_happens_there(page_of, role):
     page = page_of(role)
     page.locator("#aov [data-aov-go]").first.click()
     button = page.locator(".view-panel.active .amap-x-acl").first
     button.click()
-    for said in (button.get_attribute("title"), page.get_by_role("dialog").inner_text()):
-        assert text in said and ("computer" in said) == (not role), said
+    said = page.get_by_role("dialog").inner_text()
+    assert "Add brings it back" in said and "every computer" in said and "stays assigned" not in said, said
 
 
 def test_the_remove_buttons_of_a_country_are_on_the_screen(page_of):
