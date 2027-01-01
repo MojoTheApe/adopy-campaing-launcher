@@ -146,6 +146,29 @@
 /* "Check CPL" stands before the buttons; where both do not fit, the buttons go under it. */
 .ct-table td.ct-last { white-space: normal; }
 .ct-chk + .ct-actions { display: inline-flex; vertical-align: middle; margin-left: 4px; }
+/* ACL-3629: inside an opened account — tabs and one table with the number columns of the feed. */
+.ct-fold { justify-content: flex-end; margin-bottom: 8px; }
+#ct-root :is(.ct-full, .ct-link) { font-size: 12.5px; padding: 2px 8px; min-height: 28px; white-space: nowrap; }
+#ct-root .ct-link { border-color: transparent; background: none; }
+.ct-link :is(.ct-up, .ct-down) { margin-right: 2px; }
+.ct-table td.ct-cell { padding: 8px 0 12px 34px; overflow: visible; white-space: normal; text-align: left; background: var(--adopy-surface-subtle); }
+.ct-cell > .ct-note { margin: 0 8px 8px 0; font-size: 13px; }
+.ct-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+#ct-root .ct-tabs button { border-color: transparent; background: none; border-radius: var(--adopy-radius-sm) var(--adopy-radius-sm) 0 0; }
+#ct-root .ct-tabs button[aria-selected="true"] { background: var(--adopy-surface); color: var(--adopy-selected-text); font-weight: 600; box-shadow: inset 0 -3px var(--adopy-primary); }
+.ct-cell [role="tabpanel"] { background: var(--adopy-surface); }
+.ct-cell [role="tabpanel"] > .ct-note { margin: 0; padding: 10px; }
+.ct-items { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
+.ct-table .ct-items col:nth-child(n) { width: 5.3%; } .ct-table .ct-items col:nth-child(1) { width: 29%; }
+.ct-table .ct-items col:nth-child(2) { width: 7.6%; } .ct-table .ct-items col:nth-child(8) { width: 8.1%; } .ct-table .ct-items col:nth-child(11) { width: 18.2%; }
+/* A narrow table: the name gives room, so the three buttons of an own item stand in one line. */
+@container (max-width: 1100px) { .ct-table .ct-items col:nth-child(1) { width: 20.8%; } .ct-table .ct-items col:nth-child(10) { width: 6%; } .ct-table .ct-items col:is(:nth-child(5), :nth-child(6)) { width: 6.3%; } .ct-table .ct-items col:nth-child(11) { width: 22%; } }
+.ct-table .ct-items td { white-space: normal; overflow-wrap: anywhere; }
+.ct-table .ct-items td:first-child { padding-left: 10px; }
+.ct-under { display: block; color: var(--adopy-text-muted); font-size: 12.5px; }
+.ct-items .ct-stopped { margin-left: 4px; }
+.ct-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--adopy-border); }
+.ct-left .ct-actions { margin-left: auto; }
 .ct-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .ct-col h3 { display: flex; justify-content: space-between; margin: 0; padding: 11px 14px; font-size: 14px; background: var(--adopy-surface-subtle); border-bottom: 1px solid var(--adopy-border); }
 .ct-col ul { list-style: none; margin: 0; padding: 0; }
@@ -168,6 +191,14 @@
   .ct-table td:last-child:has(.ct-actions:not(:empty)), .ct-table td.ct-last:has(.ct-chk), .ct-table .ct-group td.ct-last:not(:empty) { display: block; border-top: 0; padding-top: 0; background: inherit; }
   .ct-table .ct-group td.ct-last { text-align: left; padding-left: 24px; }
   .ct-table tfoot tr:first-child { border-top: 1px solid var(--adopy-border); }
+  .ct-fold { justify-content: flex-start; }
+  .ct-table td.ct-last:has(.ct-full, .ct-link, .ct-why) { display: block; border-top: 0; padding-top: 0; background: inherit; text-align: left; }
+  .ct-table .ct-acct td.ct-last { padding-left: 52px; }
+  .ct-table td.ct-cell { padding: 8px 8px 10px; }
+  .ct-items, .ct-items tbody { display: block; width: 100%; }
+  .ct-table .ct-items td { background: transparent; }
+  .ct-items .ct-actions { justify-content: flex-start; }
+  .ct-left .ct-actions { margin-left: 0; }
   .ct-cline { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .ct-nums { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; margin-top: 3px; font-weight: 400; font-size: 13px; }
 }

@@ -215,7 +215,8 @@ def test_stopped_campaigns_are_in_the_sums_and_have_a_row_only_where_nothing_run
         "Demo_BO11 stopped": ["Ben Ortega", "$0", "0", "0", "—", "—", "—", "-$80", "—"]}
     expect(page.locator("#ct-body tr.ct-row")).to_have_count(2)                    # the stopped ones are not listed
     expect(page.locator("#ct-body tr:has(.ct-stopped)")).to_have_count(2)
-    expect(page.locator("#ct-body tr.ct-acct:has(.ct-stopped) button")).to_have_count(0)   # nothing to open
+    # ACL-3629: it opens to what ran inside it; the feed itself has no row for it
+    expect(page.locator("#ct-body tr.ct-acct:has(.ct-stopped) button[data-ct-account]")).to_have_attribute("aria-expanded", "false")
     page.locator('[data-ct-country="Kuwait"]').click()                             # a country opens to its stopped accounts
     assert sums(page, "ct-acct")["Demo_IL32 stopped"] == ["Ivy Lund", "$0", "7", "0", "—", "—", "0.0%", "$5,000", "—"]
     expect(page.locator('[data-ct-advice=""]')).to_have_text("All campaigns 2")
@@ -278,7 +279,7 @@ def test_show_more_from_the_keyboard_reaches_a_stopped_account(home):
     df["$ Net"] = 10.0
     page = home(traffic=site.answer(df), accounts=[])
     page.get_by_role("button", name="Show 1 more", exact=True).press("Enter")
-    assert page.evaluate("document.activeElement.innerText").split() == ["Demo_Quiet", "stopped"]
+    assert page.evaluate("document.activeElement.innerText").split() == ["▸", "Demo_Quiet", "stopped"]    # ACL-3629: a button
 
 
 def test_cpl_of_a_tile_is_the_cpl_of_the_list(home):

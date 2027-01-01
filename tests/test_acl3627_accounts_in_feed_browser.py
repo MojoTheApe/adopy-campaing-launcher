@@ -128,7 +128,7 @@ def test_an_account_with_late_money_only_is_listed_once_as_no_spend_and_stopped(
     expect(row).to_have_count(1)
     expect(row.locator("td.ct-owner .ct-state")).to_have_text("No spend")
     expect(row.locator(".ct-stopped")).to_have_text("stopped")
-    expect(row.locator("button")).to_have_count(0)
+    expect(row.locator("button")).to_have_attribute("aria-expanded", "false")    # ACL-3629: late money is traffic, it opens
     idle = page.locator("#ct-body tr.ct-acct", has_text="Demo_NV90")        # no traffic at all: no numbers, not "stopped"
     expect(idle.locator(".ct-stopped")).to_have_count(0)
     assert idle.locator("td").all_inner_texts()[2:10] == [""] * 8

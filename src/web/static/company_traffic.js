@@ -4,6 +4,9 @@
    filter it here. ACL-3627: the viewer's own accounts and their states come from the account map (the JSON island
    #ct-own-accounts in _account_map.html), other buyers' accounts without spend from the answer.
    The account map below is filled from the viewer's own rows only and never follows the top filters.
+
+   ACL-3629: an account the person opens shows its campaigns, ad sets and ads in tabs, read from
+   /api/company-traffic/account. Accounts opened by Expand all or a chosen advice show the feed's rows and ask nothing.
    Names come from people: every one goes through esc().
 
    Actions (ACL-3555): every launch row and card has <div class="ct-actions" data-account data-adset data-country
@@ -17,12 +20,22 @@
   var CARDS = 50;                       // cards a Board column shows before "Show more"
   var ROWS = 25;                        // accounts of a country, campaigns of an account before «Show N more»
   var AT_ONCE = 60, PORTION = 100;      // table rows drawn with the click and then per idle step (ACL-3596)
+  var STEP = 100;                       // rows one press on «Show N more» adds inside an account
+  var NAMED = 3;                        // ad sets named under one of several campaigns of one name
+  var ASKS = 3;                         // account contents read at once (ACL-3629)
+  var TABS = [['campaigns', 'Campaigns'], ['adsets', 'Ad sets'], ['ads', 'Ads']];
+  var UNNAMED = { campaigns: 'Campaign name not known', adsets: 'Ad set name not known', ads: 'Ad name not known' };
+  var NO_NUMBERS = 'Traffic with this name can belong to another ad set, account or buyer, so the numbers are not known.';
+  var SOME_NUMBERS = 'There can be more traffic than shown: some with this name can belong to another ad set, account or buyer.';
 
   var S = {
     data: null, error: '', seq: 0,
     market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
     open: new Set(), openSet: false, allClosed: savedClosed(), flipped: new Set(), more: {}, fill: null,
-    openAccounts: new Set(), shut: new Set(), later: [], pending: 0,
+    openAccounts: new Map(), shut: new Set(), reopened: new Set(), later: [], pending: 0,
+    /* ACL-3629: `openAccounts` and, under an advice, `shut` / `reopened` say how an account is open; `got` keeps the
+       answers of one data set, `queue` and `busy` limit the reading, `tab` is the chosen tab of an account. */
+    got: new Map(), queue: [], busy: 0, tab: new Map(), refocus: '',   // focus inside an account that is loading again
     own: '', accounts: [], island: null, ownMap: { available: true, items: [] },
     why: new Set()                      // campaigns whose Check reason is open (ACL-3627)
   };
@@ -420,18 +433,21 @@
     return '<tr class="ct-rest' + cls + '"><td class="ct-l' + (cls ? ' ct-in' : '') + '" colspan="12"><button type="button" class="ct-more" data-ct-more="' +
       esc(key) + '" data-f="more:' + esc(key) + '">Show ' + left + ' more</button></td></tr>';
   }
-  function accountRow(g, open) {
-    var name = esc(g.account || 'No account name'), key = esc(g.key);
+  function accountRow(g, mode) {
+    var name = esc(g.account || 'No account name'), key = esc(g.key), open = !!mode;
     var title = name + (g.alias && fold(g.alias) !== fold(g.account) ? esc(' · statistics: ' + g.alias) : '');
-    var head = g.rows.length ? '<button type="button" class="ct-x" data-ct-account="' + key + '" data-f="account:' + key + '" aria-expanded="' + open +
-      '" title="' + title + '"><span aria-hidden="true">' + (open ? '▾' : '▸') + '</span><span class="ct-acct-name">' + name + '</span></button>'
+    var stopped = !g.rows.length && g.late.length ? STOPPED : '';
+    var head = expandable(g) ? '<button type="button" class="ct-x" data-ct-account="' + key + '" data-f="account:' + key + '" aria-expanded="' + open +
+      '" title="' + title + '"><span aria-hidden="true">' + (open ? '▾' : '▸') + '</span><span class="ct-acct-name">' + name + '</span>' + stopped + '</button>'
       : '<span class="ct-still" tabindex="-1" data-ct-late="' + key + '" data-f="account:' + key + '" title="' + title + '"><span class="ct-acct-name">' + name + '</span>' +
-        (g.late.length ? STOPPED : '') + '</span>';
+        stopped + '</span>';
     var state = '<span class="ct-state"' + (g.fits.length ? ' title="The statistics name fits more than one of your accounts, so this traffic is not added to any of them"'
       : g.tips.length ? ' title="' + esc(g.tips[0]) + '"' : '') + '>' + (g.fits.length ? '' : dot(g.state)) + esc(stateWords(g)) + '</span>';
     var owner = who(g.mine, g.buyer) + ' ' + state;
+    var full = mode === 'rows' && readable(g) ? '<button type="button" class="ct-full" data-ct-full="' + key + '" data-f="full:' + key +
+      '" aria-label="Show campaigns, ad sets and ads of ' + name + '">Show details</button>' : '';
     return '<tr class="ct-acct' + mineClass(g.mine) + '"><td class="ct-l ct-in">' + head + phoneLine(owner, g.rows, g.late) +
-      '<td class="ct-l ct-owner">' + owner + (g.rows.length || g.late.length ? numbers(g.rows, g.late) : NONE) + '<td><td></tr>';
+      '<td class="ct-l ct-owner">' + owner + (g.rows.length || g.late.length ? numbers(g.rows, g.late) : NONE) + '<td><td class="ct-last">' + full + '</tr>';
   }
   function campaignRow(r) {
     return '<tr class="ct-row' + mineClass(r.mine) + '"><td class="ct-l ct-in" title="' + esc(launchName(r) + ' · ' + r.account) + '"><b>' +
@@ -449,13 +465,277 @@
       '" title="' + checkReason(r) + '">Check CPL</button>';
   }
   function toggleWhy(button) {
-    var key = button.getAttribute('data-ct-why'), cell = button.closest('td'), box = cell.querySelector('.ct-actions');
+    var key = button.getAttribute('data-ct-why'), cell = button.closest('td');
     flip(S.why, key);
     var open = S.why.has(key), old = cell.querySelector('.ct-why');
     button.setAttribute('aria-expanded', open);
     if (old) old.remove();
-    var row = open && box && S.data.rows[Number(box.getAttribute('data-i'))];
-    if (row) cell.insertAdjacentHTML('beforeend', whyLine(row));
+    if (open) cell.insertAdjacentHTML('beforeend', '<span class="ct-why">' + esc(button.title) + '</span>');
+  }
+
+  /* -- inside an account (ACL-3629) ---------------------------------------- */
+
+  /* Something to show: traffic, or an own account, which can have saved campaigns. */
+  function expandable(g) { return !!(g.rows.length || g.late.length || (g.mine && readable(g))); }
+  /* The server is asked by account and buyer names; a line without one of them shows the feed's rows only. */
+  function readable(g) { return !!(g.account && g.buyer); }
+  /* '' closed, 'rows' the campaign rows of the feed (nothing is asked), 'full' opened by the person: the tabs. */
+  function modeOf(g) {
+    var mode = !S.advice ? S.openAccounts.get(g.key) || '' : S.shut.has(g.key) ? '' : S.reopened.has(g.key) ? 'full' : 'rows';
+    return mode === 'full' && !readable(g) ? 'rows' : mode;
+  }
+  function openAs(key, mode) {
+    if (S.advice) {
+      if (mode) S.shut.delete(key); else S.shut.add(key);
+      if (mode === 'full') S.reopened.add(key); else S.reopened.delete(key);
+    } else if (mode) S.openAccounts.set(key, mode); else S.openAccounts.delete(key);
+  }
+  function entryOf(key) { return S.accounts.find(function (x) { return x.key === key; }); }
+  /* One request per statistics name (and country) the account's traffic stands under, mostly one. */
+  function asksOf(e) {
+    var seen = new Map();
+    e.rows.concat(e.late).forEach(function (r) { seen.set(JSON.stringify([e.buyer, r.account, r.country]), [r.account, e.buyer, r.country]); });
+    if (!seen.size) seen.set(JSON.stringify([e.buyer, e.account, e.country]), [e.account, e.buyer, e.country]);
+    var asks = Array.from(seen, function (x) { return { key: x[0], account: x[1][0], buyer: x[1][1], country: x[1][2] }; });
+    // The names read together: traffic under one of them is on the screen, so it makes no number of another doubtful.
+    asks.forEach(function (a) {
+      a.also = asks.filter(function (b) { return b !== a && b.country === a.country; }).map(function (b) { return b.account; });
+      a.key = JSON.stringify([a.key, a.also]);
+    });
+    return asks;
+  }
+  /* What is known about the account now; asks for what is missing. Called only while its tabs are drawn. */
+  function contents(e) {
+    var parts = asksOf(e).map(function (ask) {
+      var got = S.got.get(ask.key);
+      if (!got) {
+        got = { state: 'wait', ask: ask, account: e.key };
+        S.got.set(ask.key, got);
+        S.queue.push(ask.key);
+        pump();
+      }
+      return got;
+    });
+    var bad = parts.find(function (p) { return p.state === 'error'; });
+    if (bad) return { state: 'error', error: bad.error };
+    if (parts.some(function (p) { return p.state !== 'ok'; })) return { state: 'busy' };
+    return { state: 'ok', data: parts.length === 1 ? parts[0].data : merged(parts.map(function (p) { return p.data; })) };
+  }
+  function pump() {
+    while (S.busy < ASKS && S.queue.length) {
+      var key = S.queue.shift(), got = S.got.get(key);
+      if (!got || got.state !== 'wait') continue;
+      // closed again while it was waiting for its turn: not asked
+      if ((S.advice ? !S.reopened.has(got.account) : S.openAccounts.get(got.account) !== 'full')) { S.got.delete(key); continue; }
+      ask(key, got);
+    }
+  }
+  function ask(key, got) {
+    var period = S.data.period || {}, seq = S.seq;
+    var q = new URLSearchParams({ account: got.ask.account, buyer: got.ask.buyer, country: got.ask.country });
+    got.ask.also.forEach(function (name) { q.append('also', name); });
+    if (period.from) q.set('date_from', period.from);
+    if (period.to) q.set('date_to', period.to);
+    got.state = 'busy';
+    got.stop = window.AbortController ? new AbortController() : null;
+    S.busy++;
+    fetch('/api/company-traffic/account?' + q.toString(), { credentials: 'same-origin', cache: 'no-store', signal: got.stop ? got.stop.signal : undefined })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok || !j.campaigns || !j.adsets || !j.ads) throw new Error(j.error || '');
+          return j;
+        });
+      })
+      .then(function (data) { got.state = 'ok'; got.data = data; },
+        function (e) {
+          got.state = 'error';
+          got.error = e && e.message && !(e instanceof TypeError) ? e.message : 'The account could not be read.';
+        })
+      .then(function () {
+        S.busy--;
+        if (S.got.get(key) === got) {
+          // the feed is being read again: an answer for the data before it is never drawn
+          if (seq !== S.seq) S.got.delete(key); else draw();
+        }
+        pump();
+      });
+  }
+  /* New feed data: every kept answer and every waiting request belongs to the old one. */
+  function forgetContents() {
+    var old = Array.from(S.got.values());
+    S.got.clear();
+    S.queue = [];
+    old.forEach(function (g) { if (g.state === 'busy' && g.stop) g.stop.abort(); });
+  }
+  /* Answers for several statistics names of one account: the same saved item is one row, its numbers added up. */
+  function merged(list) {
+    var out = { names: 'ok', saved_partial: list.some(function (d) { return d.saved_partial; }) };
+    ['incomplete', 'unavailable'].forEach(function (state) { if (list.some(function (d) { return d.names === state; })) out.names = state; });
+    TABS.forEach(function (t) {
+      var items = new Map();
+      list.forEach(function (d) {
+        d[t[0]].forEach(function (item) {
+          var had = items.get(item.key);
+          if (!had) return items.set(item.key, Object.assign({}, item));
+          if (had.currency !== item.currency && had.spend && item.spend) had.spend = had.net = null, had.mixed = true;
+          else if (!had.spend && item.spend) had.currency = item.currency;
+          ['spend', 'leads', 'ftds', 'net'].forEach(function (f) {
+            if (item[f] != null && !(had.mixed && (f === 'spend' || f === 'net'))) had[f] = (had[f] || 0) + item[f];
+          });
+          had.unsure = had.unsure || item.unsure;
+          had.cpl = had.spend > 0 && had.leads > 0 ? had.spend / had.leads : null;
+          had.cpa = had.spend > 0 && had.ftds > 0 ? had.spend / had.ftds : null;
+        });
+      });
+      out[t[0]] = Array.from(items.values()).sort(function (a, b) { return (a.name == null) - (b.name == null) || (b.spend || 0) - (a.spend || 0); });
+    });
+    return out;
+  }
+
+  /* An ad set name as the server compares it with the saved list: spaces collapsed, cut at 160. */
+  function plain(name) { return String(name || '').replace(/\s+/g, ' ').trim().slice(0, 160).trim(); }
+  /* Which ad set of the answer each campaign row of the feed means: its actions go there. `left` have no ad set. */
+  function actionRows(e, data) {
+    var at = new Map(), left = [], names = new Map();
+    function better(a) { return (a.key.indexOf('s:name:') === 0 ? 2 : 0) + (a.spend > 0 ? 1 : 0); }
+    function keep(name, a) {
+      var had = names.get(name);
+      if (!had || better(a) > better(had)) names.set(name, a);
+    }
+    // The exact name first ("="); the shortened one only among the ad sets no other row means exactly.
+    var exact = new Set(e.rows.filter(function (r) { return r.matched; }).map(function (r) { return r.adset; }));
+    data.adsets.forEach(function (a) {
+      if (a.name != null) keep('=' + a.name, a);
+      if (a.name == null || !exact.has(a.name)) keep(a.name == null ? '' : '~' + plain(a.name), a);
+    });
+    e.rows.forEach(function (r) {
+      var item = r.matched ? names.get('=' + r.adset) || names.get('~' + plain(r.adset)) : names.get('');
+      if (!item) { left.push(r); return; }
+      var list = at.get(item.key) || [];
+      // one set of buttons per ad set name; of two currencies the one with an advice
+      var same = list.findIndex(function (x) { return x.adset === r.adset; });
+      if (same === -1) list.push(r); else if (!list[same].advice) list[same] = r;
+      at.set(item.key, list);
+    });
+    return { at: at, left: left };
+  }
+
+  function chipWhy(key, label, why) {
+    var id = esc(key);
+    return '<button type="button" class="ct-chk" data-ct-why="' + id + '" data-f="why:' + id + '" aria-expanded="' + S.why.has(key) +
+      '" title="' + why + '">' + label + '</button>' + (S.why.has(key) ? '<span class="ct-why">' + why + '</span>' : '');
+  }
+  function itemNumbers(x) {
+    function amount(n) { return n == null ? '—' : money(n, x.currency); }
+    return [amount(x.spend), x.leads == null ? '—' : x.leads.toLocaleString('en-US'), x.ftds == null ? '—' : x.ftds.toLocaleString('en-US'),
+      amount(x.cpl), amount(x.cpa), x.leads > 0 && x.ftds != null ? (x.ftds / x.leads * 100).toFixed(1) + '%' : '—', amount(x.net),
+      amount(x.net != null && x.ftds > 0 ? x.net / x.ftds : null)];
+  }
+  function itemLine(x) {
+    var n = itemNumbers(x);
+    return '<span class="ct-nums"><span>' + n[1] + ' leads · ' + n[2] + ' FTDs · CR ' + n[5] + ' · CPL ' + n[3] + ' · CPA ' + n[4] +
+      ' · Spend ' + n[0] + ' · Net Deposit ' + n[6] + ' · PV ' + n[7] + '</span></span>';
+  }
+  function ownBudget(x) {
+    var b = x.budget;
+    if (!b || b.amount == null || (b.kind !== 'daily' && b.kind !== 'lifetime')) return '';
+    return money(b.amount, b.currency) + (b.kind === 'lifetime' ? ' <span class="ct-muted">lifetime</span>' : '');
+  }
+  function paused(x) { return /PAUSED/.test(x.status + ' ' + x.effective_status) ? ' <span class="ct-stopped">Paused</span>' : ''; }
+
+  /* The muted line under a name: where the item stands; campaigns of one name are told apart by their ad sets. */
+  function underName(kind, x, data) {
+    if (kind === 'campaigns') {
+      var same = data.campaigns.filter(function (c) { return c.name === x.name; });
+      if (x.name == null || same.length < 2) return '';
+      var sets = data.adsets.filter(function (a) { return a.parent === x.key; }).map(function (a) { return a.name == null ? UNNAMED.adsets : a.name; });
+      return (same.indexOf(x) + 1) + ' of ' + same.length + ' with this name · ' + (!sets.length ? 'No ad sets'
+        : 'Ad sets: ' + sets.slice(0, NAMED).join(', ') + (sets.length > NAMED ? ' and ' + (sets.length - NAMED) + ' more' : ''));
+    }
+    var above = kind === 'adsets' ? 'campaigns' : 'adsets';
+    var parent = data[above].find(function (p) { return p.key === x.parent; });
+    return !parent ? '' : (kind === 'adsets' ? 'Campaign: ' : 'Ad set: ') + (parent.name == null ? 'name not known' : parent.name);
+  }
+
+  function itemRow(e, kind, x, data, found) {
+    var rows = [], elsewhere = [], budgetCell = ownBudget(x), end = '';
+    if (kind === 'adsets') rows = found.at.get(x.key) || [];
+    if (kind === 'campaigns') {
+      var sets = data.adsets.filter(function (a) { return a.parent === x.key; });
+      var theirs = [];
+      sets.forEach(function (a) { theirs = theirs.concat(found.at.get(a.key) || []); });
+      // a campaign of one ad set is that ad set: its buttons stand here too
+      if (x.name != null && sets.length === 1 && theirs.length === 1) { rows = theirs; budgetCell = budgetCell || ownBudget(sets[0]); }
+      else elsewhere = theirs;
+    }
+    if (!budgetCell && rows.length && rows[0].budget_day != null) budgetCell = money(rows[0].budget_day, rows[0].currency);
+    rows.forEach(function (r) {
+      end += (r.advice === 'check' ? checkChip(r) + ' ' : '') + actions(r) + (r.advice === 'check' && S.why.has(whyKey(r)) ? whyLine(r) : '');
+    });
+    if (elsewhere.length) {
+      end = '<button type="button" class="ct-link" data-ct-tab="adsets" data-ct-of="' + esc(e.key) + '" data-f="to:' + esc(e.key + x.key) + '">' +
+        (counts(elsewhere, true) || 'Actions') + ' <span class="ct-muted">on Ad sets</span></button>';
+    }
+    var name = x.name == null ? UNNAMED[kind] : x.name, under = underName(kind, x, data);
+    var doubt = !x.unsure ? '' : ' ' + chipWhy('unsure:' + e.key + x.key, x.spend == null ? 'Numbers unknown' : 'May be more', x.spend == null ? NO_NUMBERS : SOME_NUMBERS);
+    return '<tr class="ct-it" tabindex="-1" data-key="' + esc(x.key) + '"><td class="ct-l" title="' + esc(name) + '"><b>' + esc(name) + '</b>' + paused(x) +
+      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + doubt + itemLine(x) +
+      itemNumbers(x).map(function (n, i) { return (n === '—' && x.unsure ? '<td title="' + NO_NUMBERS + '">' : '<td>') + (i === 3 || i === 4 ? whole(n) : n); }).join('') +
+      '<td>' + budgetCell + '<td class="ct-last">' + end + '</tr>';
+  }
+
+  function panel(e, kind, data) {
+    var items = data[kind], more = 'tab:' + e.key + kind, shown = S.more[more] || ROWS;
+    var found = actionRows(e, data);
+    var html = !items.length ? '<p class="ct-note">No ' + TABS.find(function (t) { return t[0] === kind; })[1].toLowerCase() + ' for this period.</p>'
+      : '<table class="ct-items"><colgroup>' + '<col>'.repeat(11) + '</colgroup><thead><tr><th scope="col" class="ct-l">Name<th scope="col">Spend<th scope="col">Leads' +
+        '<th scope="col">FTDs<th scope="col">CPL<th scope="col">CPA<th scope="col">CR<th scope="col">Net Deposit<th scope="col">PV<th scope="col">Budget / day' +
+        '<th scope="col"><span class="ct-sr">Actions</span></tr></thead><tbody>' +
+        items.slice(0, shown).map(function (x) { return itemRow(e, kind, x, data, found); }).join('') + '</tbody></table>';
+    if (items.length > shown) {
+      html += '<button type="button" class="ct-more" data-ct-items="' + esc(more) + '" data-f="more:' + esc(more) + '">Show ' +
+        (items.length - shown > STEP ? STEP + ' more of ' + (items.length - shown).toLocaleString('en-US') : items.length - shown + ' more') + '</button>';
+    }
+    // A feed row whose ad set the answer does not have keeps its buttons.
+    if (kind === 'adsets' && found.left.length) {
+      html += found.left.map(function (r) {
+        return '<div class="ct-left"><span><b>' + esc(launchName(r)) + '</b> <span class="ct-muted">from statistics</span></span>' +
+          (r.advice === 'check' ? checkChip(r) : '') + actions(r) + '</div>';
+      }).join('');
+    }
+    return html;
+  }
+
+  /* The full-width row under an account the person opened. */
+  function inside(e, got) {
+    var key = esc(e.key), n = S.accounts.indexOf(e), html;
+    if (got.state === 'busy') html = '<p class="ct-note" role="status">Loading campaigns, ad sets and ads…</p>';
+    else if (got.state === 'error') {
+      html = '<p class="ct-note ct-bad" role="alert">' + esc(got.error) + ' <button type="button" data-ct-again="' + key + '" data-f="again:' + key + '">Retry</button></p>';
+    } else {
+      var data = got.data, chosen = S.tab.get(e.key) || 'campaigns', words = [];
+      if (S.advice) words.push('Everything in this account is shown, not only ' + ADVICE.find(function (a) { return a[0] === S.advice; })[1] + '.');
+      if (data.names === 'incomplete') words.push('Some campaign names could not be checked; those ad sets are under “Campaign name not known”.');
+      if (data.names === 'unavailable') words.push('Campaign names could not be loaded. Ad sets and ads are shown.');
+      if (data.saved_partial) words.push('The saved campaign list of this account is not complete.');
+      html = words.map(function (w) { return '<p class="ct-note">' + w + '</p>'; }).join('') +
+        '<div class="ct-tabs" role="tablist" aria-label="Contents of ' + esc(e.account) + '">' + TABS.map(function (t) {
+          var on = chosen === t[0];
+          return '<button type="button" role="tab" id="ct-tab-' + n + '-' + t[0] + '" aria-controls="ct-panel-' + n + '-' + t[0] + '" aria-selected="' + on +
+            '" tabindex="' + (on ? 0 : -1) + '" data-ct-tab="' + t[0] + '" data-ct-of="' + key + '" data-f="tab:' + t[0] + ':' + key + '">' +
+            t[1] + ' ' + data[t[0]].length + '</button>';
+        }).join('') + '</div>' + TABS.map(function (t) {
+          return '<div role="tabpanel" id="ct-panel-' + n + '-' + t[0] + '" aria-labelledby="ct-tab-' + n + '-' + t[0] + '"' +
+            (chosen === t[0] ? '>' + panel(e, t[0], data) : ' hidden>') + '</div>';
+        }).join('');
+    }
+    return '<tr class="ct-inside" data-of="' + key + '"><td class="ct-l ct-cell" colspan="12">' + html + '</tr>';
+  }
+  function chooseTab(key, tab) {
+    S.tab.set(key, tab);
+    draw();
+    var at = document.querySelector('#ct-body [data-f="' + CSS.escape('tab:' + tab + ':' + key) + '"]');
+    if (at) at.focus({ preventScroll: true });
   }
 
   /* One table row that is not built yet: its data-f and how to make its HTML. */
@@ -465,9 +745,15 @@
   function countryRows(country, accounts) {
     var out = [], groups = sortAccounts(accounts), key = 'in:' + country, shown = S.more[key] ? groups.length : ROWS;
     groups.slice(0, shown).forEach(function (g) {
-      var open = S.advice ? !S.shut.has(g.key) : S.openAccounts.has(g.key);
-      out.push(line('account:' + g.key, function () { return accountRow(g, open); }));
-      if (!open || !g.rows.length) return;
+      var mode = expandable(g) ? modeOf(g) : '';
+      out.push(line('account:' + g.key, function () { return accountRow(g, mode); }));
+      if (!mode) return;
+      if (mode === 'full') {
+        var entry = entryOf(g.key), got = contents(entry);
+        out.push(line('inside:' + g.key, function () { return inside(entry, got); }));
+        if (got.state === 'ok') return;          // until then the rows of the feed stay where they were
+      }
+      if (!g.rows.length) return;
       var more = 'acct:' + g.key, first = S.more[more] ? g.rows.length : ROWS;
       g.rows.slice().sort(function (a, b) { return b.spend - a.spend; }).slice(0, first).forEach(function (r) {
         // the name of a Check row lets a redraw build it at once when its chip has the focus
@@ -522,7 +808,9 @@
     // The totals are there at once and at the end of the table, whatever is still being drawn above them.
     var total = !rows.length && !rest.length ? '' : '<tfoot><tr class="ct-total"><td class="ct-l">Total' + phoneLine(plural(rows.length, 'campaign'), rows, rest) +
       '<td class="ct-l">' + plural(rows.length, 'campaign') + numbers(rows, rest) + '<td>' + budget(rows) + '<td></tr></tfoot>';
-    return buttons() + '<div class="ct-card ct-scroll" tabindex="0" role="region" aria-label="Company campaigns by country"><table class="ct-table">' +
+    var fold = '<div class="ct-acts ct-fold"><button type="button" data-ct-fold="open" data-f="fold:open">Expand all</button>' +
+      '<button type="button" data-ct-fold="closed" data-f="fold:closed">Collapse all</button></div>';
+    return buttons() + fold + '<div class="ct-card ct-scroll" tabindex="0" role="region" aria-label="Company campaigns by country"><table class="ct-table">' +
       columns('Country', 'Buyer') + '<tbody></tbody>' + total + '</table></div>';
   }
 
@@ -544,6 +832,17 @@
         '</span></div><div class="ct-chips">' + sortAccounts(g.accounts).map(chip).join('') + '</div></div>';
     }).join('') + '</div>';
   }
+  /* Expand all and Collapse all of the feed. Accounts opened this way show the rows the page has: nothing is asked. */
+  function foldFeed(closed) {
+    S.openSet = true;
+    if (closed) { S.open.clear(); S.openAccounts.clear(); S.reopened.clear(); }
+    accountsShown().forEach(function (e) {
+      if (closed) { if (S.advice) S.shut.add(e.key); return; }
+      S.open.add(e.country);
+      S.shut.delete(e.key);
+      if (!S.advice && e.rows.length && !S.openAccounts.has(e.key)) S.openAccounts.set(e.key, 'rows');
+    });
+  }
   /* A chip opens its account in the List: country and account open, the row in sight and in focus. */
   function openInList(key) {
     var e = S.accounts.find(function (x) { return x.key === key; });
@@ -551,7 +850,7 @@
     S.view = 'list';
     S.open.add(e.country);
     S.more['in:' + e.country] = true;
-    if (S.advice) S.shut.delete(key); else S.openAccounts.add(key);
+    if (expandable(e)) openAs(key, 'full');
     draw();
     var find = function () { return document.querySelector('#ct-body [data-f="' + CSS.escape('account:' + key) + '"]'); };
     var at = find();
@@ -658,6 +957,7 @@
     var r = root();
     if (!r) return;
     var key = focusKey(), y = window.scrollY;
+    var at = key && document.activeElement.closest('tr.ct-inside');
     never(S.pending);                                   // the portions of the drawing before this one
     S.later = [];
     if (S.data) {
@@ -674,8 +974,15 @@
       body().innerHTML = !S.data ? (fail || '<p class="ct-note" role="status">Loading company traffic…</p>')
         : fail + notes() + tiles() + (S.view === 'board' ? board() : S.view === 'compact' ? compact() : list());
       fillActions(body());
-      if (S.later.length) firstRows(y, key);
+      if (S.later.length) firstRows(y, at ? 'inside:' + at.getAttribute('data-of') : key);
     });
+    // The tabs are gone while their account is read again: the focus goes back to its place when they return.
+    if (document.activeElement && document.activeElement !== document.body) S.refocus = '';
+    else {
+      if (at) S.refocus = key;
+      var back = S.refocus && document.querySelector('#ct-body [data-f="' + CSS.escape(S.refocus) + '"]');
+      if (back) { back.focus({ preventScroll: true }); S.refocus = ''; }
+    }
   }
 
   /* -- My campaigns: the viewer's launches inside the account map ----------- */
@@ -770,6 +1077,7 @@
           r.buyer_name = b ? b.name : r.buyer;
         });
         S.data = data; S.error = '';
+        forgetContents();
         S.countries = {};
         data.countries.forEach(function (c) { S.countries[c.name] = c; });
         var known = new Set(data.teams.items.map(function (t) { return t.id; }));
@@ -779,6 +1087,8 @@
       .catch(function (e) {
         if (seq !== S.seq) return;
         S.error = e && e.message && !(e instanceof TypeError) ? e.message : 'Company traffic could not be read.';
+        // the old data stay: an account read before this attempt is asked again, its answer would be dropped
+        S.got.forEach(function (g, k) { if (g.state === 'busy') { S.got.delete(k); if (g.stop) g.stop.abort(); } });
         draw();
       });
   }
@@ -825,12 +1135,43 @@
       else if (d.ctView) S.view = d.ctView;
       else if (d.ctWho !== undefined) { if (d.ctWho === '') S.picked.clear(); else flip(S.picked, d.ctWho); }
       else if (d.ctMarket) S.market = d.ctMarket;
-      else if (d.ctAdvice !== undefined) { S.advice = S.advice === d.ctAdvice ? '' : d.ctAdvice; S.own = ''; S.shut.clear(); }   // a chosen result starts opened; again = All
+      else if (d.ctAdvice !== undefined) { S.advice = S.advice === d.ctAdvice ? '' : d.ctAdvice; S.own = ''; S.shut.clear(); S.reopened.clear(); }   // a chosen result starts opened; again = All
       else if (d.ctOwn) { S.own = S.own === d.ctOwn ? '' : d.ctOwn; S.advice = ''; }
       else if (d.ctChip) { openInList(d.ctChip); return; }
       else if (d.ctWhy) { toggleWhy(t); if (!closed) return; }
       else if (d.ctCountry !== undefined) flip(S.open, d.ctCountry);
-      else if (d.ctAccount !== undefined) flip(S.advice ? S.shut : S.openAccounts, d.ctAccount);
+      else if (d.ctAccount !== undefined) {
+        var open = modeOf(entryOf(d.ctAccount));
+        openAs(d.ctAccount, open ? '' : 'full');
+        // a failed read is tried again when the account is opened again
+        if (open) S.got.forEach(function (g, k) { if (g.account === d.ctAccount && g.state === 'error') S.got.delete(k); });
+      }
+      else if (d.ctFull) {
+        openAs(d.ctFull, 'full');
+        draw();
+        var head = document.querySelector('#ct-body [data-f="' + CSS.escape('account:' + d.ctFull) + '"]');
+        if (head) head.focus({ preventScroll: true });
+        return;
+      }
+      else if (d.ctAgain) {
+        S.got.forEach(function (g, k) { if (g.account === d.ctAgain && g.state === 'error') S.got.delete(k); });
+        draw();
+        var acct = document.querySelector('#ct-body [data-f="' + CSS.escape('account:' + d.ctAgain) + '"]');
+        if (acct) acct.focus({ preventScroll: true });
+        return;
+      }
+      else if (d.ctTab) { chooseTab(d.ctOf, d.ctTab); return; }
+      else if (d.ctItems) {
+        var id = t.closest('[role="tabpanel"]').id;
+        var had = S.more[d.ctItems] || ROWS;
+        S.more[d.ctItems] = had + STEP;
+        draw();
+        // the pressed button is gone: from the keyboard the focus goes on to the first new row
+        var next = e.detail === 0 && document.querySelectorAll('#' + id + ' tr.ct-it')[had];
+        if (next) next.focus({ preventScroll: true });
+        return;
+      }
+      else if (d.ctFold) foldFeed(d.ctFold === 'closed');
       else if (d.ctMore) { showMore(d.ctMore, e.detail === 0); return; }
       else if (!closed) return;
       if (t.id !== 'ct-edit-goals' || closed) draw();
@@ -854,6 +1195,12 @@
   });
 
   document.addEventListener('keydown', function (e) {
+    var tab = e.target.matches && e.target.matches('#ct-body [role="tab"]') ? e.target : null;
+    if (tab && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      var n = TABS.findIndex(function (t) { return t[0] === tab.dataset.ctTab; });
+      var to = { ArrowLeft: (n + TABS.length - 1) % TABS.length, ArrowRight: (n + 1) % TABS.length, Home: 0, End: TABS.length - 1 }[e.key];
+      if (to !== undefined) { e.preventDefault(); chooseTab(tab.dataset.ctOf, TABS[to][0]); return; }
+    }
     if (e.key !== 'Escape' || !S.popup) return;
     var kind = S.popup;
     S.popup = '';
