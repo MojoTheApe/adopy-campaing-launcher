@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
@@ -12,6 +13,16 @@ from tests.test_acl3603_accounts_follow_the_person import (  # noqa: F401 - the 
     A, Client, _save, computer, hub, shown, sign_in, write_map)
 
 ONE, TWO, THREE = "Alpha 1", "Alpha  1", "Alpha   1"
+
+
+@pytest.fixture(autouse=True)
+def no_background_sync_left(hub, computer):
+    """The sync a request starts (`sync_soon`) ends inside its own test, while its hub and folder are in place."""
+    yield
+    for thread in threading.enumerate():
+        if thread.name == "acl-hub-save":
+            thread.join(20)
+            assert not thread.is_alive()
 
 
 @pytest.fixture
@@ -375,3 +386,96 @@ def test_a_sheet_name_spelled_like_the_removed_twin_keeps_the_other_on_the_overv
     accounts = Client(app.app).get("/api/accounts-overview").json()["accounts"]
 
     assert [a["label"] for a in accounts] == [TWO]
+
+
+def during_a_sync(monkeypatch, action):
+    """`action` starts when a sync has computed its state and not written it yet; the sync then writes."""
+    computed, done = threading.Event(), threading.Event()
+    save = ua._save_state
+
+    def slow_save(*args, **kwargs):
+        if threading.current_thread().name == "slow-sync" and not computed.is_set():
+            computed.set()
+            done.wait(2)                    # with the lock the action cannot end before the write
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(ua, "_save_state", slow_save)
+    sync = threading.Thread(target=ua.sync, name="slow-sync")
+    sync.start()
+    assert computed.wait(20)
+    action()
+    done.set()
+    sync.join(20)
+    assert not sync.is_alive()
+
+
+def test_a_remove_made_while_a_sync_writes_is_not_lost(hub, computer, monkeypatch):
+    computer()
+    hub.give(A, ONE, profile_id="p-2")
+    sign_in(A)
+    write_map(paths.get_ad_account_map_path(), [{"account_name": ONE, "profile_id": "p-2"},
+                                                {"account_name": TWO, "profile_id": "p-1"}])
+    monkeypatch.setattr(ua, "sync_soon", lambda: None)
+    monkeypatch.setattr(ua, "_urllib_http", removing(hub))
+    hub.rows[A][ONE]["folder_id"] = "f-9"           # the list changed, so the sync writes its state
+
+    during_a_sync(monkeypatch, lambda: remove_on_screen(TWO))
+
+    assert hub.names(A) == [ONE] and ua.load_state()["removed"] == [TWO]
+
+
+def test_an_account_restored_while_a_sync_writes_stays_restored(signed, monkeypatch):
+    give(signed, ONE)
+    ua.sync()
+    ua.remove_accounts(["Gamma 1"], signed)                 # the Hub has no row for it: only this computer knows
+    signed.rows[A][ONE]["folder_id"] = "f-9"
+
+    during_a_sync(monkeypatch, lambda: ua.restore(["Gamma 1"]))
+
+    assert ua.load_state()["removed"] == []
+
+
+def test_remove_answers_while_a_sync_waits_for_the_hub(hub, computer, monkeypatch):
+    computer()
+    give(hub, ONE, TWO)
+    sign_in(A)
+    ua.sync()
+    monkeypatch.setattr(ua, "sync_soon", lambda: None)
+    asked, answer, http = threading.Event(), threading.Event(), removing(hub)
+
+    def slow(method, url, headers, raw):
+        if threading.current_thread().name == "slow-sync" and url.endswith("/v1/my-accounts"):
+            asked.set()
+            answer.wait(30)
+        return http(method, url, headers, raw)
+
+    monkeypatch.setattr(ua, "_urllib_http", slow)
+    sync = threading.Thread(target=ua.sync, name="slow-sync")
+    sync.start()
+    assert asked.wait(20)
+
+    remove_on_screen(ONE)
+    still_waiting = sync.is_alive()
+    answer.set()
+    sync.join(20)
+
+    assert still_waiting and hub.names(A) == [TWO]
+
+
+@pytest.mark.parametrize("typed", [ONE, TWO])
+def test_without_the_saved_state_only_the_exact_spelling_is_removed(signed, typed):
+    give(signed, TWO)
+    ua.sync()
+    ua._edit_queue(A, drop=set(), add=[typed])
+    ua._own(ua._STATE_FILE).unlink()
+    http = removing(signed)
+
+    result = ua.flush_removals(http, ua.load_key())
+
+    if typed == TWO:
+        assert signed.names(A) == [] and ua.pending_removals(A) == []
+        return
+    assert signed.names(A) == [TWO] and result["left"] == [ONE] and ua.pending_removals(A) == [ONE]
+    ua.sync()                                       # writes the state again
+    ua.flush_removals(http, ua.load_key())
+    assert signed.names(A) == [] and ua.pending_removals(A) == []
