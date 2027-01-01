@@ -288,7 +288,9 @@ def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
         name, kind, value = r.get("account_name"), r.get("kind"), r.get("value")
         if not all(isinstance(x, str) and x.strip() for x in (name, kind, value)):
             continue
-        names.append(name)
+        # ACL-3660: only a country row names the account; an asset row must not stop a country added later
+        if kind.strip().lower() == "country":
+            names.append(name)
         # ACL-3062: compared under the local row's name; the value keeps the hub's spelling for pushes
         if not r.get("removed_at"):
             links[_link_key(local(name), kind, value)] = (name.strip(), kind.strip().lower(), value.strip())
@@ -299,6 +301,20 @@ def _parse_remote(data: object) -> "tuple[dict, dict, list[str]] | None":
         if kind == "country":
             out.pop(builder_hidden.key(value, local(name)), None)
     return links, out, names
+
+
+def _returned(data: dict) -> dict:
+    """ACL-3660: countries a later assignment brought back after a removal, as the Hub says:
+    {key: (account, country)}."""
+    from src.web import builder_hidden
+
+    local = _local_name_in(_map_names())
+    out = {}
+    for r in data.get("returned") or []:
+        if isinstance(r, dict) and all(isinstance(r.get(f), str) and r[f].strip() for f in ("account_name", "value")):
+            name, country = local(r["account_name"]), r["value"].strip()
+            out[builder_hidden.key(country, name)] = (name, country)
+    return out
 
 
 def _local_out() -> dict:
@@ -367,6 +383,7 @@ def _sync(http: Http, key: str, email: str, out: dict) -> dict:
         return out
     r_links, r_out, names = parsed
     out["touched"] = names
+    back = _returned(data)
 
     pl = plan(set(links), snap["links"], set(r_links))
     if base_out is None:
@@ -423,6 +440,9 @@ def _sync(http: Http, key: str, email: str, out: dict) -> dict:
             changed = True
         for k in pl["pull_remove"]:
             name, kind, value = links[k]
+            if kind == "country" and builder_hidden.key(value, name) in back:
+                new_links.discard(k)  # ACL-3660: still assigned; the next sync tells the Hub about this link
+                continue
             if kind == "country":
                 from src.web import builder_access
 
@@ -440,6 +460,8 @@ def _sync(http: Http, key: str, email: str, out: dict) -> dict:
             name, country = taken[k]
             builder_hidden.unhide(buyer, country, [name])
             new_out.discard(k)
+            if k in back:  # ACL-3660: back on Home, once; a country removed again later stays removed
+                account_links.place(back[k][0], back[k][1], buyer=buyer)
             changed = True
 
         # После своей отправки ETag устарел: следующая сверка возьмёт полный ответ.

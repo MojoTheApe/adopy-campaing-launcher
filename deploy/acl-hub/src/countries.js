@@ -1,5 +1,7 @@
 // ACL-3651: the countries of an account: the one of its assignment and those set in ACM (user_links).
 // NAMES is the table of the app (src/analysis_agent/country_names.py); tests/test_acl3651_removed_country.py compares them.
+import { assignmentNameKey } from "./account_names.js";
+
 export const NAMES = {
   "afghanistan": "AF", "albania": "AL", "algeria": "DZ", "angola": "AO", "argentina": "AR", "armenia": "AM",
   "australia": "AU", "austria": "AT", "azerbaijan": "AZ", "bahrain": "BH", "bangladesh": "BD", "belarus": "BY",
@@ -34,9 +36,47 @@ export function countryKey(value) {
   return CODES.has(text.toUpperCase()) ? text.toUpperCase() : text;
 }
 
-// `links`: the country rows {value, removed_at} of this person and account. The country of the assignment is left out
-// when the person took it off after the assignment was made; a later assignment brings it back.
+// ACL-3660: a KLD account has two spellings, so one country of it can have a row under each. The later write wins:
+// an active row is left out when the other spelling was removed after it.
+export function currentLinks(links) {
+  const name = (l) => String(l.account_name ?? "").toLowerCase();
+  return links.filter((l) => l.removed_at || !links.some((r) => r.removed_at && r.removed_at > l.updated_at
+    && name(r) !== name(l) && countryKey(r.value) === countryKey(l.value)));
+}
+
+// `links`: the country rows {account_name, value, removed_at, updated_at} of this person and account, under any of its
+// names. The country of the assignment is left out when the person took it off after the assignment was made; a later
+// assignment brings it back.
 export function countriesOf({ country, assigned_at }, links) {
   const off = links.some((l) => l.removed_at && l.removed_at >= assigned_at && countryKey(l.value) === countryKey(country));
-  return [...(off ? [] : [country]), ...links.filter((l) => !l.removed_at).map((l) => l.value)];
+  return [...(off ? [] : [country]), ...currentLinks(links).filter((l) => !l.removed_at).map((l) => l.value)];
+}
+
+// ACL-3660: the rows of one person for the app (GET /v1/my-settings). A country removal older than the assignment that
+// brings the country back is not sent, and `returned` tells the app to place that country again. Other kinds pass as is.
+export function linksForPerson(links, assignments) {
+  const slot = (name, country) => `${assignmentNameKey(name)}\n${countryKey(country)}`;
+  const countries = new Map();                               // account → its country rows
+  for (const l of links.filter((r) => r.kind === "country")) {
+    const key = assignmentNameKey(l.account_name);
+    if (!countries.has(key)) countries.set(key, []);
+    countries.get(key).push(l);
+  }
+  const latest = new Map();                                  // account and country → the latest assignment
+  for (const a of assignments) {
+    const key = slot(a.account_name, a.country);
+    if (!latest.has(key) || latest.get(key).assigned_at < a.assigned_at) latest.set(key, a);
+  }
+  const current = new Set([...countries.values()].flatMap(currentLinks));
+  const old = (l) => l.removed_at < latest.get(slot(l.account_name, l.value))?.assigned_at;
+  const removed = links.filter((l) => l.kind === "country" && l.removed_at);
+  const stays = new Set(removed.filter((l) => !old(l)).map((l) => slot(l.account_name, l.value)));
+  const returned = new Map(removed.filter((l) => !stays.has(slot(l.account_name, l.value))).map((l) => {
+    const key = slot(l.account_name, l.value);
+    return [key, { account_name: l.account_name, value: latest.get(key).country }];
+  }));
+  return {
+    links: links.filter((l) => l.kind !== "country" || (current.has(l) && !(l.removed_at && old(l)))),
+    ...(returned.size ? { returned: [...returned.values()] } : {}),
+  };
 }
