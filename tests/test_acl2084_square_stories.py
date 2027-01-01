@@ -145,12 +145,14 @@ def test_a_copy_of_a_large_video_is_not_counted_in_the_chunk_budget(tmp_path, mo
     assert "stories_reels_file" not in row
 
 
-def test_a_copy_under_another_name_with_several_texts_is_refused_before_any_write(tmp_path):
-    """ACL-2611: an identical copy next to several texts cannot be a pair: refused before any write, not guessed."""
+def test_a_copy_under_another_name_with_several_texts_goes_as_one_file(tmp_path):
+    """ACL-3214: an identical copy next to several texts is one file carrying both labels, not a pair or a refusal."""
     meta = UniqueAssetsMeta()
     out, _ = _run(meta, _same_file(tmp_path, copy=True, texts=1))
-    assert "same picture or video as the main file" in out.error, out.error
-    assert meta.posts == []
+    assert out.error == "" and out.readback["ok"], (out.error, out.mismatches)
+    assert len(_creative(meta)["asset_feed_spec"]["images"]) == 1
+    assert len(_uploads(meta, "adimages")) == 1
+    assert len(_said(out, "same file")) == 1, out.warnings
 
 
 def test_two_different_square_files_pass_the_unique_assets_rule(tmp_path):

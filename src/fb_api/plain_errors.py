@@ -17,6 +17,7 @@ from src.fb_api import telemetry as _tm
 from src.fb_api.graph import (
     REJECTION_SUBCODES, AuthRequired, CallBudget, Checkpoint, GraphError, GraphStop, LoggedOut, PageUnresponsive,
     PolicyBlocked, RateLimited, WriteUnknown, WritesBlocked,
+    PAGE_RESTRICTED_SUBCODE,
 )
 
 DETAILS_HEADING = "Technical details (what Meta said, codes, run id)"
@@ -77,6 +78,8 @@ TABLE: dict[str, Plain] = {
     "rate_limited": Plain("Meta is limiting requests", "Publish again", "hold", "later"),
     "policy_block": Plain("Meta temporarily blocked this action", "check this account in Ads Manager, then Publish again",
                           "blocking", "never"),
+    "page_restricted": Plain("The Facebook Page{page} is restricted from advertising",
+                             "use another Page or appeal for this Page: https://fb.me/PageAdRestricted"),
     # ACL-2400: the same words as warm.MEMORY_HOLD_MESSAGE, so the two can never show different texts.
     "memory_hold": Plain("Not enough free memory", "close a profile and retry", "blocking", "later"),
     "account_hold": Plain("Another action is still running", "Publish again when it has finished", "hold",
@@ -129,7 +132,8 @@ def _make(key: str, ctx: dict | None = None, **over: Any) -> Failure:
     ad = ctx.get("ad")
     fill = {"names": (": " + ", ".join(f'"{n}"' for n in names[:3])) if names else "",
             "ad": f": ad {ad}" if ad else "",
-            "adn": f" of ad {ad}" if ad else "", "file": f" ({ctx['file']})" if ctx.get("file") else "", "stage": f" ({ctx['stage']})" if ctx.get("stage") else "",
+            "adn": f" of ad {ad}" if ad else "", "page": f" {ctx['page']}" if ctx.get("page") else "",
+            "file": f" ({ctx['file']})" if ctx.get("file") else "", "stage": f" ({ctx['stage']})" if ctx.get("stage") else "",
             "wait": f"about {ctx['minutes']} min" if ctx.get("minutes") else "a few minutes"}
     short, nxt = plain.short, plain.next_step
     for k, v in fill.items():
@@ -399,6 +403,9 @@ def classify(exc: BaseException | str | None, *, kind: str = "", ctx: dict | Non
         key = "graph_write_unconfirmed"
     if not key and isinstance(code, str):
         key = _API_CODE_KEYS.get(code, "")
+    if not key and sub == PAGE_RESTRICTED_SUBCODE:
+        key = "page_restricted"
+        ctx.setdefault("page", getattr(exc, "page_label", ""))
     if not key and sub in _CODE_KEYS:
         key = _CODE_KEYS[sub]
     if not key and isinstance(code, int):

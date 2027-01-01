@@ -40,6 +40,8 @@ BLOCK_CODES = {1404078, 2859015, 1404163}
 #: Подкоды 190, при которых сессия стоит на checkpoint: перезагрузка Ads
 #: Manager не поможет, только лишний заход в кабинет — стоп сразу (ревью O3).
 CHECKPOINT_SUBCODES = {459, 464}
+#: ACL-3135: 368 with this subcode is a restriction of one Facebook Page, not a block of the account.
+PAGE_RESTRICTED_SUBCODE = 1404155
 #: ACL-2595: Meta's "Please authenticate your account" (code 31 / subcode 3858385): the ad account is under a
 #: security check and cannot create or change ads until it is confirmed in Ads Manager. Not a step refusal:
 #: it stops the account like a checkpoint (every further write is one more signal to Meta).
@@ -426,6 +428,8 @@ def classify(code: int | None, subcode: int | None = None) -> str:
         return "token"
     if code in RATE_CODES:
         return "rate_limit"
+    if subcode == PAGE_RESTRICTED_SUBCODE:
+        return "other"  # a definite refusal of this Page: no account stop, no hold, no resend
     if code in POLICY_CODES or code in BLOCK_CODES or subcode in BLOCK_CODES:
         return "policy"
     return "other"
@@ -751,7 +755,7 @@ class GraphClient:
         if isinstance(gerr, dict):
             code, sub = _int(gerr.get("code")), _int(gerr.get("error_subcode"))
             msg = str(gerr.get("message") or "Page validation refused")
-            kind = classify(code)
+            kind = classify(code, sub)
             if is_auth_required(code, sub, str(gerr.get("error_user_title") or "")):
                 raise self._stop(AuthRequired(f"Meta asks to authenticate this account ({code}/{sub}): {msg}",
                                               code=code, subcode=sub, signal=graph_signal(code, sub)))
