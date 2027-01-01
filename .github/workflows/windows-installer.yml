@@ -51,6 +51,7 @@ jobs:
         run: python3 scripts/acl_ci_scope.py --workflow windows-installer.yml
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          TRACKER_NATIVE_WORKFLOW: ${{ vars.TRACKER_NATIVE_WORKFLOW }}
   phase-1-isolation:
     name: Verify build inputs
     needs: scope
