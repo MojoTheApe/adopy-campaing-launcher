@@ -214,13 +214,11 @@ def test_a_stopped_launch_keeps_only_duplicate(home):
 def test_duplicate_opens_a_card_in_an_own_account_with_the_open_fields_marked(home):
     page = home()
     dialog = duplicate_their_mexico_launch(page)
-    expect(dialog).to_contain_text("Duplicate to my account")
-    labels = dialog.locator(".ha-pick label")
-    expect(labels.first).to_contain_text("Demo_AM07")                    # same country, not blocked, first
-    expect(labels.first.locator("input")).to_be_checked()
+    labels = dialog.locator(".dp-acc")                                  # ACL-3632: the panel, this country first
+    expect(labels.filter(has_text="Demo_AM07").locator("input")).to_be_checked()
     expect(labels.filter(has_text="Demo_AM06").locator("input")).to_be_disabled()
-    expect(labels.last).to_contain_text("Connect another account")
-    dialog.get_by_role("button", name="Open in Builder").click()
+    expect(dialog.get_by_role("button", name="Connect another account")).to_be_visible()
+    dialog.locator(".dp-go").click()
     expect(page.locator(".cb-origin")).to_contain_text("Only statistics are known. More appears after the owner")
     text = page.locator(".cb-origin").inner_text()
     for word in ("fields to fill or check", "budget", "creative file", "ad text", "headline", "targeting"):
@@ -239,7 +237,7 @@ def test_duplicate_opens_a_card_in_an_own_account_with_the_open_fields_marked(ho
 
 def test_the_creative_field_names_the_original_opens_the_whole_list_and_blocks_publish(home):
     page = home()
-    duplicate_their_mexico_launch(page).get_by_role("button", name="Open in Builder").click()
+    duplicate_their_mexico_launch(page).locator(".dp-go").click()
     box = page.locator(".cb-slot .cb-creative-search").first
     expect(box).to_have_attribute("placeholder", ORIGINAL + " \u2014 choose a file")
     expect(box).to_have_value(ORIGINAL)
@@ -334,15 +332,17 @@ def test_the_original_file_name_stays_with_its_ad(home):
 def test_a_saved_composition_that_did_not_load_can_be_tried_again(home):
     page = home()
     page.served.failed = True
-    duplicate_their_mexico_launch(page).get_by_role("button", name="Open in Builder").click()
-    dialog = page.locator("dialog[open]")
-    expect(dialog).to_contain_text("could not be loaded")
-    expect(page.locator(".cb-origin")).to_have_count(1)
+    dialog = duplicate_their_mexico_launch(page)                       # ACL-3632: said before a card is made
+    dialog.get_by_role("button", name="Try again").wait_for()
+    expect(page.locator(".cb-slot")).to_have_count(0)
+    asked = len(page.served.asked_for)
     page.served.failed = False
     dialog.get_by_role("button", name="Try again").click()
-    page.wait_for_timeout(1500)
+    expect(dialog.get_by_role("button", name="Try again")).to_have_count(0)
+    assert len(page.served.asked_for) == asked + 1
+    dialog.locator(".dp-go").click()
     expect(page.locator("dialog[open]")).to_have_count(0)
-    expect(page.locator(".cb-slot .cb-origin")).to_have_count(1)         # replaced, not added
+    expect(page.locator(".cb-slot .cb-origin")).to_have_count(1)
 
 
 def test_an_unmatched_row_says_why_it_cannot_be_copied(home):
@@ -386,7 +386,7 @@ def original_box(home):
     page.served.files = page.served.files + [{"filename": ORIGINAL, "rel_path": ORIGINAL, "folder": "", "type": "Image",
                                               "size_bytes": 1}]
     page.evaluate("window.cbRefreshCreatives(0)")
-    duplicate_their_mexico_launch(page).get_by_role("button", name="Open in Builder").click()
+    duplicate_their_mexico_launch(page).locator(".dp-go").click()
     box = page.locator(".cb-slot .cb-creative-search").first
     expect(box).to_have_value(ORIGINAL)
     page.locator('#cbd-root [data-act="level"][data-level="ad"]').click()
