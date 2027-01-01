@@ -1,5 +1,48 @@
 # System history
 
+## ACL-3664 — Two tests that failed by chance in CI — 2027-01-01
+
+Test-only changes. The network-failure sweep test waited on the queue view before the page
+had it; it now waits for the view itself. The test stand for two live commands counted only
+open windows as used memory and ran without the queue's warm-up reserve, so two reads could
+be admitted into the same free memory; it now runs with the product's warm-up reserve.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2664).
+
+## ACL-3630 — Home: own account actions and list tools in Company traffic — 2026-12-30
+
+In the List of Company traffic the person's own accounts now have a note, Open (a green dot when the profile is open)
+and three icons: Open on my laptop (Web), Remove from the country and Remove from ACM. Search, Add account and Add
+country stand above the list next to Expand all and Collapse all, and a country row has a menu with Open profiles for
+today, Close profiles, Manage and Remove country. Every action is the same operation as in My campaigns, which stays.
+The words "could be … or …" of a line that fits several own accounts now wrap and show both names. Compact and Board
+are unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2630).
+
+## ACL-3629 — Home: open an account in place with Campaigns, Ad sets and Ads — 2026-12-30
+
+An account of Company traffic opens with three tabs and their counts: Campaigns, Ad sets and Ads, with the number
+columns of the feed. Only an account the person opens is read, from saved data; nothing goes to Meta and no profile
+is started. Loading, an error with Retry and an empty result are shown inside the account. Raise budget, Stop,
+Duplicate and "Check CPL" stand on the ad set, and on a campaign of one ad set. New "Expand all" and "Collapse all"
+above the list, and a chosen advice, show the campaign rows the page already has and read no account. An account
+with only late money can now be opened. A long tab grows by 100 rows a press. When the saved list of an account changes,
+opened tabs are read again. Board, Compact and My campaigns are unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2629).
+
+## ACL-3278 — The English-UI guard also reads static JavaScript — 2026-12-29
+
+The guard scanned only HTML templates, so a Russian string set from `src/web/static/*.js` passed CI. It now fails on
+any Cyrillic in those files outside comments. Current files pass.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2278).
+
+## ACL-3227 — Markdown that tests read no longer takes the docs-only CI path — 2026-12-29
+
+Six Markdown files are read by tests. A change to one of them now runs the test shards on the source PR and on a
+stage push; other Markdown keeps the fast path. A test fails when a test names a docs file that is not classified.
+An invalid changed changelog fragment also leaves the fast path, and a change to `docs/SETUP-NEW-PC.md` runs the
+installer checks.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2227).
+
 ## ACL-3653 — A large campaign history is read in parts — 2026-12-31
 
 The Hub gives the campaign history of a country in one bounded answer, so for a large country the older campaigns were
