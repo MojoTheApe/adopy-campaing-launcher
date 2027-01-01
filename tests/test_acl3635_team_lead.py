@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from src.analysis_agent import account_spend, campaign_inventory as ci
@@ -577,6 +578,57 @@ def test_a_campaign_of_the_team_list_is_one_row_when_only_the_history_knows_its_
     assert (camp["id"], camp["name"], data["team"], data["names"]) == ("900", "Camp", True, "ok")
     assert camp["spend"] == data["totals"]["spend"] > 0
     assert {a["name"]: a["parent"] for a in data["adsets"]} == {"renamed": camp["key"], "set-2": camp["key"]}
+
+
+def shown(data):
+    """{id or name of an ad set: (its spend, can it have more)}"""
+    return {a["id"] or a["name"]: (a["spend"], a["unsure"]) for a in data["adsets"]}
+
+
+@pytest.fixture
+def team_sets(monkeypatch):
+    """The saved ad sets of the team account: set-2 (id 11), which has the traffic, and the given ones."""
+    def make(*more):
+        raw = gateway(monkeypatch)["snapshot"]
+        history(monkeypatch, "2026-03-04T06:00:00Z")
+        raw["adsets"] += [{**raw["adsets"][0], **one} for one in more]
+    return make
+
+
+def test_traffic_of_another_buyer_on_a_team_ad_set_is_unknown_and_not_zero(world, team_sets):  # noqa: F811
+    team_sets({"id": "77", "name": "set-9"}, {"id": "78", "name": "set-quiet"})
+    df = world["env"]["df"]
+    other = df[(df["Account Alias"] == "AccB") & (df["Adset Name"] == "set-2")].iloc[0].copy()
+    other["CM"], other["Adset Name"], other["Ad Title"] = "Somebody", "set-9", "z"
+    world["env"]["df"] = pd.concat([df, pd.DataFrame([other])], ignore_index=True)
+    data = contents()
+    got = shown(data)
+    assert got["77"] == (None, True) and got["78"] == (0, False) and got["11"] == (data["totals"]["spend"], False)
+
+
+def test_of_two_team_ad_sets_of_one_name_none_is_chosen(world, team_sets):  # noqa: F811
+    team_sets({"id": "88"})
+    world["records"] = [("Bob", record(account="AccB", name="set-2"))]
+    world["env"]["df"]["Campaign ID"] = "900"                       # the history alone would name one campaign
+    data = contents()
+    got = shown(data)
+    assert got["11"] == got["88"] == (None, True) and got["set-2"] == (data["totals"]["spend"], False)
+    assert [c["name"] for c in data["campaigns"] if c["spend"]] == [None]       # as on an own account
+    assert data["names"] == "ok" and world["hub"] == []
+
+
+def test_a_deleted_twin_does_not_make_the_living_ad_set_unsure(world, team_sets):  # noqa: F811
+    team_sets({"id": "88", "effective_status": "DELETED"})
+    data = contents()
+    assert shown(data) == {"11": (data["totals"]["spend"], False)}
+    assert world["hub"] == []                                       # the saved list knows them all: nothing is asked
+
+
+def test_the_list_of_the_team_is_never_taken_for_an_own_line(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(team_accounts, "call", lambda path, body: pytest.fail("the gateway was asked"))
+    ac.forget()
+    status, data = ac.read("AccA", "Ann", "", "2026-03-01", "2026-03-31", ref=REF)
+    assert status == 200 and data["mine"] is True and data["team"] is False
 
 
 @pytest.mark.parametrize("buyer_at, amount", [("2026-03-04T07:30:00+00:00", 70.0), ("2026-03-04T08:30:00+00:00", 60.0)])
