@@ -1,5 +1,281 @@
 # System history
 
+## ACL-3651 — A country removed from an account does not come back — 2026-12-31
+
+The company account list and the team list of the Hub showed the country of the assignment also after the buyer had
+removed it in ACM. Now it is left out for that buyer until the country is added again or the account is assigned again;
+"Mexico" and "MX" are one country. The assignment and the other buyers of the account do not change. The app now tells
+the Hub about a country it has just placed at once, so a removal right after the assignment reaches the Hub too.
+A second computer of the same person does not put the country back either.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2651).
+
+## ACL-3601 — Remove really removes; no hidden accounts — 2026-12-30
+
+An account is added or removed; there is no hidden state, counter or Hide/Unhide action. Remove on Accounts,
+Home and Available accounts takes the account out of every country and asset and removes the person's own
+assignment in the Hub (`POST /v1/my-accounts/remove`, soft, logged); while the Hub does not answer, the removal
+waits in a queue and the page says so. Removing accounts from a country in the Builder takes them out of that
+country on every computer. An account known only from the shared sheet or statistics is offered under Add.
+Old hidden marks change nothing by themselves; `scripts/acl_hidden_conversion.py` (dry run by default, saved copy,
+rollback) turns them into removals once, after the owner's approval. Order: Hub and migration 0023, conversion,
+site, app. [Task](https://github.com/maragents/adopy-campaing-launcher/issues/2601).
+
+The conversion keeps an account the person took into use again after the mark (assigned or added again, put into a
+country, or dates that cannot be compared), says why for each, and its rollback also restores the marks it cleared
+from kept accounts; adding through the new Hub voids an old mark. A removal needs a signed-in
+person. An account removed in an old Desktop version after the conversion comes back after the update and is removed
+again by the person.
+
+## ACL-3551 — A build refresh no longer runs before the page has loaded — 2026-12-29
+
+A build event that arrived while the page was still loading could call `cbFormKey` before it existed: a page error
+and one lost refresh of the build locks. The refresh is now kept and applied when the page is ready.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2551).
+
+## ACL-3255 — The builder rail shows the link state of each country — 2026-12-29
+
+An account with builder blocks in several countries showed one combined state in every country row. Each row now
+uses the tracking link of its own country, with the same wording and marks. One-country accounts look as before.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2255).
+
+## ACL-3640 — Shared limits for the direct JCloudFront search — 2026-12-30
+
+All employees search through one JCloudFront service account, so its limits now apply to the whole
+Hub. After HTTP 429 nobody calls the API until the pause ends, and one employee can start a limited
+number of calls per 10 minutes; saved answers are still served and an interrupted search continues.
+"Load more" survives a reload of unchanged data, internal errors leave a fixed line in the log, and
+a password or client secret shorter than 8 characters keeps the search off. Adds migration 0024.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2640).
+
+## ACL-3638 — Five more browser tests no longer fail at random — 2026-12-30
+
+One product fix: saved publish jobs coming from the server while the page was still loading raised
+"cbFormKey is not defined"; they are now taken up once the page is whole. In the tests: the drawer helper
+also waits for the card check and the redraw it causes, the publish button test waits for that check before
+it disables the button, and the Home duplicate test waits for the answer to its request.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2638).
+
+## ACL-3633 — Company traffic lists the accounts without spend — 2026-12-30
+
+Company traffic knew other buyers' accounts only from spend. The Hub has a new read-only route,
+`GET /v1/company-accounts`: every active signed-in person gets the assigned accounts with their country, without
+addresses, roles or profile data. `GET /api/company-traffic` adds `accounts_without_spend`: the accounts that have
+no traffic in the chosen period, once per buyer and with the countries set in ACM. An old or silent Hub gives `available: false` and changes nothing else.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2633).
+
+## ACL-3628 — Read the campaigns, ad sets and ads of one account — 2026-12-30
+
+`GET /api/company-traffic/account` returns the contents of any account of the company feed as three flat lists whose
+numbers add up to the account. The own account is joined with the saved campaign list (budgets, on/off); for another
+buyer the campaign names come from the Hub build history, and an ad set with no certain campaign has no name.
+When the Hub cut its list, `names` is "incomplete" and only names proven by the campaign id of the statistics are
+given. An own saved item that can have traffic not shown on it is `unsure`: without traffic of its own its numbers are
+unknown, not 0. Read-only: no Meta call and no profile. The screen does not use it yet.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2628).
+
+## ACL-3626 — Home: Check instead of Too early and Keep — 2026-12-30
+
+Company traffic marks a campaign Raise, Stop or Check, or not at all. Check is new: neither Raise nor Stop, and CPL
+above the country's `max_cpl` in `config/benchmarks.json`. It needs no CPA goal, and the Board card says why, for
+example "CPL $31 is above the $25 limit". Raise and Stop keep their limits. A campaign the saved list shows as stopped
+has no mark. The Board has a Check column, a second click on a pressed button shows all campaigns, and My campaigns
+below reads as before. `GET /api/company-traffic` now returns `max_cpl` for every country and `judged` and `early` for
+every row.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2626).
+
+## ACL-3623 — Hub searches JCloudFront landings through the direct API — 2026-12-30
+
+ACM Hub reads stocks, landings and landing cards from the JCloudFront API itself and no longer calls
+the MCP server. Search rules, grouping and the answer format are unchanged. Large searches continue
+over several requests and keep their progress in the Hub database. The search stays off until the
+Hub gets its own read-only JCloudFront access.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2623).
+
+## ACL-3619 — Expand all and Collapse all in My campaigns — 2026-12-30
+
+My campaigns on Home opened with the campaigns of every account shown, and they could only be closed one account at a
+time. Expand all and Collapse all next to the account filters now do it for every account. Collapse all also closes the
+lists opened with Ads; Expand all does not open them, so it never asks Meta for a read. The last choice is kept in the
+browser, and one account still opens and closes by itself.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2619).
+
+## ACL-3614 — Four tests no longer fail at random — 2026-12-30
+
+Only tests changed; the product behaved correctly. The drag test waits for the delayed redraw of the
+builder tree before it takes a handle. The log out test records whether the other tab is already covered
+when the log out message reaches it, because that state ends when the tab reloads. The LP duplication polling tests move the fake clock only after the
+previous answer is in. The upload helper tests wait for the job to finish, with an upper limit.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2614).
+
+## ACL-3613 — Builder: the archive refusal stays after the tree is redrawn — 2026-12-30
+
+The archive message lived only in the DOM of the Builder's bottom block, so a redraw
+of the tree (120 ms after a change) could replace the block and wipe the progress or
+the refusal. The message is now kept for the workspace buyer and the campaigns of the
+attempt and put back after every redraw. A new attempt replaces it; it is dropped for
+another buyer, once all of them are gone, or when they are no longer in the state the
+message describes (changed from another tab). The "Archive selected" button of a block
+rebuilt during the request is enabled again after the answer.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2613).
+
+## ACL-3612 — Company traffic shows Leads, CR, Net Deposit and PV instead of Result — 2026-12-30
+
+The Result column was empty on most rows. The list now shows, on the total, country, account and campaign rows, the
+leads, the conversion rate (FTDs / Leads), the net deposit of the period and PV (net deposit / FTDs). A missing divisor
+gives a dash, amounts in different currencies are not added up, and no amount is cut on narrow screens.
+A stopped campaign without spend and FTDs stays out of the list and the number of campaigns, but its late leads and the
+money its players pay in or take out are in the sums of its account, country and the total. An account or a country with
+only such campaigns has its own row marked "stopped", so the rows add up. An advice filter leaves them out. CPL of the
+tiles counts the late leads too, so it equals CPL of the list.
+`GET /api/company-traffic` now returns `net` for every row: the net deposit of the period in the currency of the row.
+Amounts and buttons also fit at 1366 and 1440 with a font wider than Segoe UI, as on Linux.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2612).
+
+## ACL-3603 — Accounts follow the signed-in person, not the computer — 2026-12-29
+
+The application no longer remembers who used a computer first. After any sign-in the accounts, countries, removed
+accounts, drafts, publish history and jobs on screen are those of the signed-in person; signed out there is no list. Each
+further person has an own folder `people/<hash>` in the settings folder, and the first person's files stay where they are.
+A running job keeps the files of the person who started it and is not shown to another one.
+Every account change goes to the Hub at once: a new account with its Multilogin profile, folder, slot and ad account
+number, and a change of an existing one through `POST /v1/my-accounts/binding`. Without the Hub the person's own last list
+stays, the change waits, and the account is marked "not saved to the Hub yet".
+On an existing computer the first sync saves the accounts nobody has in the Hub. Accounts of other people are not moved:
+their rows go to `accounts_not_moved.json` and the person sees who has them. Replaces the ACL-2901 upload of the whole map.
+When the Hub has an account without its connection details and this computer knows them, only the empty fields are sent;
+a different Hub value is never replaced and is reported. An empty Hub value erases nothing on the computer.
+Before its first change the new version keeps a copy of the old work files in `people/before` (no credentials), and
+everybody except the owner of the settings folder gets their part from it, so the order of sign-ins does not matter.
+Accounts nobody has are saved in the Hub for the person who was signed in at the update, and on a computer nobody was ever
+signed in on for the first person who signs in (ACL-2901): one line names them. If somebody worked there before and it is
+not known who, a person gets the details of the accounts the Hub already gives them, and the free ones stand in one line
+with "Add to my accounts", which saves them with their profile, ad account, proxy and tracking link; the line stays until
+the person adds or dismisses it. Accounts waiting in another person's queue stay theirs. Drafts, publish history, statuses, goals, rules and landing page requests come too.
+The report in memory belongs to one person. A page of somebody who is not signed in any more cannot change anything: the
+app says so and offers to reload, so typed text can be copied first. Jobs are stopped only by the person who started them.
+Signed out, accounts cannot be added or changed: the control says "Sign in with Google to add accounts." with a Sign in
+button, and nothing is stored. A computer without the Hub works as before. Accounts an earlier version stored while signed
+out go to nobody: they are kept in `accounts_not_moved.json` and stand in the same line. When Google signed the person in
+and the Hub did not, the app says "Could not reach the ACL Hub. Try again." and asks the Hub again without a new sign-in.
+The one-time change does not bring back a country the person removed on another computer. While the Hub does not
+answer about those countries, the person sees the accounts the Hub gives them and one line that some accounts of this
+computer are still waiting. A dismissed line does not come
+back for the person who dismissed it. When the old files cannot be copied (a locked file, a full disk), nothing changes,
+one line at the bottom of the page names the reason and what to do, and every sync tries again. The support bundle hides
+the account details of everybody who used the computer; if one of those files cannot be read, it has no logs and says so.
+Rollback: an older version ignores `people/` and shows the first person's list in the settings folder to whoever signs in.
+After the next update the other people have their own lists again. What the older version wrote into the settings folder
+for another person stays in the first person's list on that computer until it is removed there. An older version also
+uploads that folder's list for a person who has nothing in the Hub yet. So on a computer used by several people, sign in
+as the first person before a rollback.
+No Hub change or migration. Web is unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2603).
+
+## ACL-3596 — Company traffic groups campaigns by account — 2026-12-29
+
+A long campaign name hid the account after it. In each country the campaigns now stand under an account row per account
+and buyer, with its spend, FTDs, CPL, CPA and campaigns to raise and stop; own accounts come first. Accounts start
+closed and open by click or keyboard; a chosen result shows its accounts opened. 25 accounts and 25 campaigns are shown
+before "Show N more", and the rows of a long table follow the first screen in idle portions. Ticking the only team in Teams now filters to its buyers.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2596).
+
+## ACL-3555 — Raise budget, stop and duplicate on Home — 2026-12-28
+
+- Every launch row and card of Home has its actions. Own campaigns: Raise budget, Stop, Duplicate. Other buyers': only
+  Duplicate; the server refuses budget and stop for them.
+- Raise budget and Stop use the existing campaign commands with their preview, confirmation and result. A row is matched
+  to Meta only when the saved campaign list of the account has exactly one ad set of that name; otherwise nothing changes
+  and the row offers to open the account.
+- Duplicate asks for one of your own accounts and opens a Builder card from the saved ACM build, else the composition
+  collected from Meta, else the statistics. Missing fields are highlighted and listed. A creative file is chosen only on
+  an exact library match; otherwise the field shows the original name and the file is picked from the list.
+- Review fixes: an unsure account or a renamed object is not changed; a raise is checked against the budget Meta reports;
+  both parts of Home and the campaign tree follow the same saved state; a failed read of saved builds says so.
+- Owner feedback: the Builder covers Company traffic and never rearranges it; countries and campaigns with neither spend
+  nor FTDs are left out; "$-0" is "$0".
+- Speed: moving the Builder no longer restyles and repaints the whole page, and a country shows its first 25 campaigns
+  (own ones first) with "Show N more".
+
+## ACL-3600 — Web: any buyer can renew an expired Multilogin sign-in into the same workspace — 2026-12-29
+
+On the Web every active person can now use "Sign in again" when the Multilogin sign-in is expired, about to
+expire or refused. For a buyer or team lead the server saves it only into the workspace already connected, and
+only the sign-in changes. A first connection, a workspace switch, a pasted token, disconnect and repair stay
+admin-only. The server log says who renewed which connection. The Web no longer shows the Multilogin login
+email in the connection status. Desktop is unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2600).
+
+## ACL-3592 — Web: a person can remove accounts that are not assigned to them — 2026-12-29
+
+Removing an account that is not assigned to you now takes it out of your countries, Available accounts and the
+Accounts list, one at a time or several; assignments and other people's lists do not change. The server also accepts
+such a removal for an account that stands only in your own countries. A removed account stays removed also when it
+was stored under another spelling of its name. A refusal is shown next to the button.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2592).
+
+## ACL-3591 — Web: an admin's Multilogin sign-in reaches everybody — 2026-12-29
+
+On the Web, sign-in, saving a token, disconnecting and slot repair now change the shared team settings
+(`shared/.env`), and a personal copy of a Multilogin connection value no longer counts. Running workspaces pick
+up the change without a restart. Desktop is unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2591).
+
+## ACL-3554 — Home shows the whole company's traffic — 2026-12-28
+
+Home starts with Company traffic: a tile for every buyer and, below, the launches of the selected statistics by country
+(List) or as three columns to raise, stop and duplicate (Board). Market, team and buyer filters, the tiles and the
+advice buttons work in the browser on one loaded answer. Edit goals opens the shared goals editor. "My campaigns" keeps
+your own accounts in one table lined up with it, with their launches under each account, and does not change with the
+filters above. "You vs Others", the other buyers' account blocks and the My Goals tiles left Home.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2554).
+
+## ACL-3511 — BI deposits push sends its own User-Agent — 2026-12-28
+
+`scripts/acl_hub_bi_push.py` sent the default Python User-Agent, which Cloudflare
+rejects with HTTP 403 (error 1010) before the request reaches the telemetry hub, so
+the reports bot showed no deposits (FTD). Every part of the push now carries
+`User-Agent: acl-hub-bi-push/1`. The BI query, payload and hub Worker are unchanged.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2511).
+
+## ACL-3593 — Team leads' buyer lists appear in the Teams filter — 2026-12-29
+
+The Teams filter of Company traffic was empty when no explicit team had been created. `GET /v1/company-teams` now
+also returns "<lead name>'s team" for every active team lead who leads no active explicit team and has at least one
+active buyer on the watch list: the lead and those people. It is a filter only: no access rule changes, nothing is
+written, no migration. Needs the Hub deployment.
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2593).
+
+## ACL-3510 — Hub bot: /operator report — 2026-12-28
+
+`/operator <name> [today|yesterday|all|YYYY-MM-DD]` shows one operator by buyer:
+campaigns, accounts and FTD by deposit day, month to date by default. When an
+account is not in BI, this report, /mtd, /alltime, /yesterday and the digest now
+take the buyer from the latest active ACM assignment. FTD rows
+without a CM_ID go to the same buyer as the account's campaigns. Unassigned accounts stay under "?".
+[Task](https://github.com/maragents/adopy-campaing-launcher/issues/2510).
+
+## ACL-3521 — Web: each person's own Google Drive — 2026-12-24
+
+On the Web version a person can press Connect Google Drive in the creative picker and use pictures and videos from the
+folders shared with them. Access is read-only and belongs to that person only. A draft keeps the exact file: a replaced,
+renamed or no longer shared one must be picked again. Off until the site's Google OAuth client is placed on the server.
+Desktop does not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2521).
+
+## ACL-3501 — Meta targeting searches ask for English names — 2026-12-23
+
+ACL looks up languages, countries and interests by their English names, but Meta could answer in the language of the
+Facebook profile. "Spanish" then had no match and was dropped, so the ad set ran without a language restriction. Every
+targeting search now asks for English names. Matching rules did not change.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2501).
+
+## ACL-3431 — Web: Log out — 2026-12-23
+
+Log out sits beside the email and role in Web. It saves drafts first, ends this browser's sign-in on the gateway and
+goes to the Cloudflare Access sign-out. Other tabs of the same browser hide their data and reload, and Back asks the
+server again. Builds keep running, drafts stay. Desktop has no such button.
+[Task](https://github.com/MojoTheApe/adopy-campaing-launcher/issues/2431).
+
 ## ACL-3559 — Composition of campaigns that were not published from ACM — 2026-12-28
 
 After a refresh that a person started, ACM also reads what the account's campaigns without a saved ACM composition

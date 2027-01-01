@@ -186,9 +186,9 @@ def _same_label(a, b) -> bool:
 
 
 def _config_dir() -> Path:
-    from config.paths import get_local_config_dir
+    from config.paths import get_local_config_dir, person_dir
 
-    return Path(get_local_config_dir())
+    return Path(person_dir(get_local_config_dir()))
 
 
 def read_map(path: Path) -> tuple[list[str], list[dict]] | None:
@@ -629,7 +629,7 @@ def _move_server_state(pair: dict) -> None:
         if not isinstance(state, dict):
             return
         changed = False
-        for field, value in (("names", pair["keep"]), ("sync_hidden", pair["keep"]),
+        for field, value in (("names", pair["keep"]), ("removed", pair["keep"]), ("sync_hidden", pair["keep"]),
                              ("placed", user_accounts._name_key(pair["keep"]))):  # noqa: SLF001
             items = state.get(field)
             if not isinstance(items, list) or not any(_same_label(i, pair["drop"]) for i in items):

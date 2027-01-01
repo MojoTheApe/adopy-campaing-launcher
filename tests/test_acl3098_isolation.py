@@ -207,8 +207,10 @@ def test_web_sync_expired_key_never_opens_google_session(monkeypatch, tmp_path):
 
 def test_web_sync_never_seeds_the_hub_from_a_machine_map(monkeypatch, tmp_path):
     ua, _ = _web_child(monkeypatch, tmp_path)
+    from src.web import account_move
+
     calls: list = []
-    monkeypatch.setattr(ua, "_seed", lambda *a, **k: (_ for _ in ()).throw(AssertionError("seed in web mode")))
+    monkeypatch.setattr(account_move, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("seed in web mode")))
     out = ua.sync(http=_hub_http(calls, accounts=[]), token_provider=lambda: "")
     assert out["status"] == "updated"
 

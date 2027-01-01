@@ -113,7 +113,7 @@ def rows_of(pg):
     return pg.locator("tr.aov-row").count()
 
 
-def test_open_stays_in_account_cell_and_the_x_shares_one_column(rig):
+def test_open_and_the_x_share_the_actions_column(rig):
     _srv, make = rig
     for width in (1280, 1000):
         pg = make(width)
@@ -125,11 +125,11 @@ def test_open_stays_in_account_cell_and_the_x_shares_one_column(rig):
         assert opens.count() == 2                             # у аккаунта без профиля Open нет
         olefts = [opens.nth(i).bounding_box()["x"] for i in range(2)]
         assert max(olefts) - min(olefts) < 1, olefts
-        for acc in (SHORT, LONG):                             # крестик правее заметки, Open левее цифр
+        for acc in (SHORT, LONG):                             # ACL-3554: Open и крестик вместе, правее заметки
             t = pg.locator(f'[data-aov-takeout="{acc}"]').bounding_box()
             o = pg.locator(f'[data-aov-open="{acc}"]').bounding_box()
             n = pg.locator(f'tr.aov-row:has([data-aov-takeout="{acc}"]) td.aov-note').bounding_box()
-            assert t["x"] >= n["x"] + n["width"] - 1 and o["x"] < n["x"]
+            assert o["x"] >= n["x"] + n["width"] - 1 and t["x"] >= o["x"] + o["width"] - 1
             assert t["height"] <= 26 and o["height"] <= 26    # узкая строка: обе кнопки по 24px
         assert not pg.errors
 

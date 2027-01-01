@@ -720,6 +720,27 @@ for a buyer. ACM Web searches all connected slots, verifies the folder and
 repeats the lookup at confirmation. Hub checks the signed result.
 Desktop keeps its existing connection panel.
 
+### Home: Company traffic
+
+The List view groups the campaigns of each country by account, one group per
+account and buyer: own accounts first, then by spend. An account row shows its
+buyer, spend, FTDs, CPL, CPA and how many campaigns to raise and to stop.
+Accounts start closed. Choosing Raise, Stop or Check shows only the
+matching accounts, opened; choosing it again shows all campaigns. A country shows 25 accounts and an account 25
+campaigns before "Show N more"; totals count everything. The browser builds the
+groups from the rows it already has. A long table shows its first screen at once
+and builds the rest in idle portions right after, or at once before printing.
+Under a chosen result an account can be closed and opened again; choosing a
+result opens them all, and what was opened under All campaigns is kept.
+A campaign has one of three marks or none. Raise: CPA at or below the goal and
+at least 3 FTDs. Stop: no FTDs, or CPA more than 30% above the goal. Both need
+spend of at least two goals. Check: neither of them, and CPL above the
+country's `max_cpl` in `config/benchmarks.json`, with or without a CPA goal;
+the card says why. No mark without an ad set match, in another currency than
+USD, or for a campaign the saved list shows as stopped.
+Ticking the only team in Teams filters to its buyers; ticking all of several
+teams means no team filter.
+
 ### Web Campaign Builder Generate
 
 The gateway's approved shared environment must explicitly select the PROD LP
