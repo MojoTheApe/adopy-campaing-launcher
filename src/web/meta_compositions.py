@@ -93,6 +93,12 @@ def _remember(section: str, values: dict) -> None:
         paths._atomic_write(path, json.dumps(data, ensure_ascii=False).encode("utf-8"))  # noqa: SLF001
 
 
+def _shared_strategy(adsets: list[dict]) -> str:
+    """ACL-3693: стратегия, одна у всех ad set кампании; разные или пустая хоть у одного - ""."""
+    found = {str(s.get("bid_strategy") or "") for s in adsets}
+    return found.pop() if len(found) == 1 else ""
+
+
 def signatures(snap: Any) -> dict[str, str]:
     """{campaign id: what the refresh list says about it}: changes when the campaign, an ad set or an ad changes."""
     if not all(snap.steps.get(s) in ("ok", "truncated") for s in ("campaigns", "adsets", "ads")):
@@ -101,6 +107,12 @@ def signatures(snap: Any) -> dict[str, str]:
     for obj in (*snap.adsets, *snap.ads):
         if obj.get("campaign_id") in parts:
             parts[obj["campaign_id"]].append(f"{obj['id']} {obj.get('updated_time', '')}")
+    # ACL-3693: прочитанные раньше кампании со ставкой на ad set записаны без стратегии. Метка меняет подпись только
+    # им: они читаются ещё раз, а новый build_id заменяет на хабе прежнюю запись.
+    for c in snap.campaigns:
+        shared = _shared_strategy([s for s in snap.adsets if s.get("campaign_id") == c["id"]])
+        if not c.get("bid_strategy") and shared not in ("", "LOWEST_COST_WITHOUT_CAP"):
+            parts[c["id"]].append(f"bid {shared}")
     return {cid: hashlib.sha256("|".join(sorted(p)).encode()).hexdigest()[:20] for cid, p in parts.items()}
 
 
@@ -367,7 +379,7 @@ def _creative(ad: dict, missing: list[str], where: str) -> tuple[dict, str, str,
 
 
 def _record(account: str, act: str, currency: str, sig: str, campaign: dict, adsets: list[dict],
-            ads: list[dict], locales: dict, files: dict, library: Any) -> dict:
+            ads: list[dict], locales: dict, files: dict, library: Any, all_sets: bool = True) -> dict:
     missing: list[str] = []
     hosts: set[str] = set()
     cid = str(campaign["id"])
@@ -378,6 +390,11 @@ def _record(account: str, act: str, currency: str, sig: str, campaign: dict, ads
     if amount is None:
         missing.append("budget")
     bid = str(campaign.get("bid_strategy") or "")
+    if not bid:
+        # ACL-3693: с бюджетом на ad set стратегия хранится там. Не все ad set прочитаны или расходятся - не угадываем.
+        bid = _shared_strategy(adsets) if all_sets else ""
+        if not bid:
+            missing.append("bid_strategy")
     objective = str(campaign.get("objective") or "")
     if objective != "OUTCOME_LEADS":
         missing.append("objective")
@@ -637,7 +654,7 @@ def collect(open_client: Any, act: str, snap: Any, ids: list[str], go: Any = lam
                 continue
             try:
                 record = _record(snap.account, act, snap.currency, sigs[cid], _dict(own_sets[0].get("campaign")),
-                                 own_sets, own_ads, locales, files, library)
+                                 own_sets, own_ads, locales, files, library, "adsets" not in short)
                 record["missing_fields"] += [f"{name}.incomplete" for name in short]
                 if br.save_collected(record):
                     done[cid] = sigs[cid]
