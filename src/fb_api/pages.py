@@ -124,13 +124,18 @@ def record_counts(merged: MergedPages, *, where: str, started: float | None = No
         pass
 
 
-def check_usable(client: Any, page_id: str, name: str = "", *, act: str = "", link: str = "") -> str:
-    """Meta must accept this Page in a validate-only creative for the actual account."""
-    from src.fb_api.graph import GraphError, WritesBlocked
+def check_usable(client: Any, page_id: str, name: str = "", *, act: str = "", link: str = "",
+                 raise_restricted: bool = False) -> str:
+    """Meta must accept this Page in a validate-only creative for the actual account.
+
+    ACL-3135: with `raise_restricted` a restricted Page stays a GraphError, so the caller keeps the subcode."""
+    from src.fb_api.graph import PAGE_RESTRICTED_SUBCODE, GraphError, WritesBlocked
 
     try:
         got = client.validate_page(act, page_id, link)
     except GraphError as exc:
+        if raise_restricted and exc.subcode == PAGE_RESTRICTED_SUBCODE:
+            raise
         return f"Meta did not prove the Page is usable for this ad account ({exc})"
     except WritesBlocked as exc:
         return f"Page validation is blocked by an unresolved earlier write ({exc})"

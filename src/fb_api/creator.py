@@ -59,7 +59,7 @@ from src.fb_api import name_receipt as _nr
 from src.fb_api import operation_journal as _oj
 from src.fb_api import pages as _pg
 from src.fb_api.telemetry import mask_id as _mask_id, scrub
-from src.fb_api.graph import AuthRequired, FormPhotoRefused, GraphClient, GraphError, GraphStop, NotSent, PageFailed, RuploadLost, WritesBlocked, WriteUnknown, graph_signal, is_auth_required, normalize_act
+from src.fb_api.graph import AuthRequired, FormPhotoRefused, GraphClient, GraphError, GraphStop, NotSent, PageFailed, PAGE_RESTRICTED_SUBCODE, RuploadLost, WritesBlocked, WriteUnknown, graph_signal, is_auth_required, normalize_act
 from src.fb_api.graph import REJECTION_SUBCODES as _REJECTION_SUBCODES
 from src.fb_api.graph import FILE_REFUSAL_SUBCODES as _FILE_REFUSAL_SUBCODES
 
@@ -1479,6 +1479,8 @@ class AccountFacts:
     #: ACL-3043: предупреждение о состоянии кабинета (ограничен / на проверке / статус неизвестен);
     #: пусто - кабинет активен. Строка `account_active` Check plan и `warnings` публикации.
     status_note: str = ""
+    #: ACL-3135: Pages Meta refused as restricted from advertising in this job; "Automatic" skips them.
+    restricted_pages: set[str] = field(default_factory=set)
 
     def ensure_profile(self) -> None:
         """Дочитать Страницы профиля один раз (только чтение). Без загрузчика - ничего."""
@@ -1626,9 +1628,16 @@ def resolve_page(plan: CampaignPlan, facts: AccountFacts) -> list[str]:
                             f"this ad account can advertise from ({len(facts.pages)} found). "
                             "This account cannot advertise using that Page. Refresh pages and choose again.", key="page_unavailable")
     elif facts.pages:
-        plan.page_id = facts.pages[0]
+        # ACL-3135: skip a Page refused earlier in this job; with none left, Meta answers for the first one.
+        # Not for Instant Forms: the form belongs to a Page and the session pins one Page for form writes.
+        refused = set() if any(s.instant for s in getattr(plan, "ad_sets", [])) else facts.restricted_pages
+        plan.page_id = next((p for p in facts.pages if p not in refused), facts.pages[0])
         plan.page_source = "account default"
-        notes.append("Automatic Facebook Page: the first available page of this ad account is used"
+        skipped = [p for p in facts.pages[:facts.pages.index(plan.page_id)] if p in refused]
+        named = lambda p: f'"{facts.page_names[p]}" ({p})' if facts.page_names.get(p) else f"({p})"  # noqa: E731
+        notes.append(f"Automatic Facebook Page: {', '.join(map(named, skipped))} skipped, restricted from "
+                     f"advertising; {named(plan.page_id)} is used" if skipped else
+                     "Automatic Facebook Page: the first available page of this ad account is used"
                      if facts.page_source_of(plan.page_id) == _pg.SOURCE_ACCOUNT else
                      "Automatic Facebook Page: the ad account has no Pages of its own; "
                      "the first Page of the profile (with advertise rights) is used")
@@ -5570,9 +5579,12 @@ class CampaignCreator:
             out.failure = self._failure(plan, out, exc, kind=exc.kind)
         except GraphError as exc:
             self._reset_stale_facts(exc)
+            self._note_restricted_page(plan, exc)
             out.error, out.stop_kind = f"Meta refused: {_catalog.problem_line(exc)}{_lookup_note(exc)}", "graph_error"
             out.problems = [graph_problem(exc)]
             out.failure = self._failure(plan, out, exc, kind="graph_error")
+            if exc.subcode == PAGE_RESTRICTED_SUBCODE:
+                out.error = f"Meta refused: {out.failure.line()}"
         except WriteUnknown as exc:
             out.error, out.stop_kind = f"Write result unknown: {exc}", "unknown"
             out.failure = self._failure(plan, out, exc, kind="unknown")
@@ -5587,6 +5599,14 @@ class CampaignCreator:
         self._snapshot_operation(out)
         return out
 
+    def _note_restricted_page(self, plan: CampaignPlan, exc: GraphError) -> None:
+        """ACL-3135: remember the refused Page for the job and name it in the stop."""
+        if exc.subcode != PAGE_RESTRICTED_SUBCODE or not plan.page_id:
+            return
+        self.facts.restricted_pages.add(plan.page_id)
+        name = str(self.facts.page_names.get(plan.page_id) or "")
+        exc.page_label = f"\"{name}\" ({plan.page_id})" if name else f"({plan.page_id})"
+
     def _check_reviewed_ids(self, plan: CampaignPlan) -> None:
         """ACL-2353: Page и пиксель, выбранные сейчас («Automatic», «account default»), совпадают с показанными
         в ревью. Иначе стоп ДО первой записи: человек одобрял другое."""
@@ -5595,7 +5615,8 @@ class CampaignCreator:
         from src.web import publish_review
 
         problem = publish_review.ids_mismatch(self.reviewed, plan.name, page_id=plan.page_id,
-                                              pixel_id=plan.pixel_id)
+                                              pixel_id=plan.pixel_id,
+                                              restricted=self.facts.restricted_pages)
         if problem:
             raise CreationStopped(problem, kind="review_stale")
 
@@ -5801,8 +5822,17 @@ class CampaignCreator:
         cache = self.__dict__.setdefault("_profile_page_checks", {})
         key = (plan.act, pid, plan.link)
         if key not in cache:
-            cache[key] = _pg.check_usable(self.client, pid, self.facts.page_names.get(pid, ""),
-                                          act=plan.act, link=plan.link)
+            try:
+                cache[key] = _pg.check_usable(self.client, pid, self.facts.page_names.get(pid, ""),
+                                              act=plan.act, link=plan.link, raise_restricted=True)
+            except GraphError as exc:       # ACL-3135: only the restricted Page is raised
+                cache[key] = exc
+        if isinstance(cache[key], GraphError):
+            self._note_restricted_page(plan, cache[key])
+            err = PlanError(f"The Facebook Page {cache[key].page_label} is restricted from advertising. Use another "
+                            "Page or appeal for this Page: https://fb.me/PageAdRestricted. Nothing was created.")
+            err.subcode, err.page_label = PAGE_RESTRICTED_SUBCODE, cache[key].page_label
+            raise err
         if cache[key]:
             raise PlanError(f"The Page {name!r} ({pid}) belongs to the profile, not to this ad account, and "
                             f"cannot be used for ads here: {cache[key]}. Choose another Page or add this Page "
