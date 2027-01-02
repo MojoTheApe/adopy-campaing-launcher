@@ -174,9 +174,18 @@ def leave_signed_out(email: str, hub: "dict | None") -> set[str]:
     def places(row: dict) -> list[dict]:
         return _links_of(links, present, [row["account_name"]])
 
+    foreign = _listed_here()        # ACL-3755: all is read before the first write
     if saved := [r for r in rows if r["account_name"] in new_rows] + only_queued:
-        set_aside([{"person": "", "reason": "signed_out", "row": r, "links": places(r)} for r in saved])
-    owned = _owned(list(dict.fromkeys(present + new + also)), mine, _listed_here())
+        # ACL-3755: a run that stopped later on (a busy file) has kept these rows already.
+        kept = ua._load_json(_base() / LEFT_FILE, strict=True).get("entries")
+        done = [(e.get("row"), e.get("links")) for e in (kept if isinstance(kept, list) else [])
+                if isinstance(e, dict) and e.get("reason") == "signed_out"]
+        named = {row.get("account_name") for row, _links in done if isinstance(row, dict)}
+        # Строка только из очереди беднее строки карты: после `_drop` она та же самая запись.
+        if fresh := [r for r in saved
+                     if (r, places(r)) not in done and not (r in only_queued and r["account_name"] in named)]:
+            set_aside([{"person": "", "reason": "signed_out", "row": r, "links": places(r)} for r in fresh])
+    owned = _owned(list(dict.fromkeys(present + new + also)), mine, foreign)
     told = [n for n in dict.fromkeys(new + also) if n not in owned and hidden_accounts._key(n) not in hidden]
     own_folder = not signed_in.tag()
     if own_folder:
