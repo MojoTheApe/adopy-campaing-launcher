@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from config.paths import get_local_config_dir, machine_file_lock, _atomic_write
+from config.paths import get_local_config_dir, machine_file_lock, _atomic_write, _read_bytes_when_free
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +69,10 @@ class RequestConflict(ValueError):
 
 class JournalError(Exception):
     """Журнал нельзя прочитать или записать (диск полон, нет прав, замок): запись в Meta не уходит."""
+
+
+class JournalBusy(JournalError):
+    """Файл операции есть, но сейчас не читается (ACL-3749)."""
 
 
 class StageBusy(JournalError):
@@ -331,11 +335,11 @@ class OperationJournal:
     def _read_file(self, path: Path) -> dict | None:
         """Файл операции или None. Повреждённый - JournalError; чужая версия - JournalError с пометкой."""
         try:
-            raw = path.read_bytes()
+            raw = _read_bytes_when_free(path)
         except FileNotFoundError:
             return None
         except OSError as exc:
-            raise JournalError(f"operation journal cannot be read: {exc}") from exc
+            raise JournalBusy(f"operation journal cannot be read: {exc}") from exc
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
@@ -368,6 +372,8 @@ class OperationJournal:
             with machine_file_lock(path.with_suffix(".lock")):
                 try:
                     data = self._read_file(path)
+                except JournalBusy:
+                    raise                   # ACL-3749: занят - не «испорчен», в сторону не откладываем
                 except JournalError as exc:
                     if "unknown version" in str(exc):
                         # Файл новее нашего кода: не портим; начинаем заново в файле с суффиксом версии.

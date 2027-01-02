@@ -91,11 +91,18 @@ def _own(name: str) -> Path:
     return Path(paths.person_dir()) / name
 
 
-def _load_json(path: Path) -> dict:
+def _load_json(path: Path, *, strict: bool = False) -> dict:
+    """Нет файла или он испорчен - пусто. Занятый перечитываем (ACL-3749); `strict` - так и не прочитался: OSError."""
+    from config.paths import _read_bytes_when_free
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_bytes_when_free(path).decode("utf-8"))
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except OSError as exc:
+        if strict and not isinstance(exc, FileNotFoundError):
+            raise
+        return {}
+    except ValueError:
         return {}
 
 
@@ -196,7 +203,7 @@ def _forget_key(*, blocked: bool = False) -> None:
 
 def load_state() -> dict:
     """{'names': [...], 'etag': '...'}: какие аккаунты пришли с сервера и последний ETag."""
-    state = _load_json(_own(_STATE_FILE))
+    state = _load_json(_own(_STATE_FILE), strict=True)      # ACL-3749: занятый файл не «пустой»: его перепишут
     names = state.get("names")
     removed = state.get("removed", state.get("sync_hidden"))
     placed = state.get("placed")
@@ -226,7 +233,7 @@ def _write_state(names, etag, removed, signin_prompted, placed, hub, twins) -> N
     old = load_state()
     removed = old["removed"] if removed is None else removed
     # ACL-3720: no `hub` key until a list of the Hub was read: without it the next sync asks for the whole list.
-    known = hub is not None or "hub" in _load_json(_own(_STATE_FILE))
+    known = hub is not None or "hub" in _load_json(_own(_STATE_FILE), strict=True)
     _write_json(_own(_STATE_FILE), {
         "names": sorted(set(names), key=str.casefold), "etag": etag,
         "removed": sorted(set(removed), key=str.casefold),
@@ -845,6 +852,8 @@ def _flush_step(http: Http, key: str) -> dict:
     """ACL-3245: очередь Add на хаб — до слияния, чтобы снятие на хабе не спрятало только что добавленное."""
     try:
         return flush_pending(http, key)
+    except PendingSaveError:
+        raise                   # ACL-3749: очередь не прочиталась - без неё список не сливаем
     except Exception:  # noqa: BLE001 - очередь остаётся в файле, следующая синхронизация повторит
         log.warning("Hub add: sending queued accounts failed.", exc_info=True)
         try:
@@ -932,7 +941,7 @@ EDIT = "edit"
 _PENDING_FILE = "hub_pending_adds.json"
 #: The Hub takes this many removals in one request.
 REMOVE_PART = 500
-_pending_lock = threading.Lock()
+_pending_lock = threading.RLock()     # ACL-3749: испорченный файл откладывается под ним, читатели бывают и внутри
 #: Ответы хаба, после которых строку стоит слать снова: сеть, перегрузка, ключ просрочен (синхронизация его
 #: обновит), адреса ещё нет на хабе (хаб не обновлён).
 _RETRY_STATUSES = (0, 401, 404, 405, 408, 429)
@@ -967,23 +976,40 @@ def hub_name(names: Iterable[str], name: str) -> str:
     return found if _rule_split(found) and _rule_split(found) == _rule_split(name) else ""
 
 
-def _read_pending_file() -> dict:
-    """Содержимое файла очереди. Битый файл не затирается молча: он сохраняется рядом как .bad."""
-    path = _local(_PENDING_FILE)
-    if not path.is_file():
+def _parse_pending(path: Path) -> dict:
+    """Нет файла - пусто; ValueError - содержимое испорчено; OSError - не прочитался и после повторов."""
+    from config.paths import _read_bytes_when_free
+
+    try:
+        data = json.loads(_read_bytes_when_free(path).decode("utf-8"))
+    except FileNotFoundError:
         return {}
+    if not isinstance(data, dict):
+        raise ValueError("bad shape")
+    return data
+
+
+def _read_pending_file() -> dict:
+    """Содержимое файла очереди. Битый файл не затирается молча: он сохраняется рядом как .bad.
+
+    ACL-3749: занятый файл не битый и не пустой. Не прочитался (или битый не отложился) - PendingSaveError:
+    по такой «пустой» очереди никто ничего не отправит и не перепишет."""
+    path = _local(_PENDING_FILE)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return data
-    except (OSError, ValueError):
-        pass
-    try:
-        path.replace(path.with_suffix(".bad"))
-        log.warning("Hub add: the queue file was unreadable; it was kept as %s.", path.with_suffix(".bad").name)
-    except OSError:
-        log.warning("Hub add: the queue file is unreadable and could not be set aside.")
-    return {}
+        try:
+            return _parse_pending(path)
+        except ValueError:
+            pass
+        with _pending_lock:
+            try:
+                return _parse_pending(path)     # другой поток мог только что записать целый
+            except ValueError:
+                path.replace(path.with_suffix(".bad"))
+                log.warning("Hub add: the queue file was broken; it was kept as %s.", path.with_suffix(".bad").name)
+                return {}
+    except OSError as exc:
+        log.warning("Hub add: the queue file is busy or cannot be read (%s).", type(exc).__name__)
+        raise PendingSaveError(str(exc)) from exc
 
 
 def _rows_by_owner(data: dict, field: str) -> dict:
@@ -1465,7 +1491,10 @@ def take_attention(email: str) -> list[dict]:
     if not email:
         return []
     with _pending_lock:
-        data = _read_pending_file()
+        try:
+            data = _read_pending_file()
+        except PendingSaveError:
+            return []                           # покажутся в следующий раз
         attention = _rows_by_owner(data, "attention")
         everything = attention.pop(email, [])
         notes = [n for n in everything if n.get("reason") not in OFFERED]
