@@ -827,10 +827,24 @@ class ProfileSlots:
             name = (same_name_row(names, label) if label else "").lower()
             gone = [j for j, r in self._running.items()
                     if name and r.get("kept") and str(r.get("label") or "").strip().lower() == name]
-            leases = [self._running[j].get("lease_id") for j in gone]
-            for j in gone:
-                del self._running[j]
-            self._cond.notify_all()
+            leases = self._drop(gone)
+        return self._release_remote(gone, leases)
+
+    def release_profile_kept(self, profile: str) -> int:
+        """ACL-3739: профиль закрыт — его оставленные окна мест больше не держат."""
+        with self._cond:
+            gone = [j for j, r in self._running.items() if r.get("kept") and r["profile"] == profile]
+            leases = self._drop(gone)
+        return self._release_remote(gone, leases)
+
+    def _drop(self, gone: list[str]) -> list:
+        leases = [self._running[j].get("lease_id") for j in gone]
+        for j in gone:
+            del self._running[j]
+        self._cond.notify_all()
+        return leases
+
+    def _release_remote(self, gone: list[str], leases: list) -> int:
         if self._remote is not None:
             for lease_id in leases:
                 if lease_id:
