@@ -157,10 +157,11 @@
       }
       var act = chip.querySelector('.warm-act');
       // Одна кнопка на строку: открыть закрытый / закрыть поднятый дешбордом.
-      if (info.state === 'closed' || info.state === 'open') {
+      // ACL-3746: открытое окно, которое поднял дешборд (чтение), закрывается отсюда же.
+      if (info.state === 'closed' || info.state === 'open' && !info.closable) {
         act.hidden = false; act.textContent = 'Open'; act.setAttribute('data-do', 'open');
         act.title = 'Open this profile with automation and keep it open';
-      } else if (info.closable && (info.state === 'warm' || info.state === 'logged_out' || info.state === 'checkpoint')) {
+      } else if (info.closable && (info.state === 'open' || info.state === 'warm' || info.state === 'logged_out' || info.state === 'checkpoint')) {
         act.hidden = false; act.textContent = 'Close'; act.setAttribute('data-do', 'close');
         act.title = 'Close this profile (opened by the dashboard)';
       } else {
