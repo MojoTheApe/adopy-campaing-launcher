@@ -127,3 +127,79 @@ def test_a_web_binding_save_drops_the_older_waiting_value(signed, monkeypatch):
     flush(signed)
 
     assert values(signed, "folder_id")[ONE] == "f-new"
+
+
+def test_a_change_queued_between_an_add_and_its_edit_stays(signed, monkeypatch):
+    """The Hub already has the account, so the add is followed by an edit with the values read before the add."""
+    during(monkeypatch, "/v1/my-accounts/add",
+           lambda: ua.queue_pending(A, [{"account_name": ONE, "folder_id": "f-newest"}], edit=True))
+
+    ua.save_in_hub({"account_name": ONE, "folder_id": "f-new"}, {"folder_id": "f-new"}, edit=False)
+    flush(signed)
+
+    assert values(signed, "folder_id")[ONE] == "f-newest"
+
+
+def test_a_change_queued_while_the_fill_is_running_stays(signed, monkeypatch):
+    from config import paths
+    from src.web import hub_fill
+    from tests.test_acl3603_accounts_follow_the_person import write_map
+
+    write_map(paths.get_ad_account_map_path(), [{"account_name": ONE, "profile_id": "p-0", "page_id": "g-old"}])
+
+    def colleagues(*_args):                 # the fill has read the map and the queue, nothing is sent yet
+        ua.queue_pending(A, [{"account_name": ONE, "page_id": "g-newest"}], edit=True)
+        return []
+
+    monkeypatch.setattr(hub_fill, "_colleagues", colleagues)
+
+    hub_fill.run(signed, ua.load_key(), list(signed.rows[A].values()))
+    flush(signed)
+
+    assert values(signed, "page_id")[ONE] == "g-newest"
+
+
+def test_a_change_queued_while_this_computer_offers_its_accounts_stays(hub, computer, monkeypatch):
+    from tests.test_acl3603_accounts_follow_the_person import older_computer
+
+    folder = computer()
+    older_computer(folder, synced_by=A, key_of=A, rows=[{"account_name": ONE, "profile_id": "p-0", "page_id": "g-old"}])
+    during(monkeypatch, "/v1/my-settings",          # the rows of the map are read, the add is not sent yet
+           lambda: ua.queue_pending(A, [{"account_name": ONE, "page_id": "g-newest"}], edit=True))
+
+    sign_in(A)
+    flush(hub)
+
+    assert values(hub, "page_id")[ONE] == "g-newest"
+
+
+@pytest.mark.parametrize("newer_first", [True, False])
+def test_an_older_save_that_fails_late_does_not_come_back(signed, monkeypatch, newer_first):
+    """Two saves at once: the older request times out, before or after the newer one succeeded."""
+    real = ua._urllib_http
+
+    def http(method, url, headers, raw):
+        if url.endswith("/v1/my-accounts/binding") and b"f-old" in raw:
+            monkeypatch.setattr(ua, "_urllib_http", real)
+            if newer_first:
+                save(ONE, folder_id="f-new")
+                raise OSError("timeout")
+
+            def newer(*args):                           # the older one fails while the newer is on its way
+                if args[1].endswith("/v1/my-accounts/binding"):
+                    ua.remember_for_hub({"status": "offline", "email": A},
+                                        [{"account_name": ONE, "folder_id": "f-old"}], edit=True, mark=old)
+                return real(*args)
+
+            monkeypatch.setattr(ua, "_urllib_http", newer)
+            save(ONE, folder_id="f-new")
+            raise OSError("timeout")
+        return real(method, url, headers, raw)
+
+    old = next(ua._order)
+    monkeypatch.setattr(ua, "_urllib_http", http)
+
+    save(ONE, folder_id="f-old")
+    flush(signed)
+
+    assert values(signed, "folder_id")[ONE] == "f-new"

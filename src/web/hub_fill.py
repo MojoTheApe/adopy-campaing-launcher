@@ -113,6 +113,7 @@ def _from_profile(here: dict, there: dict, fields: dict) -> bool:
 def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> bool:
     """Send what the Hub lacks. False - some of it still has to be sent. `report` - tell the person about differences."""
     email = ua._email_of(key)
+    mark = next(ua._order)      # ACL-3733: before the map and the queue are read
     state = ua._load_json(ua._own(STATE_FILE))
     settled = {k: v for k, v in (state.get("settled") or {}).items() if isinstance(v, dict)}
     listed = [str(a.get("account_name") or "").strip() for a in accounts
@@ -150,14 +151,14 @@ def run(http: ua.Http, key: str, accounts: list, *, report: bool = False) -> boo
             todo.append((row, str(hub["account_name"]).strip(), fields))
     if aside:
         account_move.set_aside(aside)            # the Hub value replaces these in the map
-    complete = _send(http, key, email, todo, settled, notes) if todo else True
+    complete = _send(http, key, email, todo, settled, notes, mark) if todo else True
     ua.add_notes(email, notes)
     if json.dumps(settled, sort_keys=True) != before or (state.get("unfinished") or {}) != unfinished:
         _save({**state, "settled": settled, "unfinished": unfinished})
     return complete
 
 
-def _send(http: ua.Http, key: str, email: str, todo: list, settled: dict, notes: list) -> bool:
+def _send(http: ua.Http, key: str, email: str, todo: list, settled: dict, notes: list, mark: int) -> bool:
     others = _colleagues(http, key, email)
     if others is None:
         return False
@@ -176,7 +177,7 @@ def _send(http: ua.Http, key: str, email: str, todo: list, settled: dict, notes:
         parts = [fields] if fields else []
         while parts:
             part = parts.pop(0)
-            answer = ua.edit_in_hub({"account_name": hub_name, **part}, http)
+            answer = ua.edit_in_hub({"account_name": hub_name, **part}, http, mark=mark)
             if answer["status"] == "ok":
                 continue
             if answer["status"] != "refused":    # no answer, or the row changed at the same moment

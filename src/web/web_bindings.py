@@ -63,6 +63,7 @@ def _moves(row: dict, fields: dict) -> bool:
 
 def save(name: str, values: dict) -> dict:
     """Save binding fields of one account in scope; an account the person does not have is added first."""
+    mark = next(user_accounts._order)       # ACL-3733: the values are this old
     fields = {k: str(values.get(k) or "").strip() for k in FIELDS if str(values.get(k) or "").strip()}
     row = _own_row(name)
     if row and auth._text(row.get("account_name")).lower() != name.strip().lower() and _moves(row, fields):
@@ -71,7 +72,6 @@ def save(name: str, values: dict) -> dict:
     kept, note = (row["account_name"], {}) if row else _claim(name, fields.get("country", ""))
     if fields:
         _actor, key = auth._named_key()
-        mark = next(user_accounts._order)
         status, data = my_buyers._call(my_buyers._transport(), "POST", "/v1/my-accounts/binding", key,
                                        {"account_name": kept, "fields": fields})
         data = data if isinstance(data, dict) else {}
