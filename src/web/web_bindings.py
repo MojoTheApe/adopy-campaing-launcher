@@ -71,6 +71,7 @@ def save(name: str, values: dict) -> dict:
     kept, note = (row["account_name"], {}) if row else _claim(name, fields.get("country", ""))
     if fields:
         _actor, key = auth._named_key()
+        mark = next(user_accounts._order)
         status, data = my_buyers._call(my_buyers._transport(), "POST", "/v1/my-accounts/binding", key,
                                        {"account_name": kept, "fields": fields})
         data = data if isinstance(data, dict) else {}
@@ -87,6 +88,7 @@ def save(name: str, values: dict) -> dict:
                 raise auth.Denied(400, f"The Hub refused these values ({data.get('error') or 'invalid'}).")
             raise auth.Denied(403 if status in (401, 403) else 503, "The Hub did not save this account. Try again.")
         saved = data["row"]
+        user_accounts.superseded(user_accounts._email_of(key), str(saved.get("account_name") or kept), fields, mark)
     else:
         saved = row or _own_row(kept) or {"account_name": kept}
     with user_accounts._lock:

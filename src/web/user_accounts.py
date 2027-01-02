@@ -1046,6 +1046,7 @@ def queue_pending(email: str, rows: list[dict], *, edit: bool = False) -> None:
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
         # ACL-3720: a queued name keeps its spelling, an edit has to reach exactly that account of the Hub.
         mine = {_exact(r["account_name"]): r for r in by_email.get(email, [])}
+        order = next(_order)
         for row in rows:
             clean = {**_add_row(row), "account_name": str(row.get("account_name") or "").strip()}
             key = _exact(clean["account_name"])
@@ -1058,6 +1059,8 @@ def queue_pending(email: str, rows: list[dict], *, edit: bool = False) -> None:
                 mine[key].pop(EDIT, None)
                 if edit and (not old or old.get(EDIT)):
                     mine[key][EDIT] = True       # an edit of an account that itself still waits stays an add
+                for field in ("", *(f for f in clean if f != "account_name")):     # "" - the row itself
+                    _queued[(email, _exact(mine[key]["account_name"]), field)] = order
         by_email[email] = list(mine.values())
         _write_pending_file(by_email, attention)
 
@@ -1073,6 +1076,53 @@ def waiting_for_others(email: str) -> set[str]:
     everything = _rows_by_owner(_read_pending_file(), "by_email")
     return {r["account_name"] for owner, rows in everything.items()
             if owner not in (UNSIGNED, _TOLD, (email or "").lower()) for r in rows if not r.get(EDIT)}
+
+
+#: ACL-3733: when each waiting value was put into the queue in this process: (owner, exact name, field) -> order.
+#: A value without an order was queued before the process started, so it is older than any save made now.
+_queued: dict = {}
+
+
+def superseded(email: str, name: str, fields: Iterable[str], mark: int, listed: "list[str] | None" = None) -> None:
+    """ACL-3733: the Hub has just saved `fields` of account `name`: the older waiting values of them are never sent.
+
+    `mark` - the order taken before the request: what was queued after it is newer and stays. `listed` - the names of
+    the Hub list, when known: another spacing of the name is the same account if the list says so. A waiting add of
+    this account turns into an edit, the Hub has the account now."""
+    email, fields = (email or "").lower(), set(fields)
+    owners = ([UNSIGNED] if _web_child() else []) + ([email] if email else [])
+
+    def same(row: dict) -> bool:
+        queued = str(row["account_name"]).strip()
+        if _exact(queued) == _exact(name):
+            return True
+        if listed is not None:
+            return listed_as(listed, queued) == name
+        return not row.get(EDIT) and _name_key(queued) == _name_key(name)     # an add goes out with single spaces
+
+    try:
+        with _pending_lock:
+            data = _read_pending_file()
+            by_email = _rows_by_owner(data, "by_email")
+            changed = False
+            for owner in owners:
+                kept = []
+                for row in by_email.get(owner, []):
+                    if not same(row):
+                        kept.append(row)
+                        continue
+                    at = (owner, _exact(row["account_name"]))
+                    left = {k: v for k, v in row.items() if k not in fields or _queued.get((*at, k), 0) > mark}
+                    waits = any(f in left for f in ADD_FIELDS[1:]) or _queued.get((*at, ""), 0) > mark
+                    new = {**left, EDIT: True} if waits else None
+                    changed = changed or new != row
+                    if new:
+                        kept.append(new)
+                by_email[owner] = kept
+            if changed:
+                _write_pending_file(by_email, _rows_by_owner(data, "attention"))
+    except PendingSaveError:
+        log.warning("Hub edit: could not drop the older waiting values of a saved account.")
 
 
 # -- ACL-3601: an account is added or removed ---------------------------------
@@ -1369,6 +1419,7 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
     if not email:
         return {"status": "no_key"}
     http = http or _urllib_http
+    own = since is None
     if since is None:           # the person's own Add, not the sending of something queued earlier
         since = next(_order)
         _act(me(), {_name_key(r.get("account_name")) for r in rows}, "add")
@@ -1391,6 +1442,11 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
                                                         **({"shared": True} if item.get("shared") is True else {}),
                                                         **({"similar_to": str(item["similar_to"])}
                                                            if item.get("similar_to") else {})}
+        if own:         # ACL-3733: only "added" saves the values; for "already_mine" the Hub keeps its own
+            for r in rows:
+                sent = _add_row(r)
+                if (out.get(_name_key(sent["account_name"])) or {}).get("status") == "added":
+                    superseded(email, sent.pop("account_name"), sent, since)
         added = [n for n, r in out.items() if r["status"] in ("added", "already_mine")]
         if added:
             gone = _since(me(), since, "remove")      # removed while this add was on its way: the removal wins
@@ -1413,10 +1469,11 @@ def similar_refusal(existing: str) -> str:
             "letter case")
 
 
-def edit_in_hub(row: dict, http: Http | None = None) -> dict:
+def edit_in_hub(row: dict, http: Http | None = None, *, waiting: bool = False) -> dict:
     """ACL-3603: POST /v1/my-accounts/binding - changed fields of an account the Hub already lists for this person.
 
-    The same answers as `add_to_hub`; the one result is `already_mine` (the Hub has the change)."""
+    The same answers as `add_to_hub`; the one result is `already_mine` (the Hub has the change). `waiting` - `row`
+    comes from the queue: what is sent is what still waits there right before the request."""
     key = load_key()
     email = _email_of(key) if key else ""
     if not email:
@@ -1427,17 +1484,24 @@ def edit_in_hub(row: dict, http: Http | None = None) -> dict:
     done = {"status": "ok", "email": email, "results": {_name_key(name): {"status": "already_mine"}}}
     if not fields:
         return done
+    mark = next(_order)
     try:
         # ACL-3720: the Hub finds the account by its exact name, so the name is taken from its list as it is there.
         status, _h, data = _get_my_accounts(http, key, "")
         rows = data.get("accounts") if status == 200 and isinstance(data, dict) else None
         if not isinstance(rows, list):
             return {"status": "offline", "email": email, "error": f"the hub answered HTTP {status}"}
-        spelled = listed_as([str(a.get("account_name") or "").strip() for a in rows
-                             if isinstance(a, dict) and not a.get("removed_at")], name)
+        listed = [str(a.get("account_name") or "").strip() for a in rows
+                  if isinstance(a, dict) and not a.get("removed_at")]
+        spelled = listed_as(listed, name)
         if spelled is None:
             return {"status": "refused", "email": email, "error":
                     "another account's name differs from it only in spaces, so the change was not sent"}
+        if waiting:             # ACL-3733: a newer save made meanwhile has taken its fields out of the queue
+            now = next((r for r in load_pending(email) if _exact(r["account_name"]) == _exact(name)), None)
+            fields = {k: v for k, v in _add_row(now or {}).items() if k != "account_name"}
+            if not fields:
+                return done
         status, _h, data = http("POST", hub_url() + "/v1/my-accounts/binding",
                                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                  "User-Agent": "acl-dashboard"},
@@ -1446,6 +1510,7 @@ def edit_in_hub(row: dict, http: Http | None = None) -> dict:
         log.info("Hub edit: hub is unreachable (%s).", type(exc).__name__)
         return {"status": "offline", "email": email, "error": "the hub did not answer"}
     if status == 200:
+        superseded(email, spelled, fields, mark, listed)
         return done
     code = str(data.get("code") or "") if isinstance(data, dict) else ""
     if status >= 500 or status in _RETRY_STATUSES or code == "stale":
@@ -1491,7 +1556,8 @@ def flush_pending(http: Http, key: str) -> dict:
     for r in rows:
         if r.get(EDIT) or (answer["status"] == "ok" and any(r.get(f) for f in SERVER_FIELDS if f != "country")
                            and (answer["results"].get(_name_key(r["account_name"])) or {}).get("status") == "already_mine"):
-            sent = edit_in_hub(r, http)          # the Hub has the account and keeps its values: send the change itself
+            # the Hub has the account and keeps its values: send the change itself
+            sent = edit_in_hub(r, http, waiting=True)
             if sent["status"] == "ok":
                 done.append(r["account_name"])
             elif sent["status"] == "refused":
