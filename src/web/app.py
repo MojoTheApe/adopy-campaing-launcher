@@ -7761,12 +7761,11 @@ async def account_map_patch(request: Request) -> JSONResponse:
 
         write_csv_atomic(map_path, fieldnames, rows)
 
-        # ACL-3601: saving or adding an account is "I want this one": a removal of it no longer stands.
         from src.web import user_accounts as _removals
 
-        _removals.restore([account_name, new_row["account_name"]])
-    except (BusyFileError, PendingSaveError):
-        raise                       # занят не сам файл карты: общий ответ `_busy_data`
+        # ACL-3755: порядок этого сохранения. От записи карты до этой строки нет `await`, поэтому всё, что
+        # сделано с аккаунтом дальше (удаление, новое сохранение), новее.
+        mark = next(_removals._order)
     except PermissionError:
         # Same class of bug fixed in /account-link-patch below: an unhandled
         # exception here previously made FastAPI's default 500 come back as
@@ -7782,15 +7781,34 @@ async def account_map_patch(request: Request) -> JSONResponse:
     answer = {"ok": True, "saved": new_row["account_name"]}
     if alias_warning:
         answer["warning"] = alias_warning
-    if getattr(request, "hub_sync", True):
-        changed = {f: new_row[f] for f in ("ad_account_id", "page_id", "page_name", "country", "multilogin_instance",
-                                           "folder_id", "profile_id") if str(data.get(f) or "").strip()}
-        # ACL-3245: новое подключение — и в хаб; ACL-3603: и изменение тоже
-        answer.update(await _hub_after_save(new_row, changed, new=existing_idx is None))
+    # ACL-3755: чтение файлов аккаунтов может ждать занятый файл, поэтому оно в потоке. Сохранения одного аккаунта
+    # идут в хаб по очереди, в порядке записи карты: более раннее не обгонит более позднее. Другие не ждут.
+    async with _save_turn(_removals._name_key(new_row["account_name"])):
+        try:
+            # ACL-3601: saving or adding an account is "I want this one": a removal of it no longer stands.
+            await asyncio.to_thread(_removals.restore, [account_name, new_row["account_name"]], since=mark)
+        except (BusyFileError, PendingSaveError):
+            raise                   # занят не сам файл карты: общий ответ `_busy_data`
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"Failed to save: {exc}"}, status_code=500)
+        if getattr(request, "hub_sync", True):
+            changed = {f: new_row[f] for f in ("ad_account_id", "page_id", "page_name", "country",
+                                               "multilogin_instance", "folder_id", "profile_id")
+                       if str(data.get(f) or "").strip()}
+            # ACL-3245: новое подключение — и в хаб; ACL-3603: и изменение тоже
+            answer.update(await _hub_after_save(new_row, changed, new=existing_idx is None, mark=mark))
     return JSONResponse(answer)
 
 
-async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
+#: ACL-3755: замок на аккаунт (asyncio.Lock пускает ждущих в порядке прихода); живёт, пока его кто-то держит или ждёт.
+_save_turns: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
+
+
+def _save_turn(key: str) -> asyncio.Lock:
+    return _save_turns.setdefault((asyncio.get_running_loop(), key), asyncio.Lock())
+
+
+async def _hub_after_save(row: dict, changed: dict, *, new: bool, mark: "int | None" = None) -> dict:
     """ACL-3245: одиночное подключение аккаунта создало строку карты — тот же вызов хаба, что у Add.
 
     Строка уже на машине; хаб не ответил или ключа нет — она ждёт в очереди. Занята другим байером — говорим, но
@@ -7799,9 +7817,11 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
 
     if not new and (not changed or not _uacc.signed_in.current()):
         return {}      # nothing for the Hub, or nobody has signed in: the first sign-in sends the whole list
-    mark = next(_uacc._order)       # ACL-3733: a save that fails late never replaces a newer one
+    mark = next(_uacc._order) if mark is None else mark      # ACL-3733: a save that fails late never replaces a newer one
     try:
-        edit = not new and _uacc.is_on_hub(row["account_name"])     # ACL-3752: reads files, may find them busy
+        edit = not new and await asyncio.to_thread(_uacc.is_on_hub, row["account_name"])     # reads files
+        if _uacc._removed_after(_uacc.me(), row["account_name"], mark):
+            return {}       # ACL-3755: removed while this save was waiting: nothing of it is sent
         hub_row = ({"account_name": row["account_name"], **changed} if edit
                    else {k: row.get(k, "") for k in _uacc.ADD_FIELDS})
         answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit, mark=mark))
