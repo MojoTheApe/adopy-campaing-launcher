@@ -215,6 +215,7 @@ def waits(email: str) -> bool:
     return bool(email) and _has_change(signed_in.label(_base()), signed_in.person_id(email))
 
 
+@ua.reads_rows
 def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> bool:
     """True when something changed here or in the Hub: the caller reads the list again. `told` - names the person was
     already told about in this sync."""
@@ -226,7 +227,6 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
     own_folder, claims = label["person"] == me, label["worker"] == me
     if not _has_change(label, me):
         return False
-    mark = next(ua._order)      # ACL-3733: before the rows are read
     with signed_in.settings_folder() if own_folder else signed_in.before_update():
         _path, columns, rows = _read_map()
         from src.web import account_links, hidden_accounts, user_settings
@@ -285,7 +285,7 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
         unsure += twins
         claim = [r for r in claim if r["account_name"] not in twins]
         added, later, taken, refused = _offer(http, list({
-            ua._name_key(r["account_name"]): r for r in reversed(claim)}.values())[::-1], mark)
+            ua._name_key(r["account_name"]): r for r in reversed(claim)}.values())[::-1])
         if added is None:
             return False
         if own_folder or claims:
@@ -324,20 +324,18 @@ def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> 
     return done
 
 
-def _offer(http: ua.Http, rows: list[dict], mark: int) -> tuple:
-    """(added, to repeat, [(row, holder)], [(row, reason)]); (None, ...) - the Hub did not answer for all of them.
-
-    `mark` - the order taken before `rows` were read (ACL-3733)."""
+def _offer(http: ua.Http, rows: list[dict]) -> tuple:
+    """(added, to repeat, [(row, holder)], [(row, reason)]); (None, ...) - the Hub did not answer for all of them."""
     added, later, taken, refused = [], [], [], []
     for i in range(0, len(rows), CHUNK):
         part = rows[i:i + CHUNK]
-        answer = ua.add_to_hub(part, http, mark=mark)
+        answer = ua.add_to_hub(part, http)
         if answer["status"] == "refused":        # one row the Hub cannot read refuses the whole request
             if len(part) == 1:
                 refused.append((part[0], answer["error"]))
                 continue
             for row in part:
-                one = _offer(http, [row], mark)
+                one = _offer(http, [row])
                 if one[0] is None:
                     return None, [], [], []
                 for total, got in zip((added, later, taken, refused), one):
@@ -460,6 +458,7 @@ def complete_offered(http: ua.Http, key: str, accounts: list) -> bool:
     return True
 
 
+@ua.reads_rows
 def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
     """The person chose the accounts of the line: save them in the Hub with their connection and show them.
 
@@ -486,7 +485,6 @@ def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
             return {"status": "offline"}
         active = [str(a.get("account_name") or "") for a in data["accounts"]
                   if isinstance(a, dict) and not a.get("removed_at")]
-        mark = next(ua._order)      # ACL-3733: before the rows are read
         source, local = _offered_rows(listed)
         others = set(_owned(source, list(ua.waiting_for_others(email))))
         owned = _owned(source, active, _listed_here(), _by_connection(local, data["accounts"], False))
@@ -495,7 +493,7 @@ def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
         taken = [(rows[ua._name_key(n)], WAITING) for n in listed if n in others]
         have = [n for n in listed if n not in others and n in owned]
         skip = {ua._name_key(n) for n in [*have, *(n for n in listed if n in others)]}
-        added, later, gone, refused = _offer(http, [r for name, r in rows.items() if name not in skip], mark)
+        added, later, gone, refused = _offer(http, [r for name, r in rows.items() if name not in skip])
         if added is None or later and not added and not have:
             return {"status": "offline"}
         mine = {ua._name_key(r["account_name"]) for r in added} | {ua._name_key(n) for n in have}

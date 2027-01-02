@@ -6065,7 +6065,7 @@ async def api_user_assign_local_add(request: Request) -> JSONResponse:
     answer = {"status": "no_key"}
     if hub_rows:
         try:
-            answer = await _in_report_pool(functools.partial(_uacc.add_to_hub, hub_rows, mark=mark))
+            answer = await _in_report_pool(_uacc.add_to_hub, hub_rows)
         except Exception:  # noqa: BLE001 — сбой хаба не роняет Add: строки пишем и откладываем
             logging.getLogger(__name__).warning("Local add: hub step failed.", exc_info=True)
             email = _uacc._email_of(_uacc.load_key())

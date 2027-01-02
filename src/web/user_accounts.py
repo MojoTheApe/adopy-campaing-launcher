@@ -13,7 +13,9 @@
 """
 from __future__ import annotations
 
+import contextvars
 import csv
+import functools
 import itertools
 import json
 import logging
@@ -1032,6 +1034,22 @@ def settle_signed_out(*, gone: bool, me: str = "") -> None:
         _write_pending_file(by_email, _rows_by_owner(data, "attention"))
 
 
+#: ACL-3733: the order taken before the rows of the running job were read; `add_to_hub` judges them by it.
+_read_at: "contextvars.ContextVar[int | None]" = contextvars.ContextVar("acl_read_at", default=None)
+
+
+def reads_rows(job: Callable) -> Callable:
+    """A job that reads rows and adds them to the Hub later: a change queued after it started is newer than them."""
+    @functools.wraps(job)
+    def run(*args, **kwargs):
+        token = _read_at.set(next(_order))
+        try:
+            return job(*args, **kwargs)
+        finally:
+            _read_at.reset(token)
+    return run
+
+
 def queue_pending(email: str, rows: list[dict], *, edit: bool = False, mark: "int | None" = None) -> None:
     """Добавить строки в очередь юзера (пустая почта — до входа); одно имя (без учёта регистра) — одна строка.
 
@@ -1422,11 +1440,8 @@ def take_attention(email: str) -> list[dict]:
         return notes
 
 
-def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None = None,
-               mark: "int | None" = None) -> dict:
+def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None = None) -> dict:
     """POST /v1/my-accounts/add {rows} ключом юзера. Не бросает.
-
-    `mark` (ACL-3733) - the order taken when `rows` were read, for a caller that read them earlier.
 
     {'status': 'no_key'} — ключа нет (или он не нашего вида), хаб не вызывался.
     {'status': 'ok', 'email', 'results': {ключ имени: {'status', 'by_name'?}}} — хаб ответил по строкам.
@@ -1464,7 +1479,7 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
             for r in rows:
                 sent = _add_row(r)
                 if (out.get(_name_key(sent["account_name"])) or {}).get("status") == "added":
-                    superseded(email, sent.pop("account_name"), sent, since if mark is None else mark,
+                    superseded(email, sent.pop("account_name"), sent, _read_at.get() or since,
                                asked=str(r.get("account_name") or ""))
         added = [n for n, r in out.items() if r["status"] in ("added", "already_mine")]
         if added:
@@ -1547,7 +1562,7 @@ def save_in_hub(row: dict, changed: dict, *, edit: bool, mark: "int | None" = No
     mark = next(_order) if mark is None else mark      # ACL-3733: the values are this old, also for the second call
     if edit:
         return edit_in_hub({**changed, "account_name": row["account_name"]}, mark=mark)
-    answer = add_to_hub([row], mark=mark)
+    answer = add_to_hub([row])
     result = (answer.get("results") or {}).get(_name_key(row["account_name"])) or {}
     if result.get("status") == "already_mine" and changed:       # the Hub kept its own values
         return edit_in_hub({**changed, "account_name": row["account_name"]}, mark=mark)
