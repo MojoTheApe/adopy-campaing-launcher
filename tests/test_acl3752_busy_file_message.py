@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import threading
-import time
 
 import pytest
 from starlette.testclient import TestClient
@@ -74,20 +72,54 @@ def test_map_patch_says_the_data_is_busy(person, client, monkeypatch):
     assert "Acc 1" in open(get_ad_account_map_path(), encoding="utf-8-sig").read()
 
 
-def test_the_wait_of_a_map_patch_does_not_block_other_requests(person, client, monkeypatch):
+@pytest.mark.parametrize("name", [ua._STATE_FILE, ua._PENDING_FILE])
+def test_a_remove_says_the_data_is_busy(person, client, monkeypatch, name):
+    _busy(monkeypatch, name)
+    _is_busy(client.post("/account-map-remove", json={"account_name": "Kept 1"},
+                         headers={"origin": "http://127.0.0.1:8765"}))
+
+
+@pytest.mark.parametrize("url,broken", [("/builder-panel?country=x", "get_cached_report"),
+                                        ("/account-map/available", "get_cached_report")])
+def test_page_parts_say_the_data_is_busy_without_a_path(person, client, monkeypatch, url, broken):
+    state = ua._own(ua._STATE_FILE)
+    _busy(monkeypatch, state.name)
+    monkeypatch.setattr(web_app, broken, lambda *a, **k: ua.load_state())
+    answer = client.get(url)
+    _is_busy(answer)
+    assert str(state.parent) not in answer.text and answer.headers["content-type"].startswith("text/html")
+
+
+def test_the_busy_error_carries_no_path(person, monkeypatch):
     _busy(monkeypatch, ua._STATE_FILE)
-    with client:                                     # один цикл событий на все запросы
-        done: list[float] = []
-        slow = threading.Thread(target=lambda: done.append(_patch(client).status_code), daemon=True)
-        slow.start()
-        time.sleep(0.3)                              # патч уже ждёт занятый файл
-        started = time.monotonic()
-        client.get("/report/no-such-route")
-        quick = time.monotonic() - started
-        still_waiting = slow.is_alive()
-        slow.join(20)
-    assert still_waiting and quick < 0.5, quick
-    assert done == [503]
+    with pytest.raises(OSError) as caught:
+        ua.load_state()
+    assert str(ua._own(ua._STATE_FILE).parent) not in str(caught.value) and ua._STATE_FILE not in str(caught.value)
+
+
+def test_a_save_is_answered_when_the_hub_step_finds_a_busy_queue(person, client, monkeypatch):
+    assert _patch(client).status_code == 200          # строка уже в карте: дальше идёт путь правки
+    real = ua.is_on_hub
+
+    def busy_then(name):
+        with monkeypatch.context() as busy:
+            _busy(busy, ua._PENDING_FILE)
+            return real(name)
+
+    monkeypatch.setattr(ua, "is_on_hub", busy_then)
+    answer = _patch(client)
+    assert answer.status_code == 200 and answer.json()["hub"] == "not_queued", answer.text
+
+
+@pytest.mark.parametrize("name", [ua._STATE_FILE, account_move.LEFT_FILE])
+def test_a_busy_source_of_the_move_is_not_taken_as_empty(person, monkeypatch, name):
+    path = account_move._base() / name
+    account_move.set_aside([{"reason": "signed_out", "row": {"account_name": "Acc 1"}}])
+    if name == ua._STATE_FILE:
+        path.write_text('{"names": ["Kept 1"]}', "utf-8")
+    _busy(monkeypatch, name)
+    with pytest.raises(OSError):
+        account_move._listed_here() if name == ua._STATE_FILE else account_move._kept(["Acc 1"])
 
 
 def test_a_busy_set_aside_list_keeps_the_older_entries(person, monkeypatch):

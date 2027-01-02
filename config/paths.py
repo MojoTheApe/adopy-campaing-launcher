@@ -513,7 +513,7 @@ def _read_bytes_when_free(path: Path) -> bytes:
         except OSError as exc:
             if attempt == _READ_ATTEMPTS - 1:
                 if isinstance(exc, PermissionError):
-                    raise BusyFileError(exc.errno, exc.strerror or str(exc), str(path)) from exc
+                    raise BusyFileError(exc.errno, "the file is busy") from exc     # без пути: текст видит человек
                 raise
             time.sleep(_REPLACE_PAUSE)
 

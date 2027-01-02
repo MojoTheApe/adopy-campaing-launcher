@@ -194,7 +194,7 @@ def _first(label: dict, me: str) -> bool:
 def _stored_signed_out() -> set[str]:
     """Names of accounts added while nobody was signed in, now or before the update."""
     now = ua._rows_by_owner(ua._read_pending_file(), "by_email")
-    before = ua._rows_by_owner(ua._load_json(_base() / signed_in.FOLDER / signed_in.BEFORE / ua._PENDING_FILE), "by_email")
+    before = ua._rows_by_owner(ua._load_json(_base() / signed_in.FOLDER / signed_in.BEFORE / ua._PENDING_FILE, strict=True), "by_email")
     return {r["account_name"] for r in now.get(ua.UNSIGNED, []) + now.get(ua._TOLD, []) + before.get(ua.UNSIGNED, [])}
 
 
@@ -202,7 +202,7 @@ def _listed_here() -> set[str]:
     """Names of the accounts the Hub gave to anybody who has been signed in on this computer."""
     base = _base()
     return {n for path in [base / ua._STATE_FILE, *(base / signed_in.FOLDER).glob(f"*/{ua._STATE_FILE}")]
-            for n in ua._load_json(path).get("names") or [] if isinstance(n, str)}
+            for n in ua._load_json(path, strict=True).get("names") or [] if isinstance(n, str)}
 
 
 def _has_change(label: dict, me: str) -> bool:
@@ -364,7 +364,7 @@ def _kept(names: "list[str]") -> tuple[list[str], list[dict]]:
         _path, columns, rows = _read_map()
         links = account_links.load()
     present = [r["account_name"] for r in rows]
-    saved = ua._load_json(_base() / LEFT_FILE).get("entries")
+    saved = ua._load_json(_base() / LEFT_FILE, strict=True).get("entries")
     newer = [e for e in (saved if isinstance(saved, list) else [])       # newer than the copy
              if isinstance(e, dict) and isinstance(e.get("row"), dict)
              and (e.get("reason") == "signed_out" or e.get("with") == "")]
@@ -514,7 +514,7 @@ def set_aside(entries: list[dict]) -> None:
     from config.paths import _atomic_write
 
     path = _base() / LEFT_FILE
-    saved = ua._load_json(path, strict=True)     # ACL-3752: занятый файл не пустой - прежние записи не терять
+    saved = ua._load_json(path, strict=True)     # ACL-3752: здесь и ниже занятый файл не «пустой»: прерываем, повторят
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     kept = saved.get("entries") if isinstance(saved.get("entries"), list) else []
     _atomic_write(path, json.dumps({"entries": kept + [{"at": at, **e} for e in entries]}, ensure_ascii=False,
@@ -632,13 +632,13 @@ def _copy_here(columns: list[str], rows: list[dict], removed: "list[tuple[str, s
 
     def put(name: str, data: dict, depth: int = 1) -> None:
         if data:
-            now = ua._load_json(here / name, strict=True)    # ACL-3752: иначе перепишем без своих записей
+            now = ua._load_json(here / name, strict=True)
             both = _merged(now, data, depth)
             if both != now:
                 _atomic_write(here / name, json.dumps(both, ensure_ascii=False).encode("utf-8"))
 
     for file in base.glob("builder_drafts*.json"):
-        keep = (ua._load_json(file).get("docs") or {}).get("keep")
+        keep = (ua._load_json(file, strict=True).get("docs") or {}).get("keep")
         data = keep.get("data") if isinstance(keep, dict) else None
         if ".older." in file.name or ".corrupt" in file.name or not isinstance(data, dict):
             continue
@@ -649,13 +649,13 @@ def _copy_here(columns: list[str], rows: list[dict], removed: "list[tuple[str, s
         put(file.name, {"docs": {"keep": {**keep, "data": {**{k: v for k, v in data.items() if k != "lifecycle"},
                                                            "forms": forms, "removed": {}}}}} if forms else {}, 5)
     for file in base.glob("builder_lifecycle*.json"):
-        saved = ua._load_json(file)
+        saved = ua._load_json(file, strict=True)
         entries = {k: v for k, v in (saved.get("entries") or {}).items()
                    if mine(k.rpartition("#")[0].rpartition("|")[2])}
         put(file.name, {**saved, "entries": entries} if entries else {}, 2)
     for name in ("account_landings.json", "account_domains.json"):
-        put(name, {k: v for k, v in ua._load_json(base / name).items() if mine(k)})
-    notes = ua._load_json(base / "account_notes.json").get("notes")
+        put(name, {k: v for k, v in ua._load_json(base / name, strict=True).items() if mine(k)})
+    notes = ua._load_json(base / "account_notes.json", strict=True).get("notes")
     notes = {k: v for k, v in notes.items() if mine(k)} if isinstance(notes, dict) else {}
     put("account_notes.json", {"notes": notes, "countries": {}} if notes else {}, 2)
     cm = base / "selected_cm.txt"
@@ -674,9 +674,9 @@ def _copy_work(base: Path, here: Path, chosen: list, others: list, put) -> None:
     from src.web.buyer import get_selected_cm
 
     def lines(path: Path) -> list[str]:
-        try:
-            return path.read_text(encoding="utf-8").splitlines()
-        except (OSError, ValueError):
+        try:        # ACL-3752: занятый файл не пустой - прерываем перенос, его повторят
+            return _read_bytes_when_free(path).decode("utf-8").splitlines()
+        except (FileNotFoundError, ValueError):
             return []
 
     def mine(label) -> bool:
@@ -689,26 +689,21 @@ def _copy_work(base: Path, here: Path, chosen: list, others: list, put) -> None:
             return ""
 
     statuses = Path(paths.get_draft_status_path()).name
-    put(statuses, {k: v for k, v in ua._load_json(base / statuses).items() if mine(k)})
+    put(statuses, {k: v for k, v in ua._load_json(base / statuses, strict=True).items() if mine(k)})
     history = Path(paths.get_publish_history_path()).name
     added = [x for x in lines(base / history) if mine(label(x))]
-    try:        # ACL-3752: свою историю читаем строго - она переписывается целиком
-        now = _read_bytes_when_free(here / history).decode("utf-8").splitlines()
-    except FileNotFoundError:
-        now = []
-    except ValueError:
-        now = []
+    now = lines(here / history)
     if added := [x for x in added if x not in now]:
         _atomic_write(here / history, ("\n".join(added + now) + "\n").encode("utf-8"))
     keys = ({limited_qa.history_account_key(n) for n in chosen}
             - {limited_qa.history_account_key(n) for n in others} - {""})
-    old = ua._load_json(base / limited_qa._HISTORY_NAME)
+    old = ua._load_json(base / limited_qa._HISTORY_NAME, strict=True)
     asked = [r for r in old.get("requests") or [] if isinstance(r, dict)
              and (mine(r.get("facebook_account"))
                   or limited_qa.history_account_key(r.get("facebook_account")) in keys)]
     put(limited_qa._HISTORY_NAME, {**old, "requests": asked} if asked else {}, 2)
     hidden = Path(paths.get_builder_hidden_path()).name
-    old = ua._load_json(base / hidden)
+    old = ua._load_json(base / hidden, strict=True)
     buyers = old.get("buyers") if isinstance(old.get("buyers"), dict) else {}
     accounts = ({builder_hidden._account_key(n) for n in chosen}
                 - {builder_hidden._account_key(n) for n in others})
@@ -717,9 +712,9 @@ def _copy_work(base: Path, here: Path, chosen: list, others: list, put) -> None:
                             if k.rpartition("|")[2] in accounts or mine(k.rpartition("|")[2])})}
     put(hidden, {**old, "buyers": buyers} if buyers else {}, 3)
     who = get_selected_cm().strip()
-    own = ua._load_json(base / "goals.json").get(who) if who else None
+    own = ua._load_json(base / "goals.json", strict=True).get(who) if who else None
     put(goals.goals_path().name, {who: own} if own is not None else {})
-    old = ua._load_json(base / rules.RULES_FILE)
+    old = ua._load_json(base / rules.RULES_FILE, strict=True)
     kept = old.get("rules") if isinstance(old.get("rules"), dict) else {}
     # A permission to act without asking is never copied: the other person's rule may still have it.
     kept = {k: {**r, "grant": None, "mode": "suggest" if r.get("mode") == "automatic" else r.get("mode")}

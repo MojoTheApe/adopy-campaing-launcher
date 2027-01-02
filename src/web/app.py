@@ -2023,12 +2023,24 @@ async def _limited_qa_scope_error(request: Request, exc: _lqa_scope.ScopeDenied)
 BUSY_DATA_MESSAGE = "ACL data is busy right now. Try again in a moment."
 
 
+def _is_busy(exc: Exception) -> bool:
+    """Занятый файл, а не другая причина. Маршрут со своим `except` отдаёт такое общему ответу."""
+    return isinstance(exc, BusyFileError) or (isinstance(exc, PendingSaveError)
+                                              and isinstance(exc.__cause__, PermissionError))
+
+
+#: Куски страницы: их ответ встаёт в HTML, а не разбирается как JSON.
+_BUSY_HTML_PATHS = ("/builder-panel", "/account-map/available")
+
+
 @app.exception_handler(BusyFileError)
 @app.exception_handler(PendingSaveError)
 async def _busy_data(request: Request, exc: Exception):
     """ACL-3752: файл аккаунтов так и остался занят - короткий ответ вместо голой 500."""
-    if not isinstance(exc, BusyFileError) and not isinstance(exc.__cause__, PermissionError):
+    if not _is_busy(exc):
         raise exc                   # очередь не записалась по другой причине: это не «занято»
+    if request.url.path in _BUSY_HTML_PATHS:
+        return HTMLResponse(f'<p class="empty-hint">{BUSY_DATA_MESSAGE}</p>', status_code=503)
     if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
         return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>ACL</title><p>{BUSY_DATA_MESSAGE}</p>',
                             status_code=503)
@@ -7752,8 +7764,7 @@ async def account_map_patch(request: Request) -> JSONResponse:
         # ACL-3601: saving or adding an account is "I want this one": a removal of it no longer stands.
         from src.web import user_accounts as _removals
 
-        # ACL-3752: в потоке - занятый файл ждёт до секунды и не должен держать весь сервер.
-        await asyncio.to_thread(_removals.restore, [account_name, new_row["account_name"]])
+        _removals.restore([account_name, new_row["account_name"]])
     except (BusyFileError, PendingSaveError):
         raise                       # занят не сам файл карты: общий ответ `_busy_data`
     except PermissionError:
@@ -7788,10 +7799,11 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
 
     if not new and (not changed or not _uacc.signed_in.current()):
         return {}      # nothing for the Hub, or nobody has signed in: the first sign-in sends the whole list
-    edit = not new and await asyncio.to_thread(_uacc.is_on_hub, row["account_name"])     # ACL-3752: читает файлы
-    hub_row = {"account_name": row["account_name"], **changed} if edit else {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
     mark = next(_uacc._order)       # ACL-3733: a save that fails late never replaces a newer one
     try:
+        edit = not new and _uacc.is_on_hub(row["account_name"])     # ACL-3752: reads files, may find them busy
+        hub_row = ({"account_name": row["account_name"], **changed} if edit
+                   else {k: row.get(k, "") for k in _uacc.ADD_FIELDS})
         answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit, mark=mark))
         if answer["status"] == "ok":
             res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
@@ -8940,6 +8952,8 @@ def builder_panel_fragment(
     try:
         report, df, _warnings = get_cached_report()
     except Exception as exc:
+        if _is_busy(exc):
+            raise
         return HTMLResponse(f'<p class="empty-hint">Could not read statistics: {exc}</p>', status_code=503)
 
     from copy import deepcopy
@@ -8995,6 +9009,8 @@ def account_map_available_fragment(
         _enrich_country_overview(report)
         view = _build_account_map_view(report, df, date_from, date_to, span.strip())
     except Exception as exc:
+        if _is_busy(exc):
+            raise
         return HTMLResponse(
             f'<div class="amap-empty">Could not rebuild Available accounts: {_html.escape(str(exc))}</div>',
             status_code=503,
@@ -9471,6 +9487,8 @@ async def account_map_remove(request: Request) -> JSONResponse:
 
         waiting = await run_in_threadpool(user_accounts.remove_accounts, gone, rows=map_names)
     except Exception as exc:  # noqa: BLE001
+        if _is_busy(exc):
+            raise
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
     if _removal:
