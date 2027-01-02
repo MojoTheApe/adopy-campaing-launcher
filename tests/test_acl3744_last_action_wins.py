@@ -242,3 +242,23 @@ def test_a_removal_whose_answer_is_lost_is_not_reported_as_not_done(signed, monk
 
     assert gone(signed, ONE) and not gone(signed, TWO)
     assert ua.pending_removals(A) == [] and ua.take_attention(A) == []
+
+
+def test_a_sync_with_an_older_list_keeps_the_removal_of_a_twin_whose_other_name_was_added_again(signed, monkeypatch):
+    real = ua._urllib_http
+
+    def http(method, url, headers, raw):
+        answer = real(method, url, headers, raw)
+        if url.endswith("/v1/my-accounts"):         # the sync has its list; both removals and the add follow
+            monkeypatch.setattr(ua, "_urllib_http", real)
+            remove(TWO)
+            remove(ONE)
+            ua.save_in_hub({"account_name": ONE, "profile_id": "p-9"}, {}, edit=False)
+        return answer
+
+    monkeypatch.setattr(ua, "_urllib_http", http)
+    signed.give(A, "Beta 2", profile_id="p-b")      # the list has changed: the sync reads it in full
+
+    ua.sync()
+
+    assert ua.is_removed(TWO) and not ua.is_removed(ONE)

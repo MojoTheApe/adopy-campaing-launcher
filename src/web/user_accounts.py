@@ -798,8 +798,7 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
               if isinstance(a, dict) and not a.get("removed_at")]
     with _state_lock:       # ACL-3720: nobody removes or restores between this read and the write
         now = load_state()["removed"]                # the person may have removed or added while the list was read
-        removed_now = _since(me(), mark, "remove")
-        waiting = pending_removals(_email_of(key)) + [n for n in now if _name_key(n) in removed_now]
+        waiting = pending_removals(_email_of(key)) + [n for n in now if _still_removed(me(), n, mark)]
         before = {_exact(n) for n in now}
         marks = _twin_marks([n for n in result["removed"] + waiting if _exact(n) not in before], state["hub"], listed)
 
@@ -834,8 +833,7 @@ def _with_unsent(accounts: list, key: str, web: bool, mark: int) -> list[dict]:
             own = _exact(target) == _exact(r["account_name"])           # the exact spelling wins
             waiting[_exact(target)] = ({**waiting.get(_exact(target), {}), **changed} if own
                                        else {**changed, **waiting.get(_exact(target), {})})
-    removed_now = _since(me(), mark, "remove")
-    leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _name_key(n) in removed_now]
+    leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _still_removed(me(), n, mark)]
     left = meant(names, leaving)
     return [{**a, **waiting.get(_exact(name), {}), **({"removed_at": "pending"} if name in left else {})}
             for name, a in zip(names, accounts)]
@@ -1211,11 +1209,6 @@ def _act(email: str, keys: Iterable[str], kind: str) -> None:
         _actions[(email, key)] = (next(_order), kind)
 
 
-def _since(email: str, mark: int, kind: str) -> set[str]:
-    """Name keys whose latest action is `kind` and came after `mark`."""
-    return {key for (owner, key), (order, done) in list(_actions.items()) if owner == email and done == kind and order > mark}
-
-
 def pending_removals(email: str) -> list[str]:
     """Accounts this person removed here that the Hub has not heard about yet."""
     email = (email or "").lower()
@@ -1269,14 +1262,18 @@ def _removed_after(email: str, name: str, mark: "int | None") -> bool:
     return mark is not None and _removed.get((email, _exact(name)), 0) > mark
 
 
+def _still_removed(email: str, name: str, mark: int) -> bool:
+    """Removed after `mark` and not added again since: by the exact name, a twin's add says nothing about it."""
+    return _removed_after(email, name, mark) and _added.get((email, _exact(name)), 0) < _removed[(email, _exact(name))]
+
+
 def repeat_removal(email: str, names: Iterable[str], mark: int) -> None:
     """ACL-3744: a save that began at `mark` has come back. An account removed since, and not added again, may have
     reached the Hub after its removal: the removal is sent once more (the Hub ignores one it does not list)."""
     email = (email or "").lower()
     with _state_lock:
         pending = {_exact(n) for n in pending_removals(email)}
-        gone = [n for n in dict.fromkeys(names) if _removed_after(email, n, mark) and _exact(n) not in pending
-                and _added.get((email, _exact(n)), 0) < _removed[(email, _exact(n))]]
+        gone = [n for n in dict.fromkeys(names) if _still_removed(email, n, mark) and _exact(n) not in pending]
         if gone:
             _act(email, {_name_key(n) for n in gone}, "remove")
             order = next(_order)
