@@ -120,3 +120,16 @@ def test_an_account_removed_and_added_again_while_it_is_sent_is_added_again(sign
 
     assert [r.get(ua.EDIT, False) for r in ua.load_pending(A)] == [False]
     assert waiting() == [(NEW, {"country": "Peru"})]
+
+
+def test_a_save_that_fails_while_the_older_value_is_on_its_way_reaches_the_hub(signed):
+    """The failed save is older than the send: it was made after the value was queued, before the queue was read."""
+    queue(ONE, edit=True, folder_id="f-old")
+    mark = next(ua._order)
+
+    flush(held(signed, EDIT_PATH, lambda: ua.remember_for_hub(
+        {"status": "offline", "email": A}, [{"account_name": ONE, "folder_id": "f-new"}], edit=True, mark=mark)))
+
+    assert waiting() == [(ONE, {"folder_id": "f-new"})]
+    flush(signed)
+    assert signed.rows[A][ONE]["folder_id"] == "f-new" and len(edits(signed)) == 2
