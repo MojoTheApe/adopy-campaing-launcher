@@ -6,6 +6,9 @@
 
    ACL-3629: an account the person opens shows its campaigns, ad sets and ads in tabs, read from
    /api/company-traffic/account. Accounts opened by Expand all or a chosen advice show the feed's rows and ask nothing.
+
+   ACL-3759: an own account the person opens also asks for a read of its campaigns ('attention', as the lower list did;
+   the server leaves a fresh or a held one alone). Nothing else asks: no redraw, search, filter or Expand all.
    Names come from people: every one goes through esc().
 
    ACL-3630: an own account line has a note, "Open" / a green dot and icons; a country line has a menu; search, Add
@@ -533,32 +536,103 @@
   }
   /* "Retry": one queued read of the status. When it is over, the page takes the new states. */
   function reread(account) {
-    S.reads[account] = true;
     S.retried.add(account);
+    readAccount(account, 'retry');
+    draw();
+  }
+  function readAccount(account, trigger) {
+    S.reads[account] = true;
     S.asking.add(account);
     delete S.unread[account];
-    draw();
-    window.aclAccountRefresh.request(account, 'retry').then(function (result) {
+    window.aclAccountRefresh.request(account, trigger).then(function (result) {
       S.asking.delete(account);
       if (result.error) {
         S.retried.delete(account);
         delete S.reads[account];
         S.unread[account] = 'Not read: ' + result.error;
         draw();
+      } else if (result.queued === false && result.reason !== 'running') {    // ACL-3759: fresh or held: nothing was read
+        S.retried.delete(account);
+        delete S.reads[account];
+        if (result.read) readsChanged(S.readsView);
+        draw();
       } else if (result.read) readsChanged(S.readsView);
       else if (S.lost) readsLost();
     });
   }
+  /* ACL-3759: the name on the map of an own account, which can be read; '' for any other line. */
+  function ownName(e) {
+    var item = e && e.mine && !e.fits.length && S.ownMap.available ? mapItems(e.account)[0] : null;
+    return item ? item.account : '';
+  }
+  /* The person opened this account: one read of its campaigns, unless one is on its way. */
+  function askRead(key) {
+    var name = ownName(entryOf(key));
+    if (name && window.aclAccountRefresh && !S.reads[name]) readAccount(name, 'attention');
+  }
+  /* What an opened own account says about its campaigns: being read, why not read, or nothing. */
+  function readLine(e, data) {
+    var name = ownName(e);
+    if (!name || !data.mine) return '';
+    var view = S.readsView || {}, row = (view.rows || {})[name] || {}, hold = (view.holds || {})[name];
+    if (S.reads[name]) return '<p class="ct-note" role="status">Reading the campaigns of this account…</p>';
+    var why = row.state === 'failed' ? row.error || 'unknown reason' : data.listed === false && hold ? hold.reason : '';
+    var text = S.unread[name] || (why ? 'The campaigns were not read: ' + firstLine(why)
+      : data.listed === false ? 'The campaigns of this account are not read yet.' : '');
+    if (!text) return '';
+    return '<p class="ct-note' + (why || S.unread[name] ? ' ct-bad' : '') + '" role="status"' + (why ? ' title="' + esc(why) + '"' : '') + '>' + esc(text) +
+      (window.aclAccountRefresh ? ' <button type="button" data-ct-reread="' + esc(name) + '" data-f="reread:in:' + esc(e.key) +
+        '" aria-label="Retry reading the campaigns of ' + esc(name) + '">Retry</button>' : '') + '</p>';
+  }
+  function readsSaid() {
+    var view = S.readsView || {}, rows = view.rows || {};
+    return JSON.stringify([Object.keys(S.reads).sort(), S.unread, view.holds,
+      Object.keys(rows).map(function (a) { return rows[a].state === 'failed' ? [a, rows[a].error] : 0; })]);
+  }
+  /* A read renames rows and moves ad sets to their campaigns. What was in sight is found again by the ad set name. */
+  function openNames(account, data) {
+    var hand = S.tree.get(account) || new Map(), out = { shown: new Set(), opened: new Set() };
+    data.campaigns.forEach(function (c) {
+      if (hand.has(c.key) ? !hand.get(c.key) : c.name != null) return;
+      data.adsets.forEach(function (a) { if (a.parent === c.key && a.name != null) out.shown.add(a.name); });
+    });
+    data.adsets.forEach(function (a) { if (a.name != null && hand.get(a.key)) out.opened.add(a.name); });
+    return out;
+  }
+  function keepOpen(account, keep, data) {
+    if (!S.tree.has(account)) S.tree.set(account, new Map());
+    var hand = S.tree.get(account);
+    data.adsets.forEach(function (a) {
+      if (keep.shown.has(a.name)) hand.set(a.parent, true);
+      if (keep.opened.has(a.name)) hand.set(a.key, true);
+    });
+  }
+  /* A read is over: the opened accounts it belongs to are asked again. What they show stays until the answer. */
+  function askAgain(names) {
+    S.got.forEach(function (g, key) {
+      if (names.indexOf(ownName(entryOf(g.account))) === -1) return;
+      S.got.set(key, { state: 'wait', ask: g.ask, account: g.account, asked: g.asked, data: g.data, keep: g.data && openNames(g.account, g.data) });
+      if (g.state === 'busy' && g.stop) g.stop.abort();
+      S.queue.push(key);
+    });
+    pump();
+  }
   function readsChanged(view) {
-    var now = {}, was = S.reads, over = false;
+    var now = {}, was = S.reads, over = false, said = readsSaid();
     S.readsView = view; S.lost = false;
     (view.queued || []).forEach(function (q) { now[q.account] = true; });
     (view.reading || (view.running ? [view.running] : [])).forEach(function (a) { now[a] = true; });
     S.asking.forEach(function (a) { now[a] = true; });      // not queued yet: this answer can be from before the click
+    var rows = view.rows || {}, seen = S.listAt;            // ACL-3759: ended, or read between two questions
+    var read = Object.keys(Object.assign({}, was, rows)).filter(function (a) {
+      return !now[a] && (was[a] || !!seen && !!(rows[a] || {}).list_at && seen[a] !== rows[a].list_at);
+    });
     takeRead(view, was, now);                               // before `retried` forgets the ones that ended
     S.retried.forEach(function (a) { delete S.unread[a]; if (!now[a]) { S.retried.delete(a); over = true; } });
     S.reads = now;
-    if (S.data && document.querySelector('#ct-body [data-ct-reread]') && Object.keys(Object.assign({}, was, now)).some(function (a) { return !was[a] !== !now[a]; })) draw();
+    if (read.length) askAgain(read);
+    if (S.data && (document.querySelector('#ct-body tr.ct-inside') && readsSaid() !== said ||
+        document.querySelector('#ct-body [data-ct-reread]') && Object.keys(Object.assign({}, was, now)).some(function (a) { return !was[a] !== !now[a]; }))) draw();
     if (over && window.aclWarmHome) window.aclWarmHome.repaint();
     if (over) showWarm();
   }
@@ -614,7 +688,7 @@
     S.reads = {};
     S.asking.forEach(function (a) { S.reads[a] = true; });
     S.retried.forEach(function (a) { if (!S.asking.has(a)) S.unread[a] = 'It is not known whether the account was read.'; });
-    if (S.data && document.querySelector('#ct-body [data-ct-reread]')) draw();
+    if (S.data && document.querySelector('#ct-body [data-ct-reread], #ct-body tr.ct-inside')) draw();
   }
 
   /* -- own accounts and countries (ACL-3630) -------------------------------- */
@@ -1083,9 +1157,10 @@
       }
       return got;
     });
-    var bad = parts.find(function (p) { return p.state === 'error'; });
+    // ACL-3759: a part that is being asked again keeps showing its last answer
+    var bad = parts.find(function (p) { return p.state === 'error' && !p.data; });
     if (bad) return { state: 'error', error: bad.error };
-    if (parts.some(function (p) { return p.state !== 'ok'; })) return { state: 'busy' };
+    if (parts.some(function (p) { return !p.data; })) return { state: 'busy' };
     return { state: 'ok', data: parts.length === 1 ? parts[0].data : merged(parts.map(function (p) { return p.data; })) };
   }
   function pump() {
@@ -1115,7 +1190,10 @@
           return j;
         });
       })
-      .then(function (data) { got.state = 'ok'; got.data = data; },
+      .then(function (data) {
+        got.state = 'ok'; got.data = data;
+        if (got.keep && S.got.get(key) === got) keepOpen(got.account, got.keep, data);
+      },
         function (e) {
           got.state = 'error';
           got.error = e && e.message && !(e instanceof TypeError) ? e.message : 'The account could not be read.';
@@ -1155,7 +1233,7 @@
   function merged(list) {
     function every(field) { return list.every(function (d) { return d[field]; }); }
     // an account under two statistics names is still managed: each command goes to the saved account of its item
-    var out = { names: 'ok', mine: every('mine'), team: every('team'), saved_partial: list.some(function (d) { return d.saved_partial; }),
+    var out = { names: 'ok', mine: every('mine'), team: every('team'), listed: list.some(function (d) { return d.listed !== false; }), saved_partial: list.some(function (d) { return d.saved_partial; }),
       team_error: (list.find(function (d) { return d.team_error; }) || {}).team_error || '' };
     ['incomplete', 'unavailable'].forEach(function (state) { if (list.some(function (d) { return d.names === state; })) out.names = state; });
     TABS.forEach(function (t) {
@@ -1317,7 +1395,8 @@
       (manage ? manage.lead(x, arrow(e, node)) : arrow(e, node)) + '</span><div><b>' + esc(name) + '</b>' + paused(x) +
       (node.kids ? ' <span class="ct-muted ct-kids">' + plural(node.kids, kind === 'campaigns' ? 'ad set' : 'ad') + '</span>' : '') +
       (foreign ? '<span class="ct-under">In another account: ' + esc(x.account) + '. Manage it there.</span>' : '') +
-      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') + changedBy(x) + doubt + (manage ? manage.note(x) : '') + '</div></div>' + itemLine(x) +
+      (under ? '<span class="ct-under">' + esc(under) + '</span>' : '') +
+      (x.key === 's:unknown' && x.spend !== 0 ? '<span class="ct-under">The statistics do not name the ad set of this spend.</span>' : '') + changedBy(x) + doubt + (manage ? manage.note(x) : '') + '</div></div>' + itemLine(x) +
       itemNumbers(x).map(function (n, i) { return (n === '—' && x.unsure ? '<td title="' + NO_NUMBERS + '">' : '<td>') + (i === 3 || i === 4 ? whole(n) : n); }).join('') +
       '<td>' + budgetCell + '<td class="ct-last">' + end + '</tr>';
   }
@@ -1372,7 +1451,7 @@
       var nodes = rowsOf(e, chosen, data);
       var manage = managed(e, data) ? window.aclFeedManage.panel(e.key, data, nodes.filter(function (n) { return n.x; })) : null;
       var table = panel(e, chosen, data, manage, nodes);                 // drawn first: the bar counts the rows on the screen
-      html = words.map(function (w) { return '<p class="ct-note">' + w + '</p>'; }).join('') +
+      html = readLine(e, data) + words.map(function (w) { return '<p class="ct-note">' + w + '</p>'; }).join('') +
         '<div class="ct-fm-top"><div class="ct-tabs" role="tablist" aria-label="Contents of ' + esc(e.account) + '">' + TABS.map(function (t) {
           var on = chosen === t[0];
           return '<button type="button" role="tab" id="ct-tab-' + n + '-' + t[0] + '" aria-controls="ct-panel-' + n + '-' + t[0] + '" aria-selected="' + on +
@@ -1518,7 +1597,7 @@
     if (!found(e)) { S.q = []; toolsNode().querySelector('#ct-search').value = ''; }
     S.open.add(e.country);
     S.more['in:' + e.country] = true;
-    if (expandable(e)) openAs(key, 'full');
+    if (expandable(e)) { openAs(key, 'full'); askRead(key); }
     draw();
     var find = function () { return document.querySelector('#ct-body [data-f="' + CSS.escape('account:' + key) + '"]'); };
     var at = find();
@@ -1842,11 +1921,13 @@
       else if (d.ctAccount !== undefined) {
         var open = modeOf(entryOf(d.ctAccount));
         openAs(d.ctAccount, open ? '' : 'full');
+        if (!open) askRead(d.ctAccount);
         // a failed read is tried again when the account is opened again
         if (open) S.got.forEach(function (g, k) { if (g.account === d.ctAccount && g.state === 'error') S.got.delete(k); });
       }
       else if (d.ctFull) {
         openAs(d.ctFull, 'full');
+        askRead(d.ctFull);
         draw();
         var head = document.querySelector('#ct-body [data-f="' + CSS.escape('account:' + d.ctFull) + '"]');
         if (head) head.focus({ preventScroll: true });
