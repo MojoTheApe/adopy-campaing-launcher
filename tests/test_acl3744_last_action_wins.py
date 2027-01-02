@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
@@ -185,3 +186,59 @@ def test_a_save_of_an_account_whose_add_waits_reaches_the_hub(signed):
     save(ONE, folder_id="f-1")
 
     assert not gone(signed, ONE) and signed.rows[A][ONE]["folder_id"] == "f-1"
+
+
+@pytest.mark.parametrize("removed, saved", [(ONE, TWO), (TWO, ONE)])
+def test_a_twin_saved_while_the_removal_is_on_its_way_does_not_bring_the_account_back(signed, monkeypatch,
+                                                                                   removed, saved):
+    during(monkeypatch, "/v1/my-accounts/remove", lambda: save(saved, folder_id="f-1"))
+
+    remove(removed)
+    settle()
+
+    assert gone(signed, removed) and ua.is_removed(removed)
+    assert not gone(signed, saved) and not ua.is_removed(saved)
+
+
+def test_a_removal_made_while_a_failed_save_is_queued_is_not_undone(signed, monkeypatch):
+    signed.down = True
+    row = {"account_name": NEW, "folder_id": "f-1", "profile_id": "p-7"}
+    mark = next(ua._order)
+    answer = ua.save_in_hub(row, {}, edit=False, mark=mark)
+    check, threads = ua._removed_after, []
+
+    def check_then_remove(*args):
+        result = check(*args)
+        if not threads:                         # another request removes the account right after the check
+            threads.append(threading.Thread(target=remove, args=(NEW,)))
+            threads[0].start()
+            threads[0].join(0.5)
+        return result
+
+    monkeypatch.setattr(ua, "_removed_after", check_then_remove)
+    ua.remember_for_hub(answer, [row], mark=mark)
+    threads[0].join(20)
+    signed.down = False
+    settle()
+
+    assert NEW not in signed.rows[A] or gone(signed, NEW)
+    assert ua.is_removed(NEW) and ua.load_pending(A) == []
+
+
+def test_a_removal_whose_answer_is_lost_is_not_reported_as_not_done(signed, monkeypatch):
+    real = ua._urllib_http
+
+    def http(method, url, headers, raw):
+        answer = real(method, url, headers, raw)
+        if url.endswith("/v1/my-accounts/remove"):
+            monkeypatch.setattr(ua, "_urllib_http", real)
+            raise OSError("answer lost")
+        return answer
+
+    monkeypatch.setattr(ua, "_urllib_http", http)
+
+    remove(ONE)
+    settle()
+
+    assert gone(signed, ONE) and not gone(signed, TWO)
+    assert ua.pending_removals(A) == [] and ua.take_attention(A) == []
