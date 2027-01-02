@@ -577,7 +577,8 @@ def test_retry_in_rules_and_history_is_seen_with_its_reason(stand):
     expect(window).to_contain_text("Meta asks to confirm this account.")
     window.get_by_role("button", name="Retry", exact=True).click()
     page.wait_for_timeout(200)
-    assert len(page.served.asked_reads) == 1 and managing.ACC in page.served.asked_reads[0]
+    retries = [body for body in page.served.asked_reads if "retry" in body]       # ACL-3759: opening asks too
+    assert len(retries) == 1 and managing.ACC in retries[0]
     assert not page.errors, page.errors
 
 

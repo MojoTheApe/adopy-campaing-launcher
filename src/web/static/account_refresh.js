@@ -63,10 +63,10 @@
   function request(account, trigger) {
     if (inFlight[account]) return inFlight[account];
     var body = new FormData(); body.append('account', account); body.append('trigger', trigger);
-    inFlight[account] = json('/account-refresh/request', body).then(function () {
+    inFlight[account] = json('/account-refresh/request', body).then(function (answer) {
       admissionError = '';
       // an answer already on its way was given before this request and says nothing about it
-      return Promise.resolve(loading).then(load).then(function (read) { return {read: read}; });
+      return Promise.resolve(loading).then(load).then(function (read) { return {read: read, queued: answer.queued, reason: answer.reason}; });
     }, function (e) {
       admissionError = String(e && e.message || 'Account refresh could not start.') + ' Reload or expand an account after fixing it.';
       announce(admissionError, true);

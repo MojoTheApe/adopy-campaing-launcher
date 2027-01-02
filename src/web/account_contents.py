@@ -229,6 +229,7 @@ def _answer(account: str, buyer: str, country: str, date_from: str, date_to: str
     read_at = [t for t in (getattr(s, "finished_at_utc", "") or getattr(s, "finished_at", "") for s in saved) if t]
     return {"period": {"from": date_from, "to": date_to}, "account": account, "buyer": buyer, "mine": mine,
             "team": team is not None, "team_error": team_error,
+            **({"listed": bool(saved)} if mine else {}),    # ACL-3759: False - the page says "not read yet"
             "stats_available": available,
             # which report the numbers are of, as in the feed; "changed" when it did while they were being read
             "stats_time": None if df is None else built if built == cache.cache_built_at() else "changed", "currency": currency, "totals": _numbers(rows, available),

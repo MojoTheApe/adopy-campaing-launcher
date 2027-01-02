@@ -88,6 +88,8 @@ class Stand(site.Site):
                 return r.fulfill(status=status, json=data)
             if url.path == "/account-refresh/state":
                 return r.fulfill(json={"ok": True, "queued": [], "rows": {}, "holds": {}, "accounts": self.lists})
+            if url.path == "/account-refresh/request":       # ACL-3759: opening an own account asks; here it is fresh
+                return r.fulfill(json={"ok": True, "queued": False, "reason": "fresh"})
             if url.path == "/api/company-traffic/target":
                 self.targets.append(query)
                 return r.fulfill(json={"ok": False, "account": query["account"], "reason": "Invented refusal."})
