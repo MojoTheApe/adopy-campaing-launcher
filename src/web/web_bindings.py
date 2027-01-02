@@ -40,11 +40,14 @@ def _claim(name: str, country: str) -> tuple[str, dict]:
     if answer["status"] != "ok":
         raise auth.Denied(503, "The Hub did not answer. Nothing was saved. Try again.")
     result = answer["results"].get(user_accounts._name_key(name)) or {}
+    if result.get("similar_to"):
+        raise auth.Denied(409, f"Not added: {user_accounts.similar_refusal(result['similar_to'])}.")
     if result.get("status") == "taken":
         raise auth.Denied(409, f"{result.get('by_name') or 'Another person'} has a different account with this name or profile.")
     if result.get("status") not in ("added", "already_mine"):
         raise auth.Denied(503, "The Hub did not confirm this account. Try again.")
-    return name, ({"shared_with": result.get("by_name") or "another person"} if result.get("shared") else {})
+    # The Hub saved it with single spaces (`_add_row`): the binding is sent under that name.
+    return " ".join(name.split()), ({"shared_with": result.get("by_name") or "another person"} if result.get("shared") else {})
 
 
 def _two_names(name: str, other: object) -> str:

@@ -624,7 +624,7 @@ def _move_server_state(pair: dict) -> None:
     from src.web import user_accounts
 
     path = _config_dir() / user_accounts._STATE_FILE  # noqa: SLF001
-    with user_accounts._lock:  # noqa: SLF001
+    with user_accounts._lock, user_accounts._state_lock:  # noqa: SLF001
         state = _read_json(path)
         if not isinstance(state, dict):
             return
