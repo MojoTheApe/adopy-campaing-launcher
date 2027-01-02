@@ -69,7 +69,8 @@ def save(name: str, values: dict) -> dict:
     if row and auth._text(row.get("account_name")).lower() != name.strip().lower() and _moves(row, fields):
         # The person names an account that is saved under another name: never re-point that one silently.
         raise auth.Denied(409, _two_names(name, row["account_name"]))
-    kept, note = (row["account_name"], {}) if row else _claim(name, fields.get("country", ""))
+    kept, note = (row["account_name"], {}) if row else user_accounts.read_at(
+        mark, _claim, name, fields.get("country", ""))
     if fields:
         _actor, key = auth._named_key()
         status, data = my_buyers._call(my_buyers._transport(), "POST", "/v1/my-accounts/binding", key,
@@ -93,5 +94,5 @@ def save(name: str, values: dict) -> dict:
         saved = row or _own_row(kept) or {"account_name": kept}
     with user_accounts._lock:
         user_accounts.merge_into_map([saved], [])
-    user_accounts.restore([kept, name])
+    user_accounts.restore([kept, name], since=mark)    # ACL-3744: removed meanwhile - stays removed
     return {"ok": True, "saved": kept, "hub": "sent", **note}
