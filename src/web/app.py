@@ -5615,7 +5615,10 @@ def api_accounts_overview() -> JSONResponse:
                 or _uacc.is_removed(map_name_for(account_map, label) or label, removed):
             other_owner_labels.append(label)
             if entry is not None:
-                represented.add(map_name_for(account_map, label))
+                name = map_name_for(account_map, label)
+                # ACL-3720: the sheet spells the removed twin; the row of the other one stays on the screen.
+                if _uacc.EXACT + _uacc._exact(label) not in removed or _uacc.is_removed(name, removed):
+                    represented.add(name)
             continue
         # Connected under another buyer: not on this buyer's screen.
         if not _ab.is_visible(label, selected_cm, _tags):
@@ -6115,6 +6118,9 @@ async def api_user_assign_local_hub_notes(request: Request) -> JSONResponse:  # 
         elif n.get("reason") == "similar_names":
             lines.append(f"{n['account_name']}: another account name differs from it only in spaces, so ACL could not tell "
                          "whether they are one account. It moved and removed nothing for this one.")
+        elif n.get("reason") == "not_removed":
+            lines.append(f"{n['account_name']} was not removed in the Hub: another account's name differs from it only "
+                         "in spaces.")
         elif n.get("reason") == "differs":
             lines.append(f"{n['account_name']} was different on this computer and in the hub ({n.get('error')}). "
                          "ACL uses the hub values and did not change them.")
@@ -9350,6 +9356,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
     map_path = Path(get_ad_account_map_path())
     removed: list[str] = []
     kept: list = []
+    map_names: list[str] = []       # ACL-3720: twins are seen in the map as it was before the rows go
     unlinked: list[dict] = []
 
     def account_key(name: str) -> str:
@@ -9385,6 +9392,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
                     fieldnames = reader.fieldnames or []
                     rows = list(reader)
 
+                map_names = [(r.get("account_name") or "").strip() for r in rows]
                 target = {account_key(name) for name in wanted if name not in outside}
                 kept = [r for r in rows if account_key((r.get("account_name") or "").strip()) not in target]
                 removed = [
@@ -9415,7 +9423,7 @@ async def account_map_remove(request: Request) -> JSONResponse:
 
         from starlette.concurrency import run_in_threadpool
 
-        waiting = await run_in_threadpool(user_accounts.remove_accounts, gone)
+        waiting = await run_in_threadpool(user_accounts.remove_accounts, gone, rows=map_names)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 

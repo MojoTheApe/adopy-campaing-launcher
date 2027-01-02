@@ -34,6 +34,10 @@ SERVER_FIELDS = ("ad_account_id", "page_id", "page_name", "country", "multilogin
 _KEY_FILE = signed_in.KEY_FILE
 _STATE_FILE = "server_accounts.json"
 _lock = threading.RLock()     # ACL-3639: `operational_auth.scope` пишет слот в карту и из-под этого замка
+# ACL-3720: every read-change-write of the state file (`_STATE_FILE`), and of the removals waiting with it, is under this
+# lock. Short: no network and no other of these locks is taken inside, except `_pending_lock`.
+# Lock order: `_lock` (sync, also the map) -> `account_links._links_lock` -> `_state_lock` -> `_pending_lock`.
+_state_lock = threading.RLock()
 _changing_google = threading.Event()
 
 #: http(method, url, headers, body_bytes|None) -> (status, headers_lowercase, parsed_json|None)
@@ -200,19 +204,34 @@ def load_state() -> dict:
             "removed": [n for n in removed if isinstance(n, str)] if isinstance(removed, list) else [],
             # Предложение войти заново уже показано на этой машине (один раз, не на каждую вкладку)
             "signin_prompted": bool(state.get("signin_prompted")),
+            # ACL-3720: active names exactly as the last list of the Hub spelled them (`names` are map spellings)
+            "hub": [n for n in state.get("hub") or [] if isinstance(n, str)],
+            # ACL-3720: removed names saved as twins: the Hub listed both spellings when they were removed
+            "twins": [n for n in state.get("twins") or [] if isinstance(n, str)],
             # ACL-2950: аккаунты, которым синхронизация уже определила страну на карте Home (ключи имён)
             "placed": [n for n in placed if isinstance(n, str)] if isinstance(placed, list) else []}
 
 
 def _save_state(names: list[str], etag: str, removed: list[str] | None = None,
                 signin_prompted: bool | None = None,
-                placed: list[str] | None = None) -> None:
+                placed: list[str] | None = None, hub: list[str] | None = None,
+                twins: set[str] | None = None) -> None:
+    with _state_lock:
+        _write_state(names, etag, removed, signin_prompted, placed, hub, twins)
+
+
+def _write_state(names, etag, removed, signin_prompted, placed, hub, twins) -> None:
     old = load_state()
+    removed = old["removed"] if removed is None else removed
+    # ACL-3720: no `hub` key until a list of the Hub was read: without it the next sync asks for the whole list.
+    known = hub is not None or "hub" in _load_json(_own(_STATE_FILE))
     _write_json(_own(_STATE_FILE), {
         "names": sorted(set(names), key=str.casefold), "etag": etag,
-        "removed": sorted(set(old["removed"] if removed is None else removed), key=str.casefold),
+        "removed": sorted(set(removed), key=str.casefold),
+        "twins": sorted(set(old["twins"] if twins is None else twins) & {_exact(n) for n in removed}),
         "signin_prompted": old["signin_prompted"] if signin_prompted is None else signin_prompted,
         "placed": sorted(set(old["placed"] if placed is None else placed)),
+        **({"hub": sorted(set(old["hub"] if hub is None else hub))} if known else {}),
     })
 
 
@@ -337,6 +356,22 @@ def _name_key(name: str) -> str:
     return " ".join(str(name or "").split()).casefold()
 
 
+def _exact(name: str) -> str:
+    """One spelling of a name: letter case aside, spaces as they are (unlike `_name_key`)."""
+    return str(name or "").strip().casefold()
+
+
+def _twin_marks(new: Iterable[str], *lists: "list[str]") -> set[str]:
+    """ACL-3720: the saved twin marks with those for the names `new`, removed just now; `lists` are Hub lists."""
+    marks = set(load_state()["twins"])
+    known = {_name_key(n) for n in marks}
+    for names in lists:
+        spellings = {_exact(n) for n in names}
+        keys = [_name_key(n) for n in spellings]
+        known |= {k for k in keys if keys.count(k) > 1}
+    return marks | {_exact(n) for n in new if _name_key(n) in known}
+
+
 def _rule_split(name: str):
     from src.analysis_agent.account_names import rule_split
 
@@ -452,8 +487,8 @@ def merge_into_map(accounts: list[dict], state_names: list[str], *, map_path: Pa
 
     if changed:
         write_csv_atomic(path, columns, rows)
-    active = {_name_key(n) for n in there}          # the other name of an account that is still assigned wins
-    removed = list({_name_key(n): n for n in gone if n and _name_key(n) not in active}.values())
+    active = {_exact(n) for n in there}             # the other name of an account that is still assigned wins
+    removed = list({_exact(n): n for n in gone if n and _exact(n) not in active}.values())
     for label in removed:
         if _name_key(label) in known:
             names.setdefault(_name_key(label), label)
@@ -504,7 +539,7 @@ def place_countries(names: list[str], done: "Iterable[str]" = (), *,
         if not names or not path.is_file():
             return out
         skip = removed_keys() | set(done)
-        wanted = {name_key(n) for n in names if name_key(n) not in skip and _name_key(n) not in skip}
+        wanted = {name_key(n) for n in names if not is_removed(n, skip) and name_key(n) not in skip}
         if not wanted:
             return out
         with open(path, encoding="utf-8-sig", newline="") as f:
@@ -579,7 +614,7 @@ def _settings_step(http: Http, key: str, waits: bool = False) -> dict:
         return {"changed": False, "touched": [], "status": "error"}
 
 
-def _place_and_remember(out: dict, names: list[str], state: dict, etag: str,
+def _place_and_remember(out: dict, names: list[str], state: dict,
                         settings: "dict | None" = None, tell: "Callable[[], object] | None" = None) -> None:
     """Расстановка стран после синхронизации: результат в ответ, обработанные ключи в файл состояния.
 
@@ -606,7 +641,9 @@ def _place_and_remember(out: dict, names: list[str], state: dict, etag: str,
     # and a country the person took off on another computer would be placed here again.
     placed = [*state["placed"], *placement["handled"]]
     if set(placed) - before:
-        _save_state(names, etag, placed=placed)
+        with _state_lock:       # ACL-3720: a removal made meanwhile keeps its empty etag and its names
+            current = load_state()
+            _save_state(current["names"], current["etag"], placed=[*current["placed"], *placed])
     if placement["placed"] and tell and settings and settings.get("status") in ("updated", "not_modified"):
         tell()
 
@@ -662,10 +699,11 @@ def _sync_locked(http: Http, token_provider: Callable[[], str], retry: bool = Fa
     scope = token_status()
     if scope == "old_scopes":
         # Ревью ACL-2899: предложение войти заново — ровно один раз на машину, флаг в server_accounts.json
-        state = load_state()
-        prompt = not state["signin_prompted"]
-        if prompt:
-            _save_state(state["names"], state["etag"], signin_prompted=True)
+        with _state_lock:
+            state = load_state()
+            prompt = not state["signin_prompted"]
+            if prompt:
+                _save_state(state["names"], state["etag"], signin_prompted=True)
         return {"ok": True, "status": "signin_required", "changed": False, "prompt": prompt,
                 "message": "Sign in with Google again to get your accounts."}
     if scope == "none":
@@ -687,7 +725,9 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
 
     mark = next(_order)                          # removals made from here on are newer than anything read below
     state = load_state()
-    etag = "" if not web and hub_fill.map_changed() else state["etag"]
+    # ACL-3720: after an update the Hub spellings are not known yet; "not modified" would keep it so.
+    unread = "hub" not in _load_json(_own(_STATE_FILE))
+    etag = "" if unread or (not web and hub_fill.map_changed()) else state["etag"]
     for attempt in (0, 1):
         try:
             status, hdrs, data = _get_my_accounts(http, key, etag)
@@ -736,7 +776,7 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
         if waits:
             out["message"] = STILL_WAITING
         settings = _settings_step(http, key, waits)
-        _place_and_remember(out, state["names"], state, state["etag"], settings,
+        _place_and_remember(out, state["names"], state, settings,
                             lambda: _settings_step(http, key, waits))
         return out
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
@@ -752,34 +792,51 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
         hub_fill.remember_map()
     # A removal stays until the person adds the account again: also one the Hub never had a row for (statistics
     # only, another spelling). What is assigned on the Hub now (re-added on another computer) is listed again.
-    active = {_name_key(a.get("account_name")) for a in data["accounts"] if isinstance(a, dict) and not a.get("removed_at")}
-    now = load_state()["removed"]                # the person may have removed or added while the list was read
-    removed_now = _since(me(), mark, "remove")
-    waiting = pending_removals(_email_of(key)) + [n for n in now if _name_key(n) in removed_now]
-    leaving = {_name_key(n) for n in waiting}
-    kept = [n for n in now if _name_key(n) not in active]
-    removed = list({_name_key(n): n for n in kept + result["removed"] + waiting
-                    if _name_key(n) not in active or _name_key(n) in leaving}.values())
-    changed = result["changed"] or {_name_key(n) for n in removed} != {_name_key(n) for n in state["removed"]}
-    _save_state(result["names"], str(hdrs.get("etag") or ""), removed=removed)
+    listed = [str(a.get("account_name") or "").strip() for a in data["accounts"]
+              if isinstance(a, dict) and not a.get("removed_at")]
+    with _state_lock:       # ACL-3720: nobody removes or restores between this read and the write
+        now = load_state()["removed"]                # the person may have removed or added while the list was read
+        removed_now = _since(me(), mark, "remove")
+        waiting = pending_removals(_email_of(key)) + [n for n in now if _name_key(n) in removed_now]
+        before = {_exact(n) for n in now}
+        marks = _twin_marks([n for n in result["removed"] + waiting if _exact(n) not in before], state["hub"], listed)
+
+        def among(names: "list[str]"):  # ACL-3720: a saved twin is its exact spelling; any other name ignores spaces
+            exact, keys = {_exact(n) for n in names}, {_name_key(n) for n in names}
+            return lambda n: _exact(n) in exact if _exact(n) in marks else _name_key(n) in keys
+
+        active, leaving = among(listed), among(waiting)
+        kept = [n for n in now if not active(n)]
+        removed = list({_exact(n): n for n in kept + result["removed"] + waiting if not active(n) or leaving(n)}.values())
+        changed = result["changed"] or {_exact(n) for n in removed} != {_exact(n) for n in state["removed"]}
+        _save_state(result["names"], str(hdrs.get("etag") or ""), removed=removed, hub=listed, twins=marks)
     out = {"ok": True, "status": "updated", "changed": changed, "removed": len(removed), **_flush_out(flushed)}
     if waits or not completed:
         out["message"] = STILL_WAITING
     settings = _settings_step(http, key, waits)
-    _place_and_remember(out, result["names"], state, str(hdrs.get("etag") or ""), settings,
+    _place_and_remember(out, result["names"], state, settings,
                         lambda: _settings_step(http, key, waits))
     return out
 
 
 def _with_unsent(accounts: list, key: str, web: bool, mark: int) -> list[dict]:
     """The Hub list with this person's changes that are still waiting: they win until the Hub has them."""
-    waiting = {} if web else {_name_key(r["account_name"]): r for r in load_pending(_email_of(key))}
-    rows = [{**a, **{f: v for f, v in (waiting.get(_name_key(a.get("account_name"))) or {}).items() if f in SERVER_FIELDS}}
-            for a in accounts if isinstance(a, dict)]
+    accounts = [a for a in accounts if isinstance(a, dict)]
+    names = [str(a.get("account_name") or "").strip() for a in accounts]
+    # ACL-3720: a waiting change belongs only to the account it would be sent to (`listed_as`), never to a twin.
+    active = [n for n, a in zip(names, accounts) if not a.get("removed_at")]
+    waiting: dict = {}
+    for r in [] if web else load_pending(_email_of(key)):
+        if target := listed_as(active, r["account_name"].strip()):
+            changed = {f: v for f, v in r.items() if f in SERVER_FIELDS}
+            own = _exact(target) == _exact(r["account_name"])           # the exact spelling wins
+            waiting[_exact(target)] = ({**waiting.get(_exact(target), {}), **changed} if own
+                                       else {**changed, **waiting.get(_exact(target), {})})
     removed_now = _since(me(), mark, "remove")
     leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _name_key(n) in removed_now]
-    return [{**a, "removed_at": "pending"} if leaving and hub_name(leaving, str(a.get("account_name") or "").strip())
-            else a for a in rows]
+    left = meant(names, leaving)
+    return [{**a, **waiting.get(_exact(name), {}), **({"removed_at": "pending"} if name in left else {})}
+            for name, a in zip(names, accounts)]
 
 
 def _flush_step(http: Http, key: str) -> dict:
@@ -950,7 +1007,7 @@ def load_pending(email: str) -> list[dict]:
     """Строки этого юзера, которых хаб ещё не принял. В Web папка одного человека: там и строки без почты его."""
     everything = _rows_by_owner(_read_pending_file(), "by_email")
     owners = ([UNSIGNED] if _web_child() else []) + ([email.lower()] if email else [])
-    return list({_name_key(r["account_name"]): r for owner in owners for r in everything.get(owner, [])}.values())
+    return list({_exact(r["account_name"]): r for owner in owners for r in everything.get(owner, [])}.values())
 
 
 def added_signed_out() -> tuple[list[str], set[str]]:
@@ -987,10 +1044,14 @@ def queue_pending(email: str, rows: list[dict], *, edit: bool = False) -> None:
     with _pending_lock:
         data = _read_pending_file()
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
-        mine = {_name_key(r["account_name"]): r for r in by_email.get(email, [])}
+        # ACL-3720: a queued name keeps its spelling, an edit has to reach exactly that account of the Hub.
+        mine = {_exact(r["account_name"]): r for r in by_email.get(email, [])}
         for row in rows:
-            clean = _add_row(row)
-            key = _name_key(clean["account_name"])
+            clean = {**_add_row(row), "account_name": str(row.get("account_name") or "").strip()}
+            key = _exact(clean["account_name"])
+            if key not in mine and not edit:
+                # Два ещё не отправленных add уходят с одним пробелом: это один аккаунт. Edit - всегда свой.
+                key = next((k for k, r in mine.items() if not r.get(EDIT) and _name_key(k) == _name_key(key)), key)
             if key:
                 old = mine.get(key, {})
                 mine[key] = {**old, **clean, "account_name": (old or clean)["account_name"]}
@@ -1055,13 +1116,21 @@ def pending_removals(email: str) -> list[str]:
     return [n for n in block.get(email) or [] if isinstance(n, str) and n.strip()]
 
 
+#: ACL-3720: marks a removed name in `removed_keys` that hides its exact spelling only.
+EXACT = "\x00"
+
+
 def removed_keys() -> set[str]:
-    """Name keys of the accounts this person removed (or had removed): no list of accounts shows them."""
-    return {_name_key(n) for n in load_state()["removed"] + pending_removals(me())}
+    """Name keys of the accounts this person removed (or had removed): no list of accounts shows them. Of a saved
+    twin only the exact spelling is hidden (`EXACT` + name)."""
+    state = load_state()
+    return {EXACT + _exact(n) if _exact(n) in state["twins"] else _name_key(n)
+            for n in state["removed"] + pending_removals(me())}
 
 
 def is_removed(label: str, removed: "set[str] | None" = None) -> bool:
-    return _name_key(label) in (removed_keys() if removed is None else removed)
+    removed = removed_keys() if removed is None else removed
+    return _name_key(label) in removed or EXACT + _exact(label) in removed
 
 
 def _edit_queue(email: str, *, drop: set[str], add: list[str] = [], drop_adds: set[str] = set()) -> None:  # noqa: B006
@@ -1071,41 +1140,87 @@ def _edit_queue(email: str, *, drop: set[str], add: list[str] = [], drop_adds: s
         email = (email or "").lower()
         block[email] = [n for n in block.get(email) or [] if _name_key(n) not in drop] + add
         by_email = _rows_by_owner(data, "by_email")
-        by_email[email] = [r for r in by_email.get(email, []) if _name_key(r["account_name"]) not in drop_adds]
+        # ACL-3720: an add goes out with single spaces, so any spacing of it is the removed account; an edit is sent to
+        # its exact name, so only that one goes.
+        adds = {_name_key(n) for n in drop_adds}
+        by_email[email] = [r for r in by_email.get(email, []) if _exact(r["account_name"]) not in drop_adds
+                           and (r.get(EDIT) or _name_key(r["account_name"]) not in adds)]
         _write_pending_file(by_email, _rows_by_owner(data, "attention"), block)
 
 
 def restore(names: Iterable[str]) -> None:
     """The person added these accounts again: a removal still waiting is dropped and they are listed."""
-    keys = {_name_key(n) for n in names}
-    email = me()
-    _act(email, keys, "add")
-    if keys & {_name_key(n) for n in pending_removals(email)}:
-        _edit_queue(email, drop=keys)
-    state = load_state()
-    if keys & {_name_key(n) for n in state["removed"]}:
-        _save_state(state["names"], "", removed=[n for n in state["removed"] if _name_key(n) not in keys])
+    with _state_lock:
+        names = list(names)
+        keys, spelled = {_name_key(n) for n in names}, {_exact(n) for n in names}
+        email = me()
+        _act(email, keys, "add")
+        hidden = removed_keys()
+
+        def back(n: str) -> bool:                   # a removed twin comes back only under its exact name
+            return _exact(n) in spelled or (_name_key(n) in keys and EXACT + _exact(n) not in hidden)
+
+        if any(back(n) for n in pending_removals(email)):
+            _edit_queue(email, drop=keys, add=[n for n in pending_removals(email) if _name_key(n) in keys and not back(n)])
+        state = load_state()
+        if any(back(n) for n in state["removed"]):
+            _save_state(state["names"], "", removed=[n for n in state["removed"] if not back(n)])
 
 
-def remove_accounts(names: Iterable[str], http: Http | None = None) -> list[str]:
+def remove_accounts(names: Iterable[str], http: Http | None = None, *, rows: "Iterable[str]" = ()) -> list[str]:
     """Remove the person's accounts: gone from the lists at once, then told to the Hub.
 
+    `rows`: the map names as they were before the caller took the removed rows out (ACL-3720: to see twins).
     Returns the names still waiting for the Hub; they are sent with a later sync and never dropped before it
     accepted them."""
-    names = list({_name_key(n): " ".join(str(n).split()) for n in names if str(n or "").strip()}.values())
+    names = list({_exact(n): str(n).strip() for n in names if str(n or "").strip()}.values())
     if not names:
         return []
     email, keys = me(), {_name_key(n) for n in names}
     if not email:
         raise SignInNeeded()
-    _act(email, keys, "remove")
-    _edit_queue(email, drop=keys, add=names, drop_adds=keys)
-    state = load_state()
-    _save_state(state["names"], "", removed=[n for n in state["removed"] if _name_key(n) not in keys] + names)
+    spelled = {_exact(n) for n in names}
+    with _state_lock:       # the saved mark and the queue entry together: a sync never sees one without the other
+        _act(email, keys, "remove")
+        # A removal still waiting for a name that differs only in spaces stays.
+        waiting = [n for n in pending_removals(email) if _name_key(n) in keys and _exact(n) not in spelled]
+        state = load_state()
+        # ACL-3720: the twin marks are saved before the queue: a sync running meanwhile must not see one without the other.
+        _save_state(state["names"], "", removed=[n for n in state["removed"] if _exact(n) not in spelled] + names,
+                    twins=_twin_marks(names, state["hub"], [*rows] or [*_map_countries()]))
+        _edit_queue(email, drop=keys, add=waiting + names, drop_adds=spelled)
     key = load_key()
     if key:
         flush_removals(http or _urllib_http, key)
     return [n for n in pending_removals(email) if _name_key(n) in keys]
+
+
+def listed_as(names: "list[str]", name: str) -> "str | None":
+    """ACL-3720: the one rule for everything sent to the Hub - which account of its list `name` is.
+
+    Its exact spelling; else the single one differing in spaces - unless the name is a known twin (two spellings in the
+    map, or a removed name saved as a twin). `name` itself when nothing like it is listed. None: nothing may be sent."""
+    key = _name_key(name)
+    near = [n for n in names if _name_key(n) == key]
+    if own := [n for n in near if _exact(n) == _exact(name)]:
+        return own[0]
+    if not near:
+        return hub_name(names, name) or name           # another name of the account by an explicit rule
+    rows = {_exact(n) for n in _map_countries() if _name_key(n) == key}
+    if len(near) > 1 or len(rows) > 1 or any(_name_key(n) == key for n in load_state()["twins"]):
+        return None
+    return near[0]
+
+
+def meant(names: "list[str]", queued: "list[str]") -> dict:
+    """ACL-3720: {account of the Hub list: the queued name that stands for it}; a twin of it is not one of them."""
+    out = {}
+    for n in names:
+        if q := hub_name(queued, n):
+            own = listed_as(names, q)
+            if own is not None and (_name_key(n) != _name_key(q) or _exact(own) == _exact(n)):
+                out[n] = q
+    return out
 
 
 def flush_removals(http: Http, key: str) -> dict:
@@ -1124,7 +1239,16 @@ def flush_removals(http: Http, key: str) -> dict:
             return out
         active = [str(a.get("account_name") or "").strip() for a in data["accounts"]
                   if isinstance(a, dict) and not a.get("removed_at")]
-        theirs = [n for n in active if hub_name(queued, n)]
+        # ACL-3720: only the account the name stands for; a second one differing in spaces stays.
+        with _state_lock:
+            read = bool(_load_json(_own(_STATE_FILE)))
+            named = meant(active, queued)
+            unclear = [q for q in queued if listed_as(active, q) is None]
+            read = read and bool(_load_json(_own(_STATE_FILE)))
+        # Another spelling than the Hub's is sent only when the twin marks could be read; else it waits for a sync.
+        held = {q for n, q in named.items() if not read and _exact(n) != _exact(q)}
+        theirs = [n for n, q in named.items() if q not in held]
+        add_notes(email, [{"account_name": q, "reason": "not_removed"} for q in unclear])
         for start in range(0, len(theirs), REMOVE_PART):
             status, _h, _data = http("POST", hub_url() + "/v1/my-accounts/remove",
                                      {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
@@ -1133,21 +1257,23 @@ def flush_removals(http: Http, key: str) -> dict:
             if status != 200:
                 log.info("Hub remove: hub answered %s.", status)
                 return out
-        added = _since(email, mark, "add")
-        _edit_queue(email, drop={_name_key(n) for n in queued} - _since(email, mark, "remove"))
+        with _state_lock:
+            added = _since(email, mark, "add")
+            _edit_queue(email, drop={_name_key(n) for n in queued} - _since(email, mark, "remove")
+                        - {_name_key(n) for n in held})
         again = [{"account_name": n} for n in theirs if _name_key(n) in added]
         if again and add_to_hub(again, http, since=mark)["status"] != "ok":
             queue_pending(email, again)
     except Exception:  # noqa: BLE001 - no network: the queue keeps them
         log.info("Hub remove: the hub did not answer.")
         return out
-    return {"sent": len(theirs), "left": []}
+    return {"sent": len(theirs), "left": [q for q in queued if q in held]}
 
 
 def is_on_hub(name: str) -> bool:
     """The last list from the Hub has this account for the signed-in person."""
     state = load_state()
-    return _name_key(name) in {_name_key(n) for n in state["names"]} - removed_keys()
+    return _name_key(name) in {_name_key(n) for n in state["names"]} and not is_removed(name)
 
 
 def unsaved_names() -> set[str]:
@@ -1184,11 +1310,11 @@ def remember_for_hub(answer: dict, rows: list[dict], *, edit: bool = False) -> N
 
 def _settle(email: str, names: Iterable[str], notes: list[dict]) -> None:
     """Убрать строки юзера из очереди и записать окончательные ответы, которые он должен увидеть."""
-    drop = {_name_key(n) for n in names}
+    drop = {_exact(n) for n in names}
     with _pending_lock:
         data = _read_pending_file()
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
-        by_email[email] = [r for r in by_email.get(email, []) if _name_key(r["account_name"]) not in drop]
+        by_email[email] = [r for r in by_email.get(email, []) if _exact(r["account_name"]) not in drop]
         if notes:
             seen = {_name_key(n["account_name"]) for n in notes}
             attention[email] = [n for n in attention.get(email, []) if _name_key(n["account_name"]) not in seen] + notes
@@ -1296,19 +1422,22 @@ def edit_in_hub(row: dict, http: Http | None = None) -> dict:
     if not email:
         return {"status": "no_key"}
     http = http or _urllib_http
-    name = _add_row(row)["account_name"]
+    name = str(row.get("account_name") or "").strip()
     fields = {k: v for k, v in _add_row(row).items() if k != "account_name"}
     done = {"status": "ok", "email": email, "results": {_name_key(name): {"status": "already_mine"}}}
     if not fields:
         return done
     try:
-        spelled = name
-        if _rule_split(name):                    # the Hub may list it under the account's other name
-            status, _h, data = _get_my_accounts(http, key, "")
-            rows = data.get("accounts") if status == 200 and isinstance(data, dict) else None
-            if not isinstance(rows, list):
-                return {"status": "offline", "email": email, "error": f"the hub answered HTTP {status}"}
-            spelled = hub_name([str(a.get("account_name") or "") for a in rows if not a.get("removed_at")], name) or name
+        # ACL-3720: the Hub finds the account by its exact name, so the name is taken from its list as it is there.
+        status, _h, data = _get_my_accounts(http, key, "")
+        rows = data.get("accounts") if status == 200 and isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return {"status": "offline", "email": email, "error": f"the hub answered HTTP {status}"}
+        spelled = listed_as([str(a.get("account_name") or "").strip() for a in rows
+                             if isinstance(a, dict) and not a.get("removed_at")], name)
+        if spelled is None:
+            return {"status": "refused", "email": email, "error":
+                    "another account's name differs from it only in spaces, so the change was not sent"}
         status, _h, data = http("POST", hub_url() + "/v1/my-accounts/binding",
                                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                  "User-Agent": "acl-dashboard"},
