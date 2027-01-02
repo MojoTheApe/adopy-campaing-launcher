@@ -7781,9 +7781,9 @@ async def account_map_patch(request: Request) -> JSONResponse:
     answer = {"ok": True, "saved": new_row["account_name"]}
     if alias_warning:
         answer["warning"] = alias_warning
-    # ACL-3755: чтение файлов аккаунтов может ждать занятый файл, поэтому оно в потоке. Сохранения идут в хаб по
-    # очереди, в порядке записи карты: более раннее не обгонит более позднее.
-    async with _save_turn():
+    # ACL-3755: чтение файлов аккаунтов может ждать занятый файл, поэтому оно в потоке. Сохранения одного аккаунта
+    # идут в хаб по очереди, в порядке записи карты: более раннее не обгонит более позднее. Другие не ждут.
+    async with _save_turn(_removals._name_key(new_row["account_name"])):
         try:
             # ACL-3601: saving or adding an account is "I want this one": a removal of it no longer stands.
             await asyncio.to_thread(_removals.restore, [account_name, new_row["account_name"]], since=mark)
@@ -7800,12 +7800,12 @@ async def account_map_patch(request: Request) -> JSONResponse:
     return JSONResponse(answer)
 
 
-#: ACL-3755: по замку на цикл событий (asyncio.Lock пускает ждущих в порядке прихода).
-_save_turns: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+#: ACL-3755: замок на аккаунт (asyncio.Lock пускает ждущих в порядке прихода); живёт, пока его кто-то держит или ждёт.
+_save_turns: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
 
 
-def _save_turn() -> asyncio.Lock:
-    return _save_turns.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+def _save_turn(key: str) -> asyncio.Lock:
+    return _save_turns.setdefault((asyncio.get_running_loop(), key), asyncio.Lock())
 
 
 async def _hub_after_save(row: dict, changed: dict, *, new: bool, mark: "int | None" = None) -> dict:

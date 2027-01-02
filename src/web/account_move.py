@@ -180,10 +180,15 @@ def leave_signed_out(email: str, hub: "dict | None") -> set[str]:
         kept = ua._load_json(_base() / LEFT_FILE, strict=True).get("entries")
         done = [(e.get("row"), e.get("links")) for e in (kept if isinstance(kept, list) else [])
                 if isinstance(e, dict) and e.get("reason") == "signed_out"]
-        named = {row.get("account_name") for row, _links in done if isinstance(row, dict)}
-        # Строка только из очереди беднее строки карты: после `_drop` она та же самая запись.
-        if fresh := [r for r in saved
-                     if (r, places(r)) not in done and not (r in only_queued and r["account_name"] in named)]:
+
+        def held(r: dict) -> bool:
+            # Строка только из очереди беднее строки карты: после `_drop` это та же запись, если всё, что в ней
+            # есть (значения и страны), уже лежит в сохранённой.
+            return r in only_queued and any(
+                isinstance(row, dict) and r.items() <= ua._add_row(row).items()
+                and all(x in (links_ or []) for x in places(r)) for row, links_ in done)
+
+        if fresh := [r for r in saved if (r, places(r)) not in done and not held(r)]:
             set_aside([{"person": "", "reason": "signed_out", "row": r, "links": places(r)} for r in fresh])
     owned = _owned(list(dict.fromkeys(present + new + also)), mine, foreign)
     told = [n for n in dict.fromkeys(new + also) if n not in owned and hidden_accounts._key(n) not in hidden]

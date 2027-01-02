@@ -128,6 +128,20 @@ def test_of_two_quick_saves_the_later_one_wins(person, monkeypatch):
     assert person.rows[A]["Main 1"]["page_id"] == _page()["Main 1"] == "1002"
 
 
+def test_saves_of_different_accounts_do_not_wait_for_each_other(person, monkeypatch):
+    answer = type(person).__call__
+
+    def slow(self, method, url, headers, body):
+        if url.endswith("/v1/my-accounts/add"):
+            time.sleep(0.6)
+        return answer(self, method, url, headers, body)
+
+    monkeypatch.setattr(type(person), "__call__", slow)
+    codes, took, _done = _run(*[(0, PATCH, {"account_name": f"New {i}", "page_id": "5"}) for i in range(3)])
+    assert codes == [200, 200, 200] and took < 1.5, took
+    assert not len(web_app._save_turns)
+
+
 def test_a_repeated_move_does_not_keep_the_same_rows_twice(person, monkeypatch):
     Path(get_ad_account_map_path()).write_text("account_name,ad_account_id\nAcc 1,1\n", "utf-8")
     ua.queue_pending(ua.UNSIGNED, [{"account_name": "Acc 1"}])
@@ -191,3 +205,19 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == [2, 0, 1]
+
+
+def test_a_queued_row_with_another_connection_is_set_aside_too(person, monkeypatch):
+    monkeypatch.setattr(account_move, "_first", lambda label, me: False)
+    Path(get_ad_account_map_path()).write_text("account_name,ad_account_id\n", "utf-8")
+    account_move.set_aside([{"person": "", "reason": "signed_out", "links": [],
+                             "row": {"account_name": "Acc 1", "ad_account_id": "1", "page_id": "7"}}])
+    left = account_move._base() / account_move.LEFT_FILE
+
+    def kept(ad_account_id):
+        ua.queue_pending(ua.UNSIGNED, [{"account_name": "Acc 1", "ad_account_id": ad_account_id}])
+        account_move.leave_signed_out(A, None)
+        return [e["row"]["ad_account_id"] for e in json.loads(left.read_text("utf-8"))["entries"]]
+
+    assert kept("1") == ["1"]          # всё из очереди уже сохранено
+    assert kept("2") == ["1", "2"]
