@@ -94,6 +94,7 @@ from src.creative_agent.prompt_generator import generate_brief
 from src.upload_agent.build_upload_excel import load_reference_data
 from src.campaign_bridge.open_rec_mapper import parse_creative_from_ad_title
 from config.paths import (
+    BusyFileError,
     get_ad_account_map_path,
     get_creatives_root,
     get_upload_fb_excel_path,
@@ -103,6 +104,7 @@ from config.paths import (
 from src.campaign_bridge.link_validation import classify_link
 from src.meta_campaign_agent.ad_account_map import (alias_conflict, load_ad_account_map, map_name_for,
                                                  resolve_account_entry)
+from src.web.user_accounts import PendingSaveError
 from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alias
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
@@ -2016,6 +2018,23 @@ app = FastAPI(title="Adopy Campaign Manager")
 @app.exception_handler(_lqa_scope.ScopeDenied)
 async def _limited_qa_scope_error(request: Request, exc: _lqa_scope.ScopeDenied) -> JSONResponse:
     return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+
+BUSY_DATA_MESSAGE = "ACL data is busy right now. Try again in a moment."
+
+
+@app.exception_handler(BusyFileError)
+@app.exception_handler(PendingSaveError)
+async def _busy_data(request: Request, exc: Exception):
+    """ACL-3752: файл аккаунтов так и остался занят - короткий ответ вместо голой 500."""
+    if not isinstance(exc, BusyFileError) and not isinstance(exc.__cause__, PermissionError):
+        raise exc                   # очередь не записалась по другой причине: это не «занято»
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>ACL</title><p>{BUSY_DATA_MESSAGE}</p>',
+                            status_code=503)
+    return JSONResponse({"ok": False, "error": BUSY_DATA_MESSAGE, "code": "busy"}, status_code=503)
+
+
 # Предел тела проверяется до чтения (ACL-1356, аудит S04). Прослойка
 # добавлена раньше local_dashboard_boundary, значит, стоит внутри неё:
 # отказ 413 тоже получает защитные заголовки.
@@ -7733,7 +7752,10 @@ async def account_map_patch(request: Request) -> JSONResponse:
         # ACL-3601: saving or adding an account is "I want this one": a removal of it no longer stands.
         from src.web import user_accounts as _removals
 
-        _removals.restore([account_name, new_row["account_name"]])
+        # ACL-3752: в потоке - занятый файл ждёт до секунды и не должен держать весь сервер.
+        await asyncio.to_thread(_removals.restore, [account_name, new_row["account_name"]])
+    except (BusyFileError, PendingSaveError):
+        raise                       # занят не сам файл карты: общий ответ `_busy_data`
     except PermissionError:
         # Same class of bug fixed in /account-link-patch below: an unhandled
         # exception here previously made FastAPI's default 500 come back as
@@ -7766,7 +7788,7 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
 
     if not new and (not changed or not _uacc.signed_in.current()):
         return {}      # nothing for the Hub, or nobody has signed in: the first sign-in sends the whole list
-    edit = not new and _uacc.is_on_hub(row["account_name"])
+    edit = not new and await asyncio.to_thread(_uacc.is_on_hub, row["account_name"])     # ACL-3752: читает файлы
     hub_row = {"account_name": row["account_name"], **changed} if edit else {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
     mark = next(_uacc._order)       # ACL-3733: a save that fails late never replaces a newer one
     try:

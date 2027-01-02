@@ -499,6 +499,10 @@ def _replace_when_free(temp: Path, target: Path) -> None:
 _READ_ATTEMPTS = 20
 
 
+class BusyFileError(PermissionError):
+    """ACL-3752: файл остался занят и после повторов. Дешборд отвечает на это одним сообщением."""
+
+
 def _read_bytes_when_free(path: Path) -> bytes:
     """`read_bytes` с ожиданием. FileNotFoundError сразу; прочий OSError после всех попыток."""
     for attempt in range(_READ_ATTEMPTS):
@@ -506,8 +510,10 @@ def _read_bytes_when_free(path: Path) -> bytes:
             return path.read_bytes()
         except FileNotFoundError:
             raise
-        except OSError:
+        except OSError as exc:
             if attempt == _READ_ATTEMPTS - 1:
+                if isinstance(exc, PermissionError):
+                    raise BusyFileError(exc.errno, exc.strerror or str(exc), str(path)) from exc
                 raise
             time.sleep(_REPLACE_PAUSE)
 

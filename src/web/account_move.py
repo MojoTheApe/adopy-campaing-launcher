@@ -514,7 +514,7 @@ def set_aside(entries: list[dict]) -> None:
     from config.paths import _atomic_write
 
     path = _base() / LEFT_FILE
-    saved = ua._load_json(path)
+    saved = ua._load_json(path, strict=True)     # ACL-3752: занятый файл не пустой - прежние записи не терять
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     kept = saved.get("entries") if isinstance(saved.get("entries"), list) else []
     _atomic_write(path, json.dumps({"entries": kept + [{"at": at, **e} for e in entries]}, ensure_ascii=False,
@@ -632,7 +632,7 @@ def _copy_here(columns: list[str], rows: list[dict], removed: "list[tuple[str, s
 
     def put(name: str, data: dict, depth: int = 1) -> None:
         if data:
-            now = ua._load_json(here / name)
+            now = ua._load_json(here / name, strict=True)    # ACL-3752: иначе перепишем без своих записей
             both = _merged(now, data, depth)
             if both != now:
                 _atomic_write(here / name, json.dumps(both, ensure_ascii=False).encode("utf-8"))
@@ -642,7 +642,7 @@ def _copy_here(columns: list[str], rows: list[dict], removed: "list[tuple[str, s
         data = keep.get("data") if isinstance(keep, dict) else None
         if ".older." in file.name or ".corrupt" in file.name or not isinstance(data, dict):
             continue
-        now = ((ua._load_json(here / file.name).get("docs") or {}).get("keep") or {}).get("data") or {}
+        now = ((ua._load_json(here / file.name, strict=True).get("docs") or {}).get("keep") or {}).get("data") or {}
         removed = now.get("removed") or {}
         forms = {k: v for k, v in (data.get("forms") or {}).items()
                  if mine(k.rpartition("|")[2]) and k not in removed}
@@ -668,7 +668,7 @@ def _copy_here(columns: list[str], rows: list[dict], removed: "list[tuple[str, s
 def _copy_work(base: Path, here: Path, chosen: list, others: list, put) -> None:
     """Results and settings of the person's work: by account, and goals and rules by the "Logged as" name they used."""
     from config import paths
-    from config.paths import _atomic_write
+    from config.paths import _atomic_write, _read_bytes_when_free
     from src.analysis_agent.rules import store as rules
     from src.web import builder_hidden, goals, limited_qa
     from src.web.buyer import get_selected_cm
@@ -692,7 +692,12 @@ def _copy_work(base: Path, here: Path, chosen: list, others: list, put) -> None:
     put(statuses, {k: v for k, v in ua._load_json(base / statuses).items() if mine(k)})
     history = Path(paths.get_publish_history_path()).name
     added = [x for x in lines(base / history) if mine(label(x))]
-    now = lines(here / history)
+    try:        # ACL-3752: свою историю читаем строго - она переписывается целиком
+        now = _read_bytes_when_free(here / history).decode("utf-8").splitlines()
+    except FileNotFoundError:
+        now = []
+    except ValueError:
+        now = []
     if added := [x for x in added if x not in now]:
         _atomic_write(here / history, ("\n".join(added + now) + "\n").encode("utf-8"))
     keys = ({limited_qa.history_account_key(n) for n in chosen}
