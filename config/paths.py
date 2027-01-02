@@ -494,6 +494,24 @@ def _replace_when_free(temp: Path, target: Path) -> None:
             time.sleep(_REPLACE_PAUSE)
 
 
+#: ACL-3749: то же со стороны читателя: пока другой поток делает `os.replace`, открыть
+#: файл нельзя (PermissionError). Это «занят», а не «испорчен» и не «пуст».
+_READ_ATTEMPTS = 20
+
+
+def _read_bytes_when_free(path: Path) -> bytes:
+    """`read_bytes` с ожиданием. FileNotFoundError сразу; прочий OSError после всех попыток."""
+    for attempt in range(_READ_ATTEMPTS):
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if attempt == _READ_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_PAUSE)
+
+
 #: ACL-1495: межпроцессный замок для машинных файлов (спрятанные аккаунты,
 #: реестр таргетов).
 #:
