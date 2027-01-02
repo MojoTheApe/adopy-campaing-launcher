@@ -595,7 +595,9 @@ def test_home_renders_with_a_key_while_the_hub_is_down(local, monkeypatch):
     res = TestClient(web.app, base_url="http://localhost").get("/")
     assert res.status_code == 200
     assert snap.wait_idle(5)
-    assert tried and tried[0].endswith("/v1/my-accounts")
+    # Главная в фоне спрашивает ещё и команды: этот вызов может прийти первым.
+    sends = [url for url in tried if not url.endswith("/v1/company-teams")]
+    assert sends and sends[0].endswith("/v1/my-accounts")
 
 
 def test_home_renders_even_if_starting_the_send_raises(local, monkeypatch):
