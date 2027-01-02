@@ -63,6 +63,7 @@ def _moves(row: dict, fields: dict) -> bool:
 
 def save(name: str, values: dict) -> dict:
     """Save binding fields of one account in scope; an account the person does not have is added first."""
+    mark = next(user_accounts._order)       # ACL-3733: the values are this old
     fields = {k: str(values.get(k) or "").strip() for k in FIELDS if str(values.get(k) or "").strip()}
     row = _own_row(name)
     if row and auth._text(row.get("account_name")).lower() != name.strip().lower() and _moves(row, fields):
@@ -87,6 +88,7 @@ def save(name: str, values: dict) -> dict:
                 raise auth.Denied(400, f"The Hub refused these values ({data.get('error') or 'invalid'}).")
             raise auth.Denied(403 if status in (401, 403) else 503, "The Hub did not save this account. Try again.")
         saved = data["row"]
+        user_accounts.superseded(user_accounts._email_of(key), str(saved.get("account_name") or kept), fields, mark)
     else:
         saved = row or _own_row(kept) or {"account_name": kept}
     with user_accounts._lock:
