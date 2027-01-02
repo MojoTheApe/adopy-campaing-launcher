@@ -37,7 +37,7 @@
   var SOME_NUMBERS = 'There can be more traffic than shown: some with this name can belong to another ad set, account or buyer.';
 
   var S = {
-    data: null, error: '', seq: 0, loading: false, reads: {}, retried: new Set(), asking: new Set(), unread: {}, readsView: null, lost: false, report: 0,
+    data: null, error: '', seq: 0, loading: false, reads: {}, retried: new Set(), asking: new Set(), unread: {}, readsView: null, lost: false, report: 0, listAt: null, lineSeq: {},
     market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
     open: new Set(), openSet: false, more: {}, fill: null,
     openAccounts: new Map(), shut: new Set(), reopened: new Set(), later: [], pending: 0,
@@ -555,10 +555,50 @@
     (view.queued || []).forEach(function (q) { now[q.account] = true; });
     (view.reading || (view.running ? [view.running] : [])).forEach(function (a) { now[a] = true; });
     S.asking.forEach(function (a) { now[a] = true; });      // not queued yet: this answer can be from before the click
+    takeRead(view, was, now);                               // before `retried` forgets the ones that ended
     S.retried.forEach(function (a) { delete S.unread[a]; if (!now[a]) { S.retried.delete(a); over = true; } });
     S.reads = now;
     if (S.data && document.querySelector('#ct-body [data-ct-reread]') && Object.keys(Object.assign({}, was, now)).some(function (a) { return !was[a] !== !now[a]; })) draw();
     if (over && window.aclWarmHome) window.aclWarmHome.repaint();
+  }
+  /* ACL-3737: a read of an own account is over - its lines of the account map are asked for again, only these. Over =
+     it left the queue, or its saved list is newer than the one seen before (a read between two questions). A failed
+     one leaves the line as it is; "Retry" takes the whole map by itself. */
+  function takeRead(view, was, now) {
+    var rows = view.rows || {}, seen = S.listAt, ended = [];
+    S.listAt = {};
+    Object.keys(rows).forEach(function (a) { S.listAt[a] = rows[a].list_at || ''; });
+    Object.keys(Object.assign({}, was, seen ? S.listAt : {})).forEach(function (a) {
+      if (now[a] || S.retried.has(a) || (rows[a] || {}).state === 'failed' || !mapItems(a).length) return;
+      if (was[a] || seen && seen[a] !== S.listAt[a]) ended.push(a);
+    });
+    if (ended.length) takeLines(ended);
+  }
+  function takeLines(accounts) {
+    var p = pagePeriod(), q = new URLSearchParams(), asked = {};
+    if (p.from) q.set('date_from', p.from);
+    if (p.to) q.set('date_to', p.to);
+    if (p.span) q.set('span', p.span);
+    accounts.forEach(function (a) { q.append('account', a); asked[a] = S.lineSeq[a] = (S.lineSeq[a] || 0) + 1; });
+    fetch('/api/company-traffic/own?' + q.toString(), { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(); })
+      .then(function (j) {
+        readIsland();
+        var changed = false;
+        (j.items || []).forEach(function (item) {
+          if (asked[item.account] !== S.lineSeq[item.account]) return;      // asked again meanwhile
+          S.ownMap.items.forEach(function (old, i) {
+            if (old.account !== item.account || old.country !== item.country || JSON.stringify(old) === JSON.stringify(item)) return;
+            S.ownMap.items[i] = item;
+            changed = true;
+          });
+        });
+        if (!changed) return;
+        var node = document.getElementById('ct-own-accounts');
+        if (node) S.island = node.textContent = JSON.stringify(S.ownMap);   // the page keeps what is drawn
+        draw();
+      })
+      .catch(function () { /* the line stays as it is until the map is drawn again */ });
   }
   /* The state of the reads cannot be loaded. A read that was asked for stays in `retried`: a later answer ends it. */
   function readsLost() {

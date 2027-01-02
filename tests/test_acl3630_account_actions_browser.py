@@ -10,7 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from src.web import account_links
-from src.web.app import templates
+from src.web.app import _ct_own_accounts as ct_own_accounts, templates
 from tests import _acl3554_home_site as site
 from tests.test_acl3554_home_browser import FONTS, choose, market  # noqa: F401
 from tests.test_acl3629_account_tabs_browser import Stand as ContentsStand
@@ -57,6 +57,9 @@ class Stand(ContentsStand):
             return r.fulfill(content_type="text/html", body=self.render_page(self.view()))
         if request.resource_type not in ("fetch", "xhr"):
             return super().route(r)
+        if path == "/api/company-traffic/own":          # ACL-3737: a read is over, the feed asks for these lines
+            asked = parse_qs(url.query)["account"]
+            return r.fulfill(json={"items": [i for i in ct_own_accounts(self.view())["items"] if i["account"] in asked]})
         query = parse_qs(url.query)
         if path == "/warm/state":
             names = query.get("account", [])
