@@ -625,7 +625,7 @@ def _same_account(allowed):
     return lambda name: who[allowed._find(_opauth.account_key(name)) or name]
 
 
-def _own_accounts_view(allowed, *period) -> dict:
+def _own_accounts_view(allowed, *period, only=None) -> dict:
     """ACL-3627: what tells the signed-in person's own accounts on the map, for «Me» in Company traffic.
 
     Web: ``own_label``, whether an account is assigned to the person (a lead and an admin see more accounts).
@@ -643,7 +643,8 @@ def _own_accounts_view(allowed, *period) -> dict:
     if _key(person) == _key(get_selected_cm()):
         return {}
     with rendering_cm(person):
-        return {"own_countries": _build_account_map_view({"countries": []}, *period, compare_only=True)["countries"]}
+        return {"own_countries": _build_account_map_view({"countries": []}, *period, compare_only=True,
+                                                        only=only)["countries"]}
 
 
 def _build_account_map_view(
@@ -653,6 +654,7 @@ def _build_account_map_view(
     date_to: str = "",
     span: str = "",
     compare_only: bool = False,
+    only: "set[str] | None" = None,
 ) -> dict:
     """The account map on Home: every country, its accounts, and what they did.
 
@@ -752,7 +754,8 @@ def _build_account_map_view(
     from src.web import user_accounts as _uacc
 
     removed = _uacc.removed_keys()     # ACL-3601: a removed account is in no list
-    _mine = lambda label: not _uacc.is_removed(label, removed) and (  # noqa: E731
+    # ACL-3737: `only` - карта из названных аккаунтов (строки ленты после чтения), без счёта всех остальных.
+    _mine = lambda label: (only is None or label.casefold() in only) and not _uacc.is_removed(label, removed) and (  # noqa: E731
         _ab.is_visible(label, tag_map=_tags) if allowed is None else _opauth.account_key(label) in allowed)
     known = [k for k in map_entries if _mine(k)]
     candidates = set(known) | labels_in_report if allowed is None else {grant.account for grant in allowed.values()}
@@ -1047,7 +1050,7 @@ def _build_account_map_view(
     # здесь не читаются.
     from src.web import account_state as _astate
 
-    _own_view = {} if compare_only else _own_accounts_view(allowed, df, date_from, date_to, span)
+    _own_view = {} if compare_only else _own_accounts_view(allowed, df, date_from, date_to, span, only=only)
     _own_label = _own_view.pop("own_label", None)
     # ACL-2653: a profile held by a Facebook lock is shown from its hold (local file, no Meta call).
     _row_holds = _lock_holds(sorted({r["account"] for mc in countries for r in mc.get("rows") or []
@@ -8799,6 +8802,25 @@ async def api_company_traffic(date_from: str = "", date_to: str = "", span: str 
 
     status, data = await _in_report_pool(company_traffic.read, date_from, date_to, span)
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
+
+
+# ACL-3737: the own lines of the named accounts, as the account map holds them now: after a read the feed replaces
+# only these. Saved data only, nothing goes to Meta.
+@app.get("/api/company-traffic/own")
+@_off_loop
+def api_company_traffic_own(account: list[str] = Query(default=[]), date_from: str = "", date_to: str = "",
+                            span: str = "") -> JSONResponse:
+    from copy import deepcopy
+
+    try:
+        report, df, _warnings = get_cached_report()
+        date_from, date_to = resolve_period(df, date_from.strip(), date_to.strip(), span.strip())
+        amap = _build_account_map_view(deepcopy(report_for_period(report, df, date_from, date_to)), df, date_from,
+                                       date_to, span.strip(), only={name.casefold() for name in account})
+    except Exception as exc:  # noqa: BLE001 - the feed keeps the line it has
+        logging.getLogger(__name__).warning("Company traffic: an account line was not read: %s", type(exc).__name__)
+        return JSONResponse({"error": "The account status could not be read."}, status_code=503)
+    return JSONResponse({"items": _ct_own_accounts(amap)["items"]}, headers={"Cache-Control": "private, no-store"})
 
 
 # ACL-3628: campaigns, ad sets and ads of one account of Home (src/web/account_contents.py).

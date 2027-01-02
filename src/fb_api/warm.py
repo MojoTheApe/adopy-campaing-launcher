@@ -730,6 +730,7 @@ class WarmRegistry:
                 if pid not in mine and (not owner or owner == self._me[0]
                                         or not self._pid_alive(owner, float(rec.get("owner_started") or 0.0))):
                     profiles.pop(pid, None)
+                (data.get("read_started") or {}).pop(pid, None)
 
         self._store.update(mutate)
 
@@ -765,7 +766,30 @@ class WarmRegistry:
         with self._lock:
             return self._sessions.get(profile_id)
 
+    # -- ACL-3739: окно, которое подняло чтение. Только отметка «профиль → порт» на диске, не сессия:
+    # `is_warm`/`session` её не видят, и следующие действия идут тем же путём, что без неё.
+    def mark_started(self, profile_id: str, port: int) -> None:
+        sess = self.session(profile_id)
+        if sess is not None and sess.port != int(port):
+            self._forget(profile_id, stopped=False)       # запись о прошлом окне стёрла бы и отметку
+        elif sess is not None:
+            sess.dashboard_started = True
+            self._save()
+
+        def mutate(data: dict) -> None:
+            data.setdefault("read_started", {})[profile_id] = int(port)
+
+        self._store.update(mutate)
+
+    def _read_started_port(self, profile_id: str) -> int:
+        return int((self._store.load().get("read_started") or {}).get(profile_id) or 0)
+
+    def _unmark(self, profile_id: str) -> None:
+        if self._read_started_port(profile_id):
+            self._store.update(lambda data: (data.get("read_started") or {}).pop(profile_id, None))
+
     def register(self, profile_id: str, *, account: str, port: int, dashboard_started: bool) -> WarmSession:
+        dashboard_started = dashboard_started or self._read_started_port(profile_id) == int(port)
         with self._lock:
             sess = self._sessions.get(profile_id)
             if sess is None or sess.port != int(port):
@@ -833,7 +857,7 @@ class WarmRegistry:
         Следующее действие поднимает профиль заново через MLX, а не цепляется к
         порту остановленного браузера (TEST9095y, B97: `CdpTimeout: connect`).
         """
-        if self.is_warm(profile_id):
+        if self.is_warm(profile_id) or self._read_started_port(profile_id):
             self._forget(profile_id, stopped=False)
 
     def load_snapshot(self, profile_id: str = "") -> dict:
@@ -961,7 +985,8 @@ class WarmRegistry:
                 # Порт другой: профиль перезапустил не дешборд. Запись больше не про него.
                 self._forget(pid, stopped=False)
             return _chip(OPEN, "Open", "Open with automation, but not kept warm by the dashboard. "
-                         "The dashboard attaches to it when an action starts.")
+                         "The dashboard attaches to it when an action starts.",
+                         closable=self._read_started_port(pid) == int(port or 0))
         if kind == "closing":
             return _chip(CLOSING, "Closing…", "The profile window is closing; wait a minute")
         if kind == "no_port":
@@ -970,6 +995,8 @@ class WarmRegistry:
             if sess is not None:
                 # Профиль ушёл (закрыт человеком или упал): остановку запоминаем для паузы.
                 self._forget(pid, stopped=True)
+            else:
+                self._unmark(pid)
             wait = self.restart_wait_s(pid)
             title = "Not running"
             if wait > 0:
@@ -1526,27 +1553,42 @@ class WarmRegistry:
         if kind == "none":
             if sess is not None:
                 self._forget(pid, stopped=True)
+            else:
+                self._unmark(pid)
             return _result(True, "Already closed.", "already_closed")
-        if kind != "port" or sess is None or not sess.dashboard_started or sess.port != int(port or 0):
+        if sess is None:
+            ours = (kind == "port" and self._read_started_port(pid) == int(port or 0)
+                    and not self._foreign_owner_live(pid))
+        else:
+            ours = kind == "port" and sess.dashboard_started and sess.port == int(port or 0)
+        if not ours:
             return _result(False, "Not closed: the dashboard did not start this profile, so it leaves it "
                            "open. Close it in Multilogin.", "not_ours")
         # Действие идёт — не закрываем из-под него.
-        if not sess.lock.acquire(blocking=False):
+        if sess is not None and not sess.lock.acquire(blocking=False):
             return _result(False, "Not closed: an action is running on this profile. Try again when it ends.",
                            "busy")
         try:
             try:
                 if self._close_window is None:
                     return _result(False, "Closing profiles is not available here.", "no_closer")
-                self._close_window(entry, label)   # мягкая остановка MLX, без kill
+                closed = self._close_window(entry, label)   # мягкая остановка MLX, без kill
             except Exception as exc:  # noqa: BLE001
                 # Профиль мог закрыться, хотя вызов упал: пауза перед запуском всё равно нужна.
                 self._stops.record(pid)
                 return _result(False, f"Multilogin did not close the profile: {scrub(str(exc))}. "
                                       "The window stays open.", "stop_failed")
             self._forget(pid, stopped=True)
+            if closed != "still_running":
+                # ACL-3739: закрытое окно не держит место, которое за ним оставило чтение.
+                try:
+                    self._slot_queue().release_profile_kept(pid)
+                    self._wake_up()
+                except Exception:
+                    log.exception("Could not release the slot kept for %s", label)
         finally:
-            sess.lock.release()
+            if sess is not None:
+                sess.lock.release()
         log.info("warm: profile of %s closed on request", label)
         return _result(True, "Closed.", "closed")
 
