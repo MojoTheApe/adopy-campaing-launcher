@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from config.paths import get_local_config_dir, machine_file_lock, person_dir, _read_bytes_when_free
+from config.paths import BusyFileError, get_local_config_dir, machine_file_lock, person_dir, _read_bytes_when_free
 
 from . import model
 
@@ -64,6 +64,10 @@ DEFAULT_SETTINGS: dict = {
 
 class RulesStoreError(Exception):
     pass
+
+
+class RulesStoreBusy(RulesStoreError, BusyFileError):
+    """ACL-3752: файл правил занят - дешборд отвечает так же, как на любой занятый файл."""
 
 
 class SchemaTooNew(RulesStoreError):
@@ -160,7 +164,8 @@ def _read_json_src(path: Path, default: Callable[[], dict]) -> tuple[dict, bool]
         try:
             data = json.loads(_read_bytes_when_free(candidate).decode("utf-8"))
         except OSError as exc:      # ACL-3749: занят - не «битый»: не откладываем и не подменяем копией
-            raise RulesStoreError(f"{candidate.name} is busy and cannot be read; try again") from exc
+            kind = RulesStoreBusy if isinstance(exc, BusyFileError) else RulesStoreError
+            raise kind(f"{candidate.name} is busy and cannot be read; try again") from exc
         except ValueError:
             data = None
         if isinstance(data, dict):

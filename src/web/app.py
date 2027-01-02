@@ -94,6 +94,7 @@ from src.creative_agent.prompt_generator import generate_brief
 from src.upload_agent.build_upload_excel import load_reference_data
 from src.campaign_bridge.open_rec_mapper import parse_creative_from_ad_title
 from config.paths import (
+    BusyFileError,
     get_ad_account_map_path,
     get_creatives_root,
     get_upload_fb_excel_path,
@@ -103,6 +104,7 @@ from config.paths import (
 from src.campaign_bridge.link_validation import classify_link
 from src.meta_campaign_agent.ad_account_map import (alias_conflict, load_ad_account_map, map_name_for,
                                                  resolve_account_entry)
+from src.web.user_accounts import PendingSaveError
 from src.web.adset_helpers import parse_adset_for_builder, resolve_interest_alias
 from src.meta_campaign_agent.creative_finder import (
     find_creative_file as _find_creative_file_scoped,
@@ -2016,6 +2018,35 @@ app = FastAPI(title="Adopy Campaign Manager")
 @app.exception_handler(_lqa_scope.ScopeDenied)
 async def _limited_qa_scope_error(request: Request, exc: _lqa_scope.ScopeDenied) -> JSONResponse:
     return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+
+BUSY_DATA_MESSAGE = "ACL data is busy right now. Try again in a moment."
+
+
+def _is_busy(exc: Exception) -> bool:
+    """Занятый файл, а не другая причина. Маршрут со своим `except` отдаёт такое общему ответу."""
+    return isinstance(exc, BusyFileError) or (isinstance(exc, PendingSaveError)
+                                              and isinstance(exc.__cause__, PermissionError))
+
+
+#: Куски страницы: их ответ встаёт в HTML, а не разбирается как JSON.
+_BUSY_HTML_PATHS = ("/builder-panel", "/account-map/available")
+
+
+@app.exception_handler(BusyFileError)
+@app.exception_handler(PendingSaveError)
+async def _busy_data(request: Request, exc: Exception):
+    """ACL-3752: файл аккаунтов так и остался занят - короткий ответ вместо голой 500."""
+    if not _is_busy(exc):
+        raise exc                   # очередь не записалась по другой причине: это не «занято»
+    if request.url.path in _BUSY_HTML_PATHS:
+        return HTMLResponse(f'<p class="empty-hint">{BUSY_DATA_MESSAGE}</p>', status_code=503)
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>ACL</title><p>{BUSY_DATA_MESSAGE}</p>',
+                            status_code=503)
+    return JSONResponse({"ok": False, "error": BUSY_DATA_MESSAGE, "code": "busy"}, status_code=503)
+
+
 # Предел тела проверяется до чтения (ACL-1356, аудит S04). Прослойка
 # добавлена раньше local_dashboard_boundary, значит, стоит внутри неё:
 # отказ 413 тоже получает защитные заголовки.
@@ -7734,6 +7765,8 @@ async def account_map_patch(request: Request) -> JSONResponse:
         from src.web import user_accounts as _removals
 
         _removals.restore([account_name, new_row["account_name"]])
+    except (BusyFileError, PendingSaveError):
+        raise                       # занят не сам файл карты: общий ответ `_busy_data`
     except PermissionError:
         # Same class of bug fixed in /account-link-patch below: an unhandled
         # exception here previously made FastAPI's default 500 come back as
@@ -7766,10 +7799,11 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
 
     if not new and (not changed or not _uacc.signed_in.current()):
         return {}      # nothing for the Hub, or nobody has signed in: the first sign-in sends the whole list
-    edit = not new and _uacc.is_on_hub(row["account_name"])
-    hub_row = {"account_name": row["account_name"], **changed} if edit else {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
     mark = next(_uacc._order)       # ACL-3733: a save that fails late never replaces a newer one
     try:
+        edit = not new and _uacc.is_on_hub(row["account_name"])     # ACL-3752: reads files, may find them busy
+        hub_row = ({"account_name": row["account_name"], **changed} if edit
+                   else {k: row.get(k, "") for k in _uacc.ADD_FIELDS})
         answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit, mark=mark))
         if answer["status"] == "ok":
             res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
@@ -8918,6 +8952,8 @@ def builder_panel_fragment(
     try:
         report, df, _warnings = get_cached_report()
     except Exception as exc:
+        if _is_busy(exc):
+            raise
         return HTMLResponse(f'<p class="empty-hint">Could not read statistics: {exc}</p>', status_code=503)
 
     from copy import deepcopy
@@ -8973,6 +9009,8 @@ def account_map_available_fragment(
         _enrich_country_overview(report)
         view = _build_account_map_view(report, df, date_from, date_to, span.strip())
     except Exception as exc:
+        if _is_busy(exc):
+            raise
         return HTMLResponse(
             f'<div class="amap-empty">Could not rebuild Available accounts: {_html.escape(str(exc))}</div>',
             status_code=503,
@@ -9449,6 +9487,8 @@ async def account_map_remove(request: Request) -> JSONResponse:
 
         waiting = await run_in_threadpool(user_accounts.remove_accounts, gone, rows=map_names)
     except Exception as exc:  # noqa: BLE001
+        if _is_busy(exc):
+            raise
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
     if _removal:
