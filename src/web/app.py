@@ -7780,7 +7780,7 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
                 return {"hub": "taken", "hub_message": f"Already at {res.get('by_name') or 'another buyer'} in the hub: "
                         "it was added to this computer only."}
             if res.get("status") in ("added", "already_mine"):
-                _uacc.restore([hub_row["account_name"]])   # ACL-3601: added again after a removal
+                _uacc.restore([hub_row["account_name"]], since=mark)   # ACL-3601: added again after a removal
                 return {"hub": "sent"}
         if answer["status"] == "refused":
             return {"hub": "refused", "hub_message": f"The hub refused it ({answer.get('error')}): "

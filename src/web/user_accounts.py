@@ -805,8 +805,7 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
               if isinstance(a, dict) and not a.get("removed_at")]
     with _state_lock:       # ACL-3720: nobody removes or restores between this read and the write
         now = load_state()["removed"]                # the person may have removed or added while the list was read
-        removed_now = _since(me(), mark, "remove")
-        waiting = pending_removals(_email_of(key)) + [n for n in now if _name_key(n) in removed_now]
+        waiting = pending_removals(_email_of(key)) + [n for n in now if _gone_for_list(me(), n, mark)]
         before = {_exact(n) for n in now}
         marks = _twin_marks([n for n in result["removed"] + waiting if _exact(n) not in before], state["hub"], listed)
 
@@ -841,8 +840,7 @@ def _with_unsent(accounts: list, key: str, web: bool, mark: int) -> list[dict]:
             own = _exact(target) == _exact(r["account_name"])           # the exact spelling wins
             waiting[_exact(target)] = ({**waiting.get(_exact(target), {}), **changed} if own
                                        else {**changed, **waiting.get(_exact(target), {})})
-    removed_now = _since(me(), mark, "remove")
-    leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _name_key(n) in removed_now]
+    leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _gone_for_list(me(), n, mark)]
     left = meant(names, leaving)
     return [{**a, **waiting.get(_exact(name), {}), **({"removed_at": "pending"} if name in left else {})}
             for name, a in zip(names, accounts)]
@@ -1087,46 +1085,51 @@ def queue_pending(email: str, rows: list[dict], *, edit: bool = False, mark: "in
     `mark` (ACL-3733) - the order of the save that failed: a field saved or queued by a later one is left out.
     Бросает PendingSaveError, если файл не записался: тогда строку нельзя называть отложенной."""
     email = (email or "").lower()
-    if not rows:
-        return
-    if not edit:
-        restore(r.get("account_name") or "" for r in rows)
-    with _pending_lock:
-        data = _read_pending_file()
-        by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
-        # ACL-3720: a queued name keeps its spelling, an edit has to reach exactly that account of the Hub.
-        mine = {_exact(r["account_name"]): r for r in by_email.get(email, [])}
-        order = next(_order) if mark is None else mark      # ACL-3733: how old the values are
-        arrival = next(_order)                              # ACL-3735: when they entered the queue
-        for row in rows:
-            clean = {**_add_row(row), "account_name": str(row.get("account_name") or "").strip()}
-            if mark is not None:
-                names = {_exact(clean["account_name"])}
-                if not edit:                    # an add goes out with single spaces, for an edit that is the twin
-                    names.add(_exact(_add_row(row)["account_name"]))
-                late = [f for f in clean if f != "account_name" and any(
-                    max(_saved.get((email, n, f), 0), _queued.get((email, n, f), 0)) > mark for n in names)]
-                for field in late:
-                    del clean[field]
-                if late and not any(f in clean for f in ADD_FIELDS[1:]):
-                    continue                    # nothing of this older save is still to be sent
-            key = _exact(clean["account_name"])
-            if key not in mine and not edit:
-                # Два ещё не отправленных add уходят с одним пробелом: это один аккаунт. Edit - всегда свой.
-                key = next((k for k, r in mine.items() if not r.get(EDIT) and _name_key(k) == _name_key(key)), key)
-            if key:
-                old = mine.get(key, {})
-                if not old:
-                    _arrived[(email, _exact(clean["account_name"]), "new")] = arrival   # ACL-3735
-                mine[key] = {**old, **clean, "account_name": (old or clean)["account_name"]}
-                mine[key].pop(EDIT, None)
-                if edit and (not old or old.get(EDIT)):
-                    mine[key][EDIT] = True       # an edit of an account that itself still waits stays an add
-                for field in ("", *(f for f in clean if f != "account_name")):     # "" - the row itself
-                    at = (email, _exact(mine[key]["account_name"]), field)
-                    _queued[at], _arrived[at] = order, arrival
-        by_email[email] = list(mine.values())
-        _write_pending_file(by_email, attention)
+    with _state_lock:       # ACL-3744: no removal comes between the check, the restore and the write
+        read = mark if mark is not None else _read_at.get()        # ACL-3744: removed since the rows were read
+        if late := [r for r in rows if _removed_after(email or me(), r.get("account_name") or "", read)]:
+            repeat_removal(email or me(), [str(r.get("account_name") or "").strip() for r in late], read)
+            rows = [r for r in rows if r not in late]
+        if not rows:
+            return
+        if not edit:
+            restore((r.get("account_name") or "" for r in rows), since=read)
+        with _pending_lock:
+            data = _read_pending_file()
+            by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
+            # ACL-3720: a queued name keeps its spelling, an edit has to reach exactly that account of the Hub.
+            mine = {_exact(r["account_name"]): r for r in by_email.get(email, [])}
+            order = next(_order) if mark is None else mark      # ACL-3733: how old the values are
+            arrival = next(_order)                              # ACL-3735: when they entered the queue
+            for row in rows:
+                clean = {**_add_row(row), "account_name": str(row.get("account_name") or "").strip()}
+                if mark is not None:
+                    names = {_exact(clean["account_name"])}
+                    if not edit:                    # an add goes out with single spaces, for an edit that is the twin
+                        names.add(_exact(_add_row(row)["account_name"]))
+                    late = [f for f in clean if f != "account_name" and any(
+                        max(_saved.get((email, n, f), 0), _queued.get((email, n, f), 0)) > mark for n in names)]
+                    for field in late:
+                        del clean[field]
+                    if late and not any(f in clean for f in ADD_FIELDS[1:]):
+                        continue                    # nothing of this older save is still to be sent
+                key = _exact(clean["account_name"])
+                if key not in mine and not edit:
+                    # Два ещё не отправленных add уходят с одним пробелом: это один аккаунт. Edit - всегда свой.
+                    key = next((k for k, r in mine.items() if not r.get(EDIT) and _name_key(k) == _name_key(key)), key)
+                if key:
+                    old = mine.get(key, {})
+                    if not old:
+                        _arrived[(email, _exact(clean["account_name"]), "new")] = arrival   # ACL-3735
+                    mine[key] = {**old, **clean, "account_name": (old or clean)["account_name"]}
+                    mine[key].pop(EDIT, None)
+                    if edit and (not old or old.get(EDIT)):
+                        mine[key][EDIT] = True       # an edit of an account that itself still waits stays an add
+                    for field in ("", *(f for f in clean if f != "account_name")):     # "" - the row itself
+                        at = (email, _exact(mine[key]["account_name"]), field)
+                        _queued[at], _arrived[at] = order, arrival
+            by_email[email] = list(mine.values())
+            _write_pending_file(by_email, attention)
 
 
 def add_notes(email: str, notes: list[dict]) -> None:
@@ -1189,6 +1192,9 @@ def superseded(email: str, name: str, fields: Iterable[str], mark: int, listed: 
                         kept.append(row)
                         continue
                     at = (owner, _exact(row["account_name"]))
+                    if _arrived.get((*at, "new"), 0) > mark and _queued.get((*at, ""), 0) > mark:
+                        kept.append(row)        # ACL-3744: queued anew after the save began: all of it is newer
+                        continue
                     left = {k: v for k, v in row.items() if k not in fields or _queued.get((*at, k), 0) > age(k)}
                     waits = any(f in left for f in ADD_FIELDS[1:]) or _queued.get((*at, ""), 0) > mark
                     new = {**left, EDIT: True} if waits else None
@@ -1227,11 +1233,6 @@ _order = itertools.count(1)
 def _act(email: str, keys: Iterable[str], kind: str) -> None:
     for key in keys:
         _actions[(email, key)] = (next(_order), kind)
-
-
-def _since(email: str, mark: int, kind: str) -> set[str]:
-    """Name keys whose latest action is `kind` and came after `mark`."""
-    return {key for (owner, key), (order, done) in list(_actions.items()) if owner == email and done == kind and order > mark}
 
 
 def pending_removals(email: str) -> list[str]:
@@ -1275,17 +1276,66 @@ def _edit_queue(email: str, *, drop: set[str], add: list[str] = [], drop_adds: s
         _write_pending_file(by_email, _rows_by_owner(data, "attention"), block)
 
 
-def restore(names: Iterable[str]) -> None:
-    """The person added these accounts again: a removal still waiting is dropped and they are listed."""
+#: ACL-3744: when this person last removed or added an account in this process: (email, exact name) -> order. By the
+#: exact name: a twin is never removed by the removal of the other.
+_removed: dict = {}
+_added: dict = {}
+#: ACL-3744: when a removal was queued once more by `repeat_removal`: a send running then must keep it.
+_repeated: dict = {}
+#: ACL-3744: when the Hub confirmed a removal: a list read before that still shows the account.
+_confirmed: dict = {}
+
+
+def _removed_after(email: str, name: str, mark: "int | None") -> bool:
+    return mark is not None and _removed.get((email, _exact(name)), 0) > mark
+
+
+def _still_removed(email: str, name: str, mark: int) -> bool:
+    """Removed after `mark` and not added again since: by the exact name, a twin's add says nothing about it."""
+    return _removed_after(email, name, mark) and _added.get((email, _exact(name)), 0) < _removed[(email, _exact(name))]
+
+
+def _gone_for_list(email: str, name: str, mark: int) -> bool:
+    """A Hub list read after `mark` may still show this account although it is removed: removed since, or confirmed
+    by the Hub since, and not added again."""
+    at = (email, _exact(name))
+    return _still_removed(email, name, mark) or (_confirmed.get(at, 0) > mark and _added.get(at, 0) < _removed.get(at, 0))
+
+
+def repeat_removal(email: str, names: Iterable[str], mark: int) -> None:
+    """ACL-3744: a save that began at `mark` has come back. An account removed since, and not added again, may have
+    reached the Hub after its removal: the removal is sent once more (the Hub ignores one it does not list)."""
+    email = (email or "").lower()
     with _state_lock:
-        names = list(names)
-        keys, spelled = {_name_key(n) for n in names}, {_exact(n) for n in names}
+        pending = {_exact(n) for n in pending_removals(email)}
+        gone = [n for n in dict.fromkeys(names) if _still_removed(email, n, mark) and _exact(n) not in pending]
+        if gone:
+            _act(email, {_name_key(n) for n in gone}, "remove")
+            order = next(_order)
+            _repeated.update({(email, _exact(n)): order for n in gone})
+            _edit_queue(email, drop=set(), add=gone)
+
+
+def restore(names: Iterable[str], *, since: "int | None" = None) -> None:
+    """The person added these accounts again: a removal still waiting is dropped and they are listed.
+
+    `since` (ACL-3744) - the order of the save that asks: what was removed after it began stays removed."""
+    with _state_lock:
         email = me()
+        names = [n for n in names if not _removed_after(email, n, since)]
+        if not names:
+            return
+        keys, spelled = {_name_key(n) for n in names}, {_exact(n) for n in names}
         _act(email, keys, "add")
+        order = next(_order)
         hidden = removed_keys()
 
         def back(n: str) -> bool:                   # a removed twin comes back only under its exact name
             return _exact(n) in spelled or (_name_key(n) in keys and EXACT + _exact(n) not in hidden)
+
+        # ACL-3744: by the exact name, also of the other spellings that come back with these (not twins).
+        came = [n for n in pending_removals(email) + load_state()["removed"] if back(n)]
+        _added.update({(email, n): order for n in spelled | {_exact(n) for n in came}})
 
         if any(back(n) for n in pending_removals(email)):
             _edit_queue(email, drop=keys, add=[n for n in pending_removals(email) if _name_key(n) in keys and not back(n)])
@@ -1309,6 +1359,8 @@ def remove_accounts(names: Iterable[str], http: Http | None = None, *, rows: "It
     spelled = {_exact(n) for n in names}
     with _state_lock:       # the saved mark and the queue entry together: a sync never sees one without the other
         _act(email, keys, "remove")
+        order = next(_order)
+        _removed.update({(email, n): order for n in spelled})
         # A removal still waiting for a name that differs only in spaces stays.
         waiting = [n for n in pending_removals(email) if _name_key(n) in keys and _exact(n) not in spelled]
         state = load_state()
@@ -1370,7 +1422,9 @@ def flush_removals(http: Http, key: str) -> dict:
         with _state_lock:
             read = bool(_load_json(_own(_STATE_FILE)))
             named = meant(active, queued)
-            unclear = [q for q in queued if listed_as(active, q) is None]
+            # ACL-3744: a name the Hub lists as removed is done, whatever twin of it is still listed (a lost answer).
+            there = {_exact(a.get("account_name")) for a in data["accounts"] if isinstance(a, dict) and a.get("removed_at")}
+            unclear = [q for q in queued if listed_as(active, q) is None and _exact(q) not in there]
             read = read and bool(_load_json(_own(_STATE_FILE)))
         # Another spelling than the Hub's is sent only when the twin marks could be read; else it waits for a sync.
         held = {q for n, q in named.items() if not read and _exact(n) != _exact(q)}
@@ -1384,11 +1438,17 @@ def flush_removals(http: Http, key: str) -> dict:
             if status != 200:
                 log.info("Hub remove: hub answered %s.", status)
                 return out
-        with _state_lock:
-            added = _since(email, mark, "add")
-            _edit_queue(email, drop={_name_key(n) for n in queued} - _since(email, mark, "remove")
-                        - {_name_key(n) for n in held})
-        again = [{"account_name": n} for n in theirs if _name_key(n) in added]
+        with _state_lock:      # ACL-3744: by the exact name, a twin's add or removal says nothing about this one
+            sent = {_exact(q) for q in queued} - {_exact(q) for q in held}
+            keys = {_name_key(q) for q in queued}
+            order = next(_order)
+            _confirmed.update({(email, n): order for n in sent})
+            _edit_queue(email, drop=keys, add=[
+                p for p in pending_removals(email) if _name_key(p) in keys and (
+                    _exact(p) not in sent or _removed_after(email, p, mark)
+                    or _repeated.get((email, _exact(p)), 0) > mark)])
+            again = [{"account_name": n} for n, q in named.items() if q not in held
+                     and _added.get((email, _exact(q)), 0) > max(mark, _removed.get((email, _exact(q)), 0))]
         if again and add_to_hub(again, http, since=mark)["status"] != "ok":
             queue_pending(email, again)
     except Exception:  # noqa: BLE001 - no network: the queue keeps them
@@ -1399,7 +1459,11 @@ def flush_removals(http: Http, key: str) -> dict:
 
 def is_on_hub(name: str) -> bool:
     """The last list from the Hub has this account for the signed-in person."""
-    state = load_state()
+    state, email = load_state(), me()
+    with _pending_lock:
+        waiting = load_pending(email)
+    if any(not r.get(EDIT) and _exact(r["account_name"]) == _exact(name) for r in waiting):
+        return False        # ACL-3744: its add still waits (removed and added again): a save goes as an add
     return _name_key(name) in {_name_key(n) for n in state["names"]} and not is_removed(name)
 
 
@@ -1522,7 +1586,13 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
     own = since is None
     if since is None:           # the person's own Add, not the sending of something queued earlier
         since = next(_order)
-        _act(me(), {_name_key(r.get("account_name")) for r in rows}, "add")
+    mark = _read_at.get() or since          # ACL-3744: a removal made after this is newer than `rows`
+    names = [str(r.get("account_name") or "").strip() for r in rows]
+    kept = [n for n in names if not _removed_after(me(), n, mark)]
+    if own:
+        _act(me(), {_name_key(n) for n in kept}, "add")
+        order = next(_order)
+        _added.update({(me(), _exact(n)): order for n in kept})
     # ACL-3498: in Web an account may be with several people; two Desktop computers have no common profile guard.
     body = json.dumps({"rows": [_add_row(r) for r in rows], **({"share": True} if _web_child() else {})}).encode("utf-8")
     try:
@@ -1531,6 +1601,7 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
                                  "User-Agent": "acl-dashboard"}, body)
     except Exception as exc:  # noqa: BLE001 - нет сети и всё прочее: строки ждут следующей синхронизации
         log.info("Hub add: hub is unreachable (%s).", type(exc).__name__)
+        repeat_removal(me(), names, mark)       # the Hub may have taken it all the same
         return {"status": "offline", "email": email, "error": "the hub did not answer"}
     results = data.get("results") if status == 200 and isinstance(data, dict) else None
     if status == 200 and isinstance(results, list):
@@ -1548,16 +1619,14 @@ def add_to_hub(rows: list[dict], http: Http | None = None, *, since: int | None 
                 if (out.get(_name_key(sent["account_name"])) or {}).get("status") == "added":
                     superseded(email, sent.pop("account_name"), sent, _read_at.get() or since,
                                asked=str(r.get("account_name") or ""))
-        added = [n for n, r in out.items() if r["status"] in ("added", "already_mine")]
-        if added:
-            gone = _since(me(), since, "remove")      # removed while this add was on its way: the removal wins
-            restore(n for n in added if n not in gone)          # ACL-3601: added again after a removal
-            if gone & set(added):
-                _edit_queue(me(), drop=gone & set(added),
-                            add=[r["account_name"] for r in rows if _name_key(r.get("account_name")) in gone])
+        # ACL-3601: added again after a removal; one removed while this add was on its way stays removed.
+        restore(n for n in names if not _removed_after(me(), n, mark)       # the row's own spelling, not a twin's
+                and (out.get(_name_key(n)) or {}).get("status") in ("added", "already_mine"))
+        repeat_removal(me(), names, mark)
         return {"status": "ok", "email": email, "results": out}
     if status >= 500 or status in _RETRY_STATUSES or status == 200:
         log.info("Hub add: hub answered %s.", status)
+        repeat_removal(me(), names, mark)
         return {"status": "offline", "email": email,
                 "error": f"the hub answered HTTP {status}" if status else "the hub did not answer"}
     error = str(data.get("error") or "") if isinstance(data, dict) else ""
@@ -1606,6 +1675,11 @@ def edit_in_hub(row: dict, http: Http | None = None, *, waiting: bool = False, m
             fields = {k: v for k, v in _add_row(now or {}).items() if k != "account_name"}
             if not fields:
                 return done
+        with _pending_lock:     # ACL-3744: a field a newer save has already confirmed is not sent over it
+            fields = {k: v for k, v in fields.items() if _saved.get((email, _exact(name), k), 0)
+                      <= (mark if ages is None else ages.get(k, 0))}
+        if not fields:
+            return done
         status, _h, data = http("POST", hub_url() + "/v1/my-accounts/binding",
                                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                  "User-Agent": "acl-dashboard"},
@@ -1668,6 +1742,8 @@ def flush_pending(http: Http, key: str) -> dict:
                 done.append(r["account_name"])
             elif sent["status"] == "refused":
                 done.append(r["account_name"])
+                if _removed_after(me(), r["account_name"], mark):
+                    continue                # ACL-3744: refused because the person removed it meanwhile
                 notes.append({"account_name": r["account_name"], "reason": "refused", "error": sent["error"]})
             else:
                 left.append(r["account_name"])
