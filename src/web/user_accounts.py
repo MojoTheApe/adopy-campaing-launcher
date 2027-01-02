@@ -798,7 +798,7 @@ def _sync_with_key(http: Http, key: str, *, web: bool, token_provider: Callable[
               if isinstance(a, dict) and not a.get("removed_at")]
     with _state_lock:       # ACL-3720: nobody removes or restores between this read and the write
         now = load_state()["removed"]                # the person may have removed or added while the list was read
-        waiting = pending_removals(_email_of(key)) + [n for n in now if _still_removed(me(), n, mark)]
+        waiting = pending_removals(_email_of(key)) + [n for n in now if _gone_for_list(me(), n, mark)]
         before = {_exact(n) for n in now}
         marks = _twin_marks([n for n in result["removed"] + waiting if _exact(n) not in before], state["hub"], listed)
 
@@ -833,7 +833,7 @@ def _with_unsent(accounts: list, key: str, web: bool, mark: int) -> list[dict]:
             own = _exact(target) == _exact(r["account_name"])           # the exact spelling wins
             waiting[_exact(target)] = ({**waiting.get(_exact(target), {}), **changed} if own
                                        else {**changed, **waiting.get(_exact(target), {})})
-    leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _still_removed(me(), n, mark)]
+    leaving = pending_removals(_email_of(key)) + [n for n in load_state()["removed"] if _gone_for_list(me(), n, mark)]
     left = meant(names, leaving)
     return [{**a, **waiting.get(_exact(name), {}), **({"removed_at": "pending"} if name in left else {})}
             for name, a in zip(names, accounts)]
@@ -1256,6 +1256,8 @@ _removed: dict = {}
 _added: dict = {}
 #: ACL-3744: when a removal was queued once more by `repeat_removal`: a send running then must keep it.
 _repeated: dict = {}
+#: ACL-3744: when the Hub confirmed a removal: a list read before that still shows the account.
+_confirmed: dict = {}
 
 
 def _removed_after(email: str, name: str, mark: "int | None") -> bool:
@@ -1265,6 +1267,13 @@ def _removed_after(email: str, name: str, mark: "int | None") -> bool:
 def _still_removed(email: str, name: str, mark: int) -> bool:
     """Removed after `mark` and not added again since: by the exact name, a twin's add says nothing about it."""
     return _removed_after(email, name, mark) and _added.get((email, _exact(name)), 0) < _removed[(email, _exact(name))]
+
+
+def _gone_for_list(email: str, name: str, mark: int) -> bool:
+    """A Hub list read after `mark` may still show this account although it is removed: removed since, or confirmed
+    by the Hub since, and not added again."""
+    at = (email, _exact(name))
+    return _still_removed(email, name, mark) or (_confirmed.get(at, 0) > mark and _added.get(at, 0) < _removed.get(at, 0))
 
 
 def repeat_removal(email: str, names: Iterable[str], mark: int) -> None:
@@ -1406,6 +1415,8 @@ def flush_removals(http: Http, key: str) -> dict:
         with _state_lock:      # ACL-3744: by the exact name, a twin's add or removal says nothing about this one
             sent = {_exact(q) for q in queued} - {_exact(q) for q in held}
             keys = {_name_key(q) for q in queued}
+            order = next(_order)
+            _confirmed.update({(email, n): order for n in sent})
             _edit_queue(email, drop=keys, add=[
                 p for p in pending_removals(email) if _name_key(p) in keys and (
                     _exact(p) not in sent or _removed_after(email, p, mark)

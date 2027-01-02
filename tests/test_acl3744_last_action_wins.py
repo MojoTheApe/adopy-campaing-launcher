@@ -262,3 +262,25 @@ def test_a_sync_with_an_older_list_keeps_the_removal_of_a_twin_whose_other_name_
     ua.sync()
 
     assert ua.is_removed(TWO) and not ua.is_removed(ONE)
+
+
+def test_a_sync_whose_list_was_read_before_the_removal_reached_the_hub_keeps_it(signed, monkeypatch):
+    signed.down = True
+    remove(ONE)
+    signed.down = False
+    signed.give(A, "Beta 2", profile_id="p-b")
+    real = ua._urllib_http
+
+    def http(method, url, headers, raw):
+        answer = real(method, url, headers, raw)
+        if url.endswith("/v1/my-accounts"):         # the sync has its list, another request sends the removal
+            monkeypatch.setattr(ua, "_urllib_http", real)
+            ua.flush_removals(real, ua.load_key())
+        return answer
+
+    monkeypatch.setattr(ua, "flush_removals", ua.flush_removals)
+    monkeypatch.setattr(ua, "_urllib_http", http)
+
+    ua.sync()
+
+    assert gone(signed, ONE) and ua.is_removed(ONE) and ONE not in shown()
