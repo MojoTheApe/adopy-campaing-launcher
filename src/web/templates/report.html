@@ -29159,7 +29159,7 @@ function aclPickerSearchAll(text, insts) {
     loading = true;
     var box = el('ac-list'); if (box) box.textContent = 'Loading…';
     fetch('/api/accounts-overview').then(function (r) { return r.json(); })
-      .then(function (d) { loading = false; loaded = true; render(d); })
+      .then(function (d) { loading = false; loaded = !!(d && d.ok); render(d); })   // ACL-3755: busy - ask again
       .catch(function (e) {
         loading = false;
         if (box) box.innerHTML = '<p style="color:var(--bad)">' + esc(e) + '</p>';
@@ -29405,6 +29405,7 @@ function aclPickerSearchAll(text, insts) {
     if (openProfiles.length) { fillCountryProfileSelects(); return; }
     fetch('/api/accounts-overview').then(function (r) { return r.json(); })
       .then(function (d) {
+        if (!d || !d.ok) return;          // ACL-3755: busy is not "no accounts"
         openProfiles = d.open_profiles || [];
         knownLabels = (d.suggestions || []).concat((d.accounts || []).map(function (a) { return a.label; }));
         fillCountryProfileSelects();
@@ -29454,7 +29455,7 @@ function aclPickerSearchAll(text, insts) {
         box.querySelector('.acq-adid').value = '';
         loaded = false;
         fetch('/api/accounts-overview').then(function (r) { return r.json(); })
-          .then(function (fresh) { fillCountryConnected(fresh.accounts || []); })
+          .then(function (fresh) { if (fresh && fresh.ok) fillCountryConnected(fresh.accounts || []); })
           .catch(function () {});
       })
       .catch(function (e) { btn.disabled = false; show(String(e), 'err'); });
