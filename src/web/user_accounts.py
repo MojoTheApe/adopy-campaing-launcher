@@ -1055,6 +1055,8 @@ def queue_pending(email: str, rows: list[dict], *, edit: bool = False) -> None:
                 key = next((k for k, r in mine.items() if not r.get(EDIT) and _name_key(k) == _name_key(key)), key)
             if key:
                 old = mine.get(key, {})
+                if not old:
+                    _queued[(email, _exact(clean["account_name"]), "new")] = order      # ACL-3735
                 mine[key] = {**old, **clean, "account_name": (old or clean)["account_name"]}
                 mine[key].pop(EDIT, None)
                 if edit and (not old or old.get(EDIT)):
@@ -1358,13 +1360,33 @@ def remember_for_hub(answer: dict, rows: list[dict], *, edit: bool = False) -> N
     queue_pending(signed_in.current() if answer.get("status") == "no_key" else answer.get("email", UNSIGNED), rows, edit=edit)
 
 
-def _settle(email: str, names: Iterable[str], notes: list[dict]) -> None:
-    """Убрать строки юзера из очереди и записать окончательные ответы, которые он должен увидеть."""
+def _unsent(email: str, row: dict, mark: int, refused: bool) -> "dict | None":
+    """ACL-3735: what of a sent row still waits: only what was queued after `mark`, when the send read the queue."""
+    name = _exact(row["account_name"])
+    if _queued.get((email, name, "new"), 0) > mark:     # queued anew meanwhile (removed and added again): not sent
+        return row
+    left = {k: v for k, v in row.items() if k in ("account_name", EDIT) or _queued.get((email, name, k), 0) > mark}
+    if not any(f in left for f in ADD_FIELDS[1:]):
+        return None
+    return left if refused else {**left, EDIT: True}    # the Hub has the account now
+
+
+def _settle(email: str, names: Iterable[str], notes: list[dict], mark: "int | None" = None) -> None:
+    """Убрать строки юзера из очереди и записать окончательные ответы, которые он должен увидеть.
+
+    `mark` - the order taken when the sent rows were read: a change queued after it stays (ACL-3735)."""
     drop = {_exact(n) for n in names}
     with _pending_lock:
         data = _read_pending_file()
         by_email, attention = _rows_by_owner(data, "by_email"), _rows_by_owner(data, "attention")
-        by_email[email] = [r for r in by_email.get(email, []) if _exact(r["account_name"]) not in drop]
+        refused = {_exact(n["account_name"]) for n in notes}
+        kept = []
+        for r in by_email.get(email, []):
+            if _exact(r["account_name"]) not in drop:
+                kept.append(r)
+            elif mark is not None and (left := _unsent(email, r, mark, _exact(r["account_name"]) in refused)):
+                kept.append(left)
+        by_email[email] = kept
         if notes:
             seen = {_name_key(n["account_name"]) for n in notes}
             attention[email] = [n for n in attention.get(email, []) if _name_key(n["account_name"]) not in seen] + notes
@@ -1498,7 +1520,10 @@ def edit_in_hub(row: dict, http: Http | None = None, *, waiting: bool = False) -
             return {"status": "refused", "email": email, "error":
                     "another account's name differs from it only in spaces, so the change was not sent"}
         if waiting:             # ACL-3733: a newer save made meanwhile has taken its fields out of the queue
-            now = next((r for r in load_pending(email) if _exact(r["account_name"]) == _exact(name)), None)
+            with _pending_lock:     # ACL-3735: the values sent and the order they are sent at, together
+                mark = next(_order)
+                rows_now = load_pending(email)
+            now = next((r for r in rows_now if _exact(r["account_name"]) == _exact(name)), None)
             fields = {k: v for k, v in _add_row(now or {}).items() if k != "account_name"}
             if not fields:
                 return done
@@ -1543,8 +1568,9 @@ def flush_pending(http: Http, key: str) -> dict:
     empty = {"queued": [], "sent": 0, "left": [], "taken": [], "refused": 0}
     if not email:
         return empty
-    mark = next(_order)
-    rows = load_pending(email)
+    with _pending_lock:     # ACL-3735: what is queued after `mark` is not among these rows
+        mark = next(_order)
+        rows = load_pending(email)
     if not rows:
         return empty
     queued = [r["account_name"] for r in rows]
@@ -1584,7 +1610,7 @@ def flush_pending(http: Http, key: str) -> dict:
             done.append(name)
             notes.append({"account_name": name, "reason": "refused",
                           "error": answer.get("error") or f"the hub answered {status!r}"})
-    _settle(email, done, notes)
+    _settle(email, done, notes, mark)
     if notes:
         log.info("Hub add: %s queued accounts got a final answer the buyer will see.", len(notes))
     return {"queued": queued, "sent": len(done) - len(notes), "left": left, "taken": taken,
