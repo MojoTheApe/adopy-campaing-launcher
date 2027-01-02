@@ -215,6 +215,7 @@ def waits(email: str) -> bool:
     return bool(email) and _has_change(signed_in.label(_base()), signed_in.person_id(email))
 
 
+@ua.reads_rows
 def run(http: ua.Http, key: str, told: "set[str] | frozenset" = frozenset()) -> bool:
     """True when something changed here or in the Hub: the caller reads the list again. `told` - names the person was
     already told about in this sync."""
@@ -457,6 +458,7 @@ def complete_offered(http: ua.Http, key: str, accounts: list) -> bool:
     return True
 
 
+@ua.reads_rows
 def add_offered(names: list[str], http: "ua.Http | None" = None) -> dict:
     """The person chose the accounts of the line: save them in the Hub with their connection and show them.
 
