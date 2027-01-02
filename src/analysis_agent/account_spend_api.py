@@ -597,6 +597,9 @@ def _open_gated(entry, account: str, held: "_as._ReadOpen"):
             held.grants_seen = int(queue.grants(profile_id))
         except Exception:
             held.grants_seen = 0
+        if held.started and getattr(opened, "port", None):
+            # ACL-3739: окно подняли мы — «Close profiles» сможет его закрыть и после рестарта.
+            _warm_registry().mark_started(profile_id, opened.port)
     else:
         if gated and not shared:
             queue.release(slot_id)           # профиль уже работал — место не нужно
