@@ -37,7 +37,7 @@
   var SOME_NUMBERS = 'There can be more traffic than shown: some with this name can belong to another ad set, account or buyer.';
 
   var S = {
-    data: null, error: '', seq: 0, loading: false, reads: {}, retried: new Set(), asking: new Set(), unread: {}, readsView: null, lost: false, report: 0, listAt: null, lineSeq: {},
+    data: null, error: '', seq: 0, loading: false, reads: {}, retried: new Set(), asking: new Set(), unread: {}, readsView: null, lost: false, report: 0, listAt: null, lineSeq: {}, noteSeq: 0, noted: {},
     market: 'All', teams: new Set(), picked: new Set(), advice: '', view: 'list', popup: '',
     open: new Set(), openSet: false, more: {}, fill: null,
     openAccounts: new Map(), shut: new Set(), reopened: new Set(), later: [], pending: 0,
@@ -560,6 +560,12 @@
     S.reads = now;
     if (S.data && document.querySelector('#ct-body [data-ct-reread]') && Object.keys(Object.assign({}, was, now)).some(function (a) { return !was[a] !== !now[a]; })) draw();
     if (over && window.aclWarmHome) window.aclWarmHome.repaint();
+    if (over) showWarm();
+  }
+  /* ACL-3746: a read can leave the profile open: the feed (green dot) and the rows of Manage ask which are. */
+  function showWarm() {
+    if (window.aclWarmHome) window.aclWarmHome.refresh();
+    if (window.aclWarmRefresh) window.aclWarmRefresh();
   }
   /* ACL-3737: a read of an own account is over - its lines of the account map are asked for again, only these. Over =
      it left the queue, or its saved list is newer than the one seen before (a read between two questions). A failed
@@ -572,10 +578,10 @@
       if (now[a] || S.retried.has(a) || (rows[a] || {}).state === 'failed' || !mapItems(a).length) return;
       if (was[a] || seen && seen[a] !== S.listAt[a]) ended.push(a);
     });
-    if (ended.length) takeLines(ended);
+    if (ended.length) { takeLines(ended); showWarm(); }
   }
   function takeLines(accounts) {
-    var p = pagePeriod(), q = new URLSearchParams(), asked = {};
+    var p = pagePeriod(), q = new URLSearchParams(), asked = {}, noted = S.noteSeq;
     if (p.from) q.set('date_from', p.from);
     if (p.to) q.set('date_to', p.to);
     if (p.span) q.set('span', p.span);
@@ -588,7 +594,9 @@
         (j.items || []).forEach(function (item) {
           if (asked[item.account] !== S.lineSeq[item.account]) return;      // asked again meanwhile
           S.ownMap.items.forEach(function (old, i) {
-            if (old.account !== item.account || old.country !== item.country || JSON.stringify(old) === JSON.stringify(item)) return;
+            if (old.account !== item.account || old.country !== item.country) return;
+            if ((S.noted[item.account.trim()] || 0) > noted) item.note = old.note;   // saved after this was asked
+            if (JSON.stringify(old) === JSON.stringify(item)) return;
             S.ownMap.items[i] = item;
             changed = true;
           });
@@ -704,7 +712,10 @@
       return;
     }
     if (d.kind !== 'account') return;
-    if (d.text != null && !d.error) S.ownMap.items.forEach(function (a) { if (a.account.trim() === d.key) a.note = d.text; });
+    if (d.text != null && !d.error) {
+      S.noted[d.key] = ++S.noteSeq;
+      S.ownMap.items.forEach(function (a) { if (a.account.trim() === d.key) a.note = d.text; });
+    }
     S.acts.forEach(function (node) {
       if (node._ref || node._account.trim() !== d.key) return;
       node._item = mapItems(node._account)[0] || node._item;

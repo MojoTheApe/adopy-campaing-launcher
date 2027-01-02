@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from config.paths import get_local_config_dir, machine_file_lock, person_dir
+from config.paths import get_local_config_dir, machine_file_lock, person_dir, _read_bytes_when_free
 
 from . import model
 
@@ -158,8 +158,10 @@ def _read_json_src(path: Path, default: Callable[[], dict]) -> tuple[dict, bool]
         if not candidate.is_file():
             continue
         try:
-            data = json.loads(candidate.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = json.loads(_read_bytes_when_free(candidate).decode("utf-8"))
+        except OSError as exc:      # ACL-3749: занят - не «битый»: не откладываем и не подменяем копией
+            raise RulesStoreError(f"{candidate.name} is busy and cannot be read; try again") from exc
+        except ValueError:
             data = None
         if isinstance(data, dict):
             return data, candidate != path

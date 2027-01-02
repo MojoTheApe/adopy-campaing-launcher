@@ -1544,6 +1544,12 @@ class WarmRegistry:
                 return refusal
             return self._close_one_locked(label, entry, pid)
 
+    def _same_window(self, pid: str, port: int | None) -> bool:
+        """ACL-3746: после неудачной остановки — то же ли это окно. Ушло, сменило порт или стало открытым руками —
+        нет; уходящее и неразличимое считаются тем же: следующий взгляд всё равно сверит порт."""
+        kind, now = self._scan([pid]).get(pid, ("unknown", None))
+        return kind in ("closing", "unknown") or (kind == "port" and int(now or 0) == int(port or 0))
+
     def _close_one_locked(self, label: str, entry: Any, pid: str) -> dict:
         kind, port = self._scan([pid]).get(pid, ("unknown", None))
         if kind == "no_port":
@@ -1575,9 +1581,14 @@ class WarmRegistry:
                 closed = self._close_window(entry, label)   # мягкая остановка MLX, без kill
             except Exception as exc:  # noqa: BLE001
                 # Профиль мог закрыться, хотя вызов упал: пауза перед запуском всё равно нужна.
-                self._stops.record(pid)
+                # ACL-3746: окно на месте на том же порту — запись о нём остаётся, Close можно нажать ещё раз.
+                self._stops.record(pid, notify=not self._same_window(pid, port))
                 return _result(False, f"Multilogin did not close the profile: {scrub(str(exc))}. "
                                       "The window stays open.", "stop_failed")
+            if closed == "still_running" and self._same_window(pid, port):
+                self._stops.record(pid, notify=False)
+                return _result(False, "Multilogin has not finished closing the profile. The window stays open.",
+                               "stop_failed")
             self._forget(pid, stopped=True)
             if closed != "still_running":
                 # ACL-3739: закрытое окно не держит место, которое за ним оставило чтение.
