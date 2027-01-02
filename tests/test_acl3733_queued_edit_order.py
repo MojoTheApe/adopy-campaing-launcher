@@ -203,3 +203,23 @@ def test_an_older_save_that_fails_late_does_not_come_back(signed, monkeypatch, n
     flush(signed)
 
     assert values(signed, "folder_id")[ONE] == "f-new"
+
+
+def test_a_save_that_fails_after_a_sync_sent_the_older_value_is_still_sent(signed, monkeypatch):
+    """The newer save is on its way while a sync sends the older waiting value; then the newer one times out."""
+    save_offline(signed, ONE, folder_id="f-old")
+    real = ua._urllib_http
+
+    def http(method, url, headers, raw):
+        if url.endswith("/v1/my-accounts/binding") and b"f-new" in raw:
+            monkeypatch.setattr(ua, "_urllib_http", real)
+            flush(real)
+            raise OSError("timeout")
+        return real(method, url, headers, raw)
+
+    monkeypatch.setattr(ua, "_urllib_http", http)
+
+    assert save(ONE, folder_id="f-new")["hub"] == "pending"
+    flush(signed)
+
+    assert values(signed, "folder_id")[ONE] == "f-new"

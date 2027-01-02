@@ -1113,15 +1113,19 @@ _saved: dict = {}
 
 
 def superseded(email: str, name: str, fields: Iterable[str], mark: int, listed: "list[str] | None" = None,
-               asked: str = "") -> None:
+               asked: str = "", ages: "dict | None" = None) -> None:
     """ACL-3733: the Hub has just saved `fields` of account `name`: the older waiting values of them are never sent.
 
     `mark` - the order taken before the request: what was queued after it is newer and stays. `listed` - the names of
     the Hub list, when known: another spacing of the name is the same account if the list says so; `asked` - the
-    spelling the caller used. A waiting add of
+    spelling the caller used. `ages` - for values taken from the queue: how old each of them is, used instead of
+    `mark`, so that sending a waiting value never counts as a newer save. A waiting add of
     this account turns into an edit, the Hub has the account now."""
     email, fields = (email or "").lower(), set(fields)
     owners = ([UNSIGNED] if _web_child() else []) + ([email] if email else [])
+
+    def age(field: str) -> int:
+        return mark if ages is None else ages.get(field, 0)
 
     def same(row: dict) -> bool:
         queued = str(row["account_name"]).strip()
@@ -1134,7 +1138,7 @@ def superseded(email: str, name: str, fields: Iterable[str], mark: int, listed: 
     try:
         with _pending_lock:
             for at in ((o, _exact(n), f) for o in owners for n in (name, asked or name) for f in fields):
-                _saved[at] = max(_saved.get(at, 0), mark)
+                _saved[at] = max(_saved.get(at, 0), age(at[2]))
             data = _read_pending_file()
             by_email = _rows_by_owner(data, "by_email")
             changed = False
@@ -1145,7 +1149,7 @@ def superseded(email: str, name: str, fields: Iterable[str], mark: int, listed: 
                         kept.append(row)
                         continue
                     at = (owner, _exact(row["account_name"]))
-                    left = {k: v for k, v in row.items() if k not in fields or _queued.get((*at, k), 0) > mark}
+                    left = {k: v for k, v in row.items() if k not in fields or _queued.get((*at, k), 0) > age(k)}
                     waits = any(f in left for f in ADD_FIELDS[1:]) or _queued.get((*at, ""), 0) > mark
                     new = {**left, EDIT: True} if waits else None
                     changed = changed or new != row
@@ -1519,7 +1523,7 @@ def edit_in_hub(row: dict, http: Http | None = None, *, waiting: bool = False, m
     done = {"status": "ok", "email": email, "results": {_name_key(name): {"status": "already_mine"}}}
     if not fields:
         return done
-    mark = next(_order) if mark is None else mark
+    mark, ages = next(_order) if mark is None else mark, None
     try:
         # ACL-3720: the Hub finds the account by its exact name, so the name is taken from its list as it is there.
         status, _h, data = _get_my_accounts(http, key, "")
@@ -1533,7 +1537,9 @@ def edit_in_hub(row: dict, http: Http | None = None, *, waiting: bool = False, m
             return {"status": "refused", "email": email, "error":
                     "another account's name differs from it only in spaces, so the change was not sent"}
         if waiting:             # ACL-3733: a newer save made meanwhile has taken its fields out of the queue
-            now = next((r for r in load_pending(email) if _exact(r["account_name"]) == _exact(name)), None)
+            with _pending_lock:
+                now = next((r for r in load_pending(email) if _exact(r["account_name"]) == _exact(name)), None)
+                ages = {f: _queued.get((email, _exact(name), f), 0) for f in ADD_FIELDS[1:]}
             fields = {k: v for k, v in _add_row(now or {}).items() if k != "account_name"}
             if not fields:
                 return done
@@ -1545,7 +1551,7 @@ def edit_in_hub(row: dict, http: Http | None = None, *, waiting: bool = False, m
         log.info("Hub edit: hub is unreachable (%s).", type(exc).__name__)
         return {"status": "offline", "email": email, "error": "the hub did not answer"}
     if status == 200:
-        superseded(email, spelled, fields, mark, listed, asked=name)
+        superseded(email, spelled, fields, mark, listed, asked=name, ages=ages)
         return done
     code = str(data.get("code") or "") if isinstance(data, dict) else ""
     if status >= 500 or status in _RETRY_STATUSES or code == "stale":
