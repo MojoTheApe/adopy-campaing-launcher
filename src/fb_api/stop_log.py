@@ -157,8 +157,10 @@ class StopLog:
         return {str(k): float(v) for k, v in data.items() if isinstance(v, (int, float))} \
             if isinstance(data, dict) else {}
 
-    def record(self, profile_id: str, at: float | None = None) -> None:
-        """Остановка профиля замечена/сделана `at` (по умолчанию — сейчас)."""
+    def record(self, profile_id: str, at: float | None = None, *, notify: bool = True) -> None:
+        """Остановка профиля замечена/сделана `at` (по умолчанию — сейчас).
+
+        `notify=False` — остановку пробовали, а окно на месте (ACL-3746): пауза пишется, слушатели его не забывают."""
         pid = (profile_id or "").strip()
         if not pid:
             return
@@ -176,7 +178,8 @@ class StopLog:
                     atomic_write(path, data)
             except OSError:
                 log.exception("Could not record a profile stop")
-        self._notify(pid)
+        if notify:
+            self._notify(pid)
 
     def last_stop(self, profile_id: str) -> float | None:
         with self._tlock:
