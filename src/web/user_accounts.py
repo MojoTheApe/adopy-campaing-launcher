@@ -1038,15 +1038,20 @@ def settle_signed_out(*, gone: bool, me: str = "") -> None:
 _read_at: "contextvars.ContextVar[int | None]" = contextvars.ContextVar("acl_read_at", default=None)
 
 
+def read_at(mark: int, job: Callable, *args, **kwargs):
+    """Run `job` as one whose rows were read at order `mark`."""
+    token = _read_at.set(mark)
+    try:
+        return job(*args, **kwargs)
+    finally:
+        _read_at.reset(token)
+
+
 def reads_rows(job: Callable) -> Callable:
     """A job that reads rows and adds them to the Hub later: a change queued after it started is newer than them."""
     @functools.wraps(job)
     def run(*args, **kwargs):
-        token = _read_at.set(next(_order))
-        try:
-            return job(*args, **kwargs)
-        finally:
-            _read_at.reset(token)
+        return read_at(next(_order), job, *args, **kwargs)
     return run
 
 
@@ -1069,7 +1074,9 @@ def queue_pending(email: str, rows: list[dict], *, edit: bool = False, mark: "in
         for row in rows:
             clean = {**_add_row(row), "account_name": str(row.get("account_name") or "").strip()}
             if mark is not None:
-                names = {_exact(clean["account_name"]), _exact(_add_row(row)["account_name"])}
+                names = {_exact(clean["account_name"])}
+                if not edit:                    # an add goes out with single spaces, for an edit that is the twin
+                    names.add(_exact(_add_row(row)["account_name"]))
                 late = [f for f in clean if f != "account_name" and any(
                     max(_saved.get((email, n, f), 0), _queued.get((email, n, f), 0)) > mark for n in names)]
                 for field in late:
@@ -1568,7 +1575,7 @@ def save_in_hub(row: dict, changed: dict, *, edit: bool, mark: "int | None" = No
     mark = next(_order) if mark is None else mark      # ACL-3733: the values are this old, also for the second call
     if edit:
         return edit_in_hub({**changed, "account_name": row["account_name"]}, mark=mark)
-    answer = add_to_hub([row])
+    answer = read_at(mark, add_to_hub, [row])
     result = (answer.get("results") or {}).get(_name_key(row["account_name"])) or {}
     if result.get("status") == "already_mine" and changed:       # the Hub kept its own values
         return edit_in_hub({**changed, "account_name": row["account_name"]}, mark=mark)

@@ -223,3 +223,50 @@ def test_a_save_that_fails_after_a_sync_sent_the_older_value_is_still_sent(signe
     flush(signed)
 
     assert values(signed, "folder_id")[ONE] == "f-new"
+
+
+@pytest.mark.parametrize("failing, saved", [(TWO, ONE), (ONE, TWO)])
+def test_a_save_of_a_twin_does_not_drop_the_failed_save_of_the_other(signed, monkeypatch, failing, saved):
+    real = ua._urllib_http
+
+    def http(method, url, headers, raw):
+        if url.endswith("/v1/my-accounts/binding") and b"f-mine" in raw:
+            monkeypatch.setattr(ua, "_urllib_http", real)
+            save(saved, folder_id="f-twin")
+            raise OSError("timeout")
+        return real(method, url, headers, raw)
+
+    monkeypatch.setattr(ua, "_urllib_http", http)
+
+    assert save(failing, folder_id="f-mine")["hub"] == "pending"
+    flush(signed)
+
+    assert (values(signed, "folder_id")[failing], values(signed, "folder_id")[saved]) == ("f-mine", "f-twin")
+
+
+def test_a_newer_save_that_fails_during_the_sync_of_the_older_value_is_not_superseded(signed, monkeypatch):
+    """The other order: the newer save times out while the sync's request is on its way."""
+    save_offline(signed, ONE, folder_id="f-old")
+    mark, after = next(ua._order), []
+    real = ua.superseded
+
+    def superseded(*args, **kwargs):
+        real(*args, **kwargs)
+        after.extend(ua.load_pending(A))    # before the send takes its row out of the queue (ACL-3735)
+
+    monkeypatch.setattr(ua, "superseded", superseded)
+    http = during(monkeypatch, "/v1/my-accounts/binding", lambda: ua.remember_for_hub(
+        {"status": "offline", "email": A}, [{"account_name": ONE, "folder_id": "f-new"}], edit=True, mark=mark))
+
+    ua.flush_pending(http, ua.load_key())
+
+    assert [row.get("folder_id") for row in after] == ["f-new"]
+
+
+def test_the_add_of_a_save_judges_by_the_order_of_the_save(signed):
+    mark = next(ua._order)
+    ua.queue_pending(A, [{"account_name": "Gamma 3", "folder_id": "f-newest"}])
+
+    ua.save_in_hub({"account_name": "Gamma 3", "folder_id": "f-new"}, {}, edit=False, mark=mark)
+
+    assert [row["folder_id"] for row in ua.load_pending(A)] == ["f-newest"]
