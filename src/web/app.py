@@ -6059,12 +6059,13 @@ async def api_user_assign_local_add(request: Request) -> JSONResponse:
     if not await _in_report_pool(_uacc.local_map_available):
         return JSONResponse({"ok": False, "error": "This account map is unavailable for the active Google session."},
                             status_code=409)
+    mark = next(_uacc._order)       # ACL-3733: before the rows are resolved
     results = await _in_report_pool(_user_assign_resolve, str(data.get("text") or ""), True)
     hub_rows = _local_add_hub_rows(results)
     answer = {"status": "no_key"}
     if hub_rows:
         try:
-            answer = await _in_report_pool(_uacc.add_to_hub, hub_rows)
+            answer = await _in_report_pool(functools.partial(_uacc.add_to_hub, hub_rows, mark=mark))
         except Exception:  # noqa: BLE001 — сбой хаба не роняет Add: строки пишем и откладываем
             logging.getLogger(__name__).warning("Local add: hub step failed.", exc_info=True)
             email = _uacc._email_of(_uacc.load_key())
@@ -6079,7 +6080,7 @@ async def api_user_assign_local_add(request: Request) -> JSONResponse:
                                           and x["account_name"] == r["account_name"] for x in results)]
     if waiting:
         try:
-            await _in_report_pool(_uacc.remember_for_hub, answer, waiting)
+            await _in_report_pool(functools.partial(_uacc.remember_for_hub, answer, waiting, mark=mark))
         except Exception as exc:  # noqa: BLE001 — очередь не записалась: говорим прямо, строки уже в карте
             logging.getLogger(__name__).warning("Local add: could not save the hub queue.", exc_info=True)
             for r in results:
@@ -7764,8 +7765,9 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
         return {}      # nothing for the Hub, or nobody has signed in: the first sign-in sends the whole list
     edit = not new and _uacc.is_on_hub(row["account_name"])
     hub_row = {"account_name": row["account_name"], **changed} if edit else {k: row.get(k, "") for k in _uacc.ADD_FIELDS}
+    mark = next(_uacc._order)       # ACL-3733: a save that fails late never replaces a newer one
     try:
-        answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit))
+        answer = await _in_report_pool(functools.partial(_uacc.save_in_hub, hub_row, changed, edit=edit, mark=mark))
         if answer["status"] == "ok":
             res = answer["results"].get(_uacc._name_key(hub_row["account_name"])) or {}
             if res.get("similar_to"):       # ACL-3720
@@ -7780,7 +7782,7 @@ async def _hub_after_save(row: dict, changed: dict, *, new: bool) -> dict:
         if answer["status"] == "refused":
             return {"hub": "refused", "hub_message": f"The hub refused it ({answer.get('error')}): "
                     "it is on this computer only."}
-        await _in_report_pool(functools.partial(_uacc.remember_for_hub, answer, [hub_row], edit=edit))
+        await _in_report_pool(functools.partial(_uacc.remember_for_hub, answer, [hub_row], edit=edit, mark=mark))
         if not _uacc.signed_in.current() and not _web_child.is_web_child():
             return {"hub": "pending", "hub_message": "Not in the hub: add it again after you sign in."}
         when = "after you sign in to the hub" if answer["status"] == "no_key" else "on the next sync"
